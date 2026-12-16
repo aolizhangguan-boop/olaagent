@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""12.16.0.8 黑客主题控制台测试：左侧导航不为空/可点、原创命名、
+"""12.16.0.9 黑客主题控制台测试：左侧导航不为空/可点、原创命名、
 黑底蓝光默认主题、新 logo、能力库真数据（106 技能+30 插件）。"""
 import base64
 import re
@@ -35,8 +35,10 @@ check("侧栏会话列表容器存在", 'id="sessions"' in html)
 check("窄屏折叠阈值 720（普通窗口侧栏常显）",
       "@media (max-width:720px)" in html and "window.innerWidth <= 720" in html)
 check("侧栏开关常驻", "#sidebarToggle{display:inline-flex}" in html)
-check("初始化并行加载会话与能力库（不被模型阻塞）",
-      "loadSessions(); loadMarket();" in html)
+check("初始化懒加载（市场空闲补、不挡首屏）",
+      "requestIdleCallback" in html
+      and "const modelsReady = loadModels()" in html)
+check("左上角 logo 五倍大图", ".logo{width:170px;height:170px" in html)
 check("能力库失败不误标记、点入重试",
       "marketLoaded = !!((marketData.skills||[]).length" in html
       and "!(marketData.skills||[]).length) loadMarket()" in html)
@@ -155,8 +157,8 @@ check("能力库 106 技能", len(data["skills"]) == 106, len(data["skills"]))
 check("能力库 30 插件", len(data["plugins"]) == 30, len(data["plugins"]))
 
 # ---- 版本 ----
-check("版本 12.16.0.8",
-      (ROOT / "olaagent/VERSION").read_text().strip() == "12.16.0.8")
+check("版本 12.16.0.9",
+      (ROOT / "olaagent/VERSION").read_text().strip() == "12.16.0.9")
 
 
 # ---- 直角 + 思考面板 ----

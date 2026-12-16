@@ -63,8 +63,8 @@ const MAX_STEPS = 30; // 自主多步任务：自己规划连续执行，最多 
 function readVersion() {
   try {
     const v = fs.readFileSync(path.join(APP_HOME, "VERSION"), "utf8").trim();
-    return v || "12.16.0.8";
-  } catch (_) { return "12.16.0.8"; }
+    return v || "12.16.0.9";
+  } catch (_) { return "12.16.0.9"; }
 }
 const VERSION = readVersion();
 
@@ -207,15 +207,26 @@ function providerById(pid) { return PROVIDERS.find(p => p.id === pid) || PROVIDE
 function channelLabel(cid) { const c = CHANNELS.find(x => x.id === cid); return c ? c.label : cid; }
 function versionChannelLabel(vid) { const v = VERSION_CHANNELS.find(x => x.id === vid); return v ? v.label : vid; }
 function ensureDirs() { for (const d of [WORKSPACE, DATA_DIR, ABILITIES_DIR]) fs.mkdirSync(d, { recursive: true }); }
+const _jsonCache = new Map(); // file -> {mtimeMs,size,data}；轮询别反复解析
 function loadJson(file, def) {
-  try { if (fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, "utf8")); } catch (_) {}
-  return def;
+  try {
+    const st = fs.statSync(file);
+    const hit = _jsonCache.get(file);
+    if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size)
+      return structuredClone(hit.data);
+    const data = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (_jsonCache.size > 64) _jsonCache.clear();
+    _jsonCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, data });
+    return structuredClone(data);
+  } catch (_) {}
+  return structuredClone(def);
 }
 function saveJson(file, obj) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = file + ".tmp";
   fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), "utf8");
   fs.renameSync(tmp, file);
+  _jsonCache.delete(file);
 }
 // ---------- 本机密钥派生加密（与 Python core/config.py 同构可互解） ----------
 // 格式 enc:v2:<nonce b64>:<ciphertext b64>:<tag b64>；PBKDF2-HMAC-SHA256
@@ -1076,11 +1087,20 @@ const SKILL_RISK_PATTERNS = [
   ["改系统", /(reg\s+add|systemctl|launchctl|schtasks|crontab|HKEY_|\/etc\/|System32)/],
   ["混淆代码", /\b(eval\(|exec\(|base64\.b64decode|Buffer\.from\([^)]*base64|atob\()/],
 ];
-function skillSecurityAudit() {
+let _auditCache = { at: 0, result: null };
+function skillSecurityAudit(force) {
+  // 只扫技能/插件目录 + 60 秒缓存：旧版扫整个仓库根，状态接口约 940ms。
+  if (!force && _auditCache.result &&
+      Date.now() - _auditCache.at < 60000)
+    return structuredClone(_auditCache.result);
   const roots = [ABILITIES_DIR,
-    path.join(APP_HOME, "skills"), path.join(APP_HOME, "plugins")];
+    path.join(APP_HOME, "skills"), path.join(APP_HOME, "plugins"),
+    path.join(WORKSPACE, "plugins")];
   try {
-    for (const r of ecosystemRoots()) roots.push(r);
+    for (const name of ["skills-library", "plugins"]) {
+      const found = findEcosystemDir(name);
+      if (found) roots.push(found);
+    }
   } catch (_) {}
   const items = [];
   let scanned = 0;
@@ -1103,10 +1123,12 @@ function skillSecurityAudit() {
       }
     }
   };
-  for (const r of roots) walk(r, 0);
+  for (const r of [...new Set(roots)]) walk(r, 0);
   const flagged = items.length;
-  return { ok: !items.some(x => x.level === "high"), scanned, flagged,
-    items: items.slice(0, 100) };
+  const result = { ok: !items.some(x => x.level === "high"), scanned,
+    flagged, items: items.slice(0, 100) };
+  _auditCache = { at: Date.now(), result: structuredClone(result) };
+  return result;
 }
 function securityAudit(cfg) {
   cfg = cfg || loadConfig();
@@ -1236,6 +1258,21 @@ function appendMemory(content) {
   let old = fs.existsSync(mem) ? fs.readFileSync(mem, "utf8") : "# 长期记忆\n";
   if (!old.endsWith("\n")) old += "\n";
   fs.writeFileSync(mem, old + "- [" + stamp + "] " + content + "\n", "utf8");
+}
+function abilityNames() {
+  // 只要名字（状态/市场接口用），不读全文
+  let names = [];
+  try {
+    names = fs.readdirSync(ABILITIES_DIR)
+      .filter(x => x.endsWith(".md")).sort().map(x => x.slice(0, -3));
+  } catch (_) {}
+  try {
+    const known = new Set(names);
+    for (const skill of selfSkills())
+      if (skill.status === "approved" && !known.has(skill.name))
+        names.push(skill.name);
+  } catch (_) {}
+  return names;
 }
 function loadAbilityTexts() {
   const texts = [];
@@ -1694,11 +1731,13 @@ function backupBeforeUpgrade() {
   return dest;
 }
 function learningStatus() {
+  const experiences = loadListFile(EXPERIENCE_FILE);
+  const lessons = loadListFile(LESSONS_FILE);
   return { enabled: learningEnabled(),
-    experience_count: loadListFile(EXPERIENCE_FILE).length,
-    lesson_count: loadListFile(LESSONS_FILE).length,
-    experiences: loadListFile(EXPERIENCE_FILE).slice(-50).reverse(),
-    lessons: loadListFile(LESSONS_FILE).slice(-50).reverse(),
+    experience_count: experiences.length,
+    lesson_count: lessons.length,
+    experiences: experiences.slice(-50).reverse(),
+    lessons: lessons.slice(-50).reverse(),
     self_skills: selfSkills(), recent: learningLog(20),
     upgrade: loadJson(UPGRADE_FILE, {}) };
 }
@@ -7912,12 +7951,24 @@ function updateStatus() {
     repo: "https://github.com/aolizhangguan-boop/olaagent",
   };
 }
-function buildStatus() {
+let _statusCache = { at: 0, data: null };
+function buildStatus(lite) {
+  // lite：高频轮询只回浏览器/心跳；全量缓存 3 秒（与 Python 版一致）
+  if (lite) {
+    const cfg = loadConfig();
+    return { ok: true, lite: true, name: cfg.name, version: VERSION,
+      runtime: "node",
+      browser: loadJson(path.join(DATA_DIR, "browser_state.json"),
+        { running: false, step: "空闲", url: "" }),
+      heartbeat: heartbeatStatus() };
+  }
+  if (_statusCache.data && Date.now() - _statusCache.at < 3000)
+    return structuredClone(_statusCache.data);
   const cfg = loadConfig();
   const prov = providerById(cfg.provider || "deepseek");
   const memoryText = readTextFile("memory.md");
   const memoryCount = memoryText.split("\n").filter(l => l.trim().startsWith("- ")).length;
-  const abilities = loadAbilityTexts().map(([n]) => n);
+  const abilities = abilityNames();
   const reminders = loadJson(REMINDERS_FILE, []).filter(r => !r.fired)
     .sort((a, b) => a.due_at - b.due_at)
     .map(r => ({ text: r.text || "", due_at: r.due_at || 0 }));
@@ -7929,7 +7980,7 @@ function buildStatus() {
     { label: "长期记忆 memory.md", ok: fs.existsSync(path.join(APP_HOME, "memory.md")) },
     { label: "本事文件夹", ok: abilities.length > 0 },
   ];
-  return {
+  const result = {
     ok: true, name: cfg.name, version: VERSION, runtime: "node",
     provider: prov.id, provider_label: prov.label, model: cfg.model,
     channel: cfg.channel || "web", channels: cfg.channels || ["web", "terminal"],
@@ -7950,6 +8001,8 @@ function buildStatus() {
     automation: automationStatus(),
     security: securityStatus(cfg),
   };
+  _statusCache = { at: Date.now(), data: structuredClone(result) };
+  return result;
 }
 function tasksStatus() {
   try { return tasksSummary(); }
@@ -8131,7 +8184,7 @@ function heartbeatStatus() {
     last: data.last_heartbeat || "", interval: 1800 };
 }
 function marketCatalog(query) {
-  const installedSkills = new Set(loadAbilityTexts().map(([n]) => n));
+  const installedSkills = new Set(abilityNames());
   const installedPlugins = new Set();
   for (const e of pluginsRegistryData().plugins || []) {
     if (e.id) installedPlugins.add(e.id);
@@ -9369,13 +9422,30 @@ function serve() {
       });
     };
     if (req.method === "GET" && p === "/") {
-      const body = Buffer.from(htmlPage, "utf8");
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Content-Length": body.length });
+      // 291KB 单文件：gzip + ETag（与 Python 版一致）
+      const raw = Buffer.from(htmlPage, "utf8");
+      const etag = '"' + crypto.createHash("sha256").update(raw)
+        .digest("hex").slice(0, 16) + '"';
+      if (req.headers["if-none-match"] === etag) {
+        res.writeHead(304, { ETag: etag, "Cache-Control": "no-cache" });
+        res.end(); return;
+      }
+      const headers = { "Content-Type": "text/html; charset=utf-8",
+        ETag: etag, "Cache-Control": "no-cache" };
+      let body = raw;
+      if ((req.headers["accept-encoding"] || "").includes("gzip")) {
+        body = zlib.gzipSync(raw, { level: 6 });
+        headers["Content-Encoding"] = "gzip";
+        headers.Vary = "Accept-Encoding";
+      }
+      headers["Content-Length"] = body.length;
+      res.writeHead(200, headers);
       res.end(body);
     } else if (req.method === "GET" && p === "/api/health") {
       sendJson(res, { ok: true, name: loadConfig().name });
     } else if (req.method === "GET" && p === "/api/status") {
-      sendJson(res, buildStatus());
+      const lite = ["1", "true"].includes(parsed.searchParams.get("lite"));
+      sendJson(res, buildStatus(lite));
     } else if (req.method === "GET" && p === "/api/settings") {
       sendJson(res, publicSettings(loadConfig()));
     } else if (req.method === "GET" && p === "/api/sessions") {
@@ -9401,7 +9471,17 @@ function serve() {
         results: searchMemory(parsed.searchParams.get("q") || "") });
     } else if (req.method === "GET" && p === "/api/session") {
       const sess = loadSessions()[parsed.searchParams.get("id") || ""];
-      sendJson(res, { messages: sess ? sess.messages : [] });
+      const messages = sess ? (sess.messages || []) : [];
+      const total = messages.length;
+      let limit = parseInt(parsed.searchParams.get("limit") || "60", 10);
+      if (!Number.isFinite(limit)) limit = 60;
+      limit = Math.max(1, Math.min(200, limit));
+      let before = parseInt(parsed.searchParams.get("before") || String(total), 10);
+      if (!Number.isFinite(before)) before = total;
+      before = Math.max(0, Math.min(total, before));
+      const start = Math.max(0, before - limit);
+      sendJson(res, { messages: messages.slice(start, before),
+        total, start, has_more: start > 0 });
     } else if (req.method === "GET" && p === "/api/notifications") {
       sendJson(res, { notifications: loadJson(NOTIFICATIONS_FILE, []) });
     } else if (req.method === "GET" && p === "/api/usage") {
@@ -12737,7 +12817,7 @@ async function cmdSkills(args) {
   const sub = args[0] || "list", rest = args.slice(1);
   ensureDirs();
   if (sub === "audit") {
-    const out = skillSecurityAudit();
+    const out = skillSecurityAudit(true);
     console.log("技能安全审计：扫描 " + out.scanned + " 个文件，标记 " +
       out.flagged + " 个（标记不等于恶意，安装前看清风险）");
     for (const item of out.items.slice(0, 50)) {

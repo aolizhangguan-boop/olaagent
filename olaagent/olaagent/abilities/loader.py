@@ -7,6 +7,23 @@
 from ..core.config import ABILITIES_DIR
 
 
+def ability_names():
+    """只要本事名（状态/市场接口用），不读全文，避免轮询时反复读文件。"""
+    names = []
+    if ABILITIES_DIR.exists():
+        names = [f.stem for f in sorted(ABILITIES_DIR.glob("*.md"))]
+    try:
+        from ..core.learning import self_skills
+        known = set(names)
+        for skill in self_skills():
+            if skill.get("status") == "approved" \
+                    and skill.get("name") not in known:
+                names.append(skill["name"])
+    except Exception:
+        pass
+    return names
+
+
 def load_ability_texts():
     """返回 [(本事名, 说明全文), ...]，按文件名排序。"""
     texts = []

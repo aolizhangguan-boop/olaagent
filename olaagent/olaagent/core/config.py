@@ -38,9 +38,9 @@ LOCK = threading.RLock()
 def _read_version():
     try:
         v = (APP_HOME / "VERSION").read_text(encoding="utf-8").strip()
-        return v or "12.16.0.8"
+        return v or "12.16.0.9"
     except Exception:
-        return "12.16.0.8"
+        return "12.16.0.9"
 
 
 VERSION = _read_version()
@@ -613,13 +613,25 @@ def ensure_dirs():
         d.mkdir(parents=True, exist_ok=True)
 
 
+_JSON_CACHE = {}  # path -> (mtime_ns, size, data)；轮询接口别反复解析大文件
+
+
 def load_json(path, default):
+    """读 JSON（按 mtime+size 缓存，返回深拷贝防调用方改坏缓存）。"""
+    import copy
     try:
-        if path.exists():
-            return json.loads(path.read_text(encoding="utf-8"))
+        st = path.stat()
+        key = str(path)
+        hit = _JSON_CACHE.get(key)
+        if hit and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+            return copy.deepcopy(hit[2])
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if len(_JSON_CACHE) > 64:
+            _JSON_CACHE.clear()
+        _JSON_CACHE[key] = (st.st_mtime_ns, st.st_size, data)
+        return copy.deepcopy(data)
     except Exception:
-        pass
-    return default
+        return copy.deepcopy(default)
 
 
 def save_json(path, obj):
@@ -627,6 +639,7 @@ def save_json(path, obj):
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(path)
+    _JSON_CACHE.pop(str(path), None)
 
 
 # ---------- 升级迁移：老配置/旧身份/旧能力限制记录 ----------

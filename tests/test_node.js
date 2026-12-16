@@ -107,7 +107,7 @@ async function main() {
   try {
     // version / help
     let r = await runNode(["version"], { env });
-    check("Node version", r.status === 0 && r.stdout.includes("olaagent v12.16.0.8"), r.stdout + r.stderr);
+    check("Node version", r.status === 0 && r.stdout.includes("olaagent v12.16.0.9"), r.stdout + r.stderr);
     r = await runNode(["--help"], { env });
     check("Node help 分组含 gateway/onboard/dashboard",
       r.stdout.includes("gateway start") && r.stdout.includes("onboard") &&
@@ -195,7 +195,7 @@ async function main() {
       encoding: "utf8", timeout: 30000,
       env: Object.assign({}, process.env, env, { PATH: emptyBin }),
     });
-    check("bin 无 Python 走 Node 版", r.status === 0 && r.stdout.includes("olaagent v12.16.0.8"),
+    check("bin 无 Python 走 Node 版", r.status === 0 && r.stdout.includes("olaagent v12.16.0.9"),
       r.stdout + r.stderr);
     r = spawnSync(process.execPath, [BIN_JS, "doctor"], {
       encoding: "utf8", timeout: 30000,
@@ -206,7 +206,7 @@ async function main() {
       encoding: "utf8", timeout: 30000,
       env: Object.assign({}, process.env, env, { OLA_RUNTIME: "python" }),
     });
-    check("bin OLA_RUNTIME=python 走 Python 版", r.status === 0 && r.stdout.includes("olaagent v12.16.0.8"),
+    check("bin OLA_RUNTIME=python 走 Python 版", r.status === 0 && r.stdout.includes("olaagent v12.16.0.9"),
       r.stdout + r.stderr);
 
     // 桌面端文件在位与语法

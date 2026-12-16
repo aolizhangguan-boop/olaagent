@@ -11,7 +11,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from ..abilities.loader import load_ability_texts
+from ..abilities.loader import ability_names
 from ..core.config import (APP_HOME, CHANNELS, CONFIG_FILE, DATA_DIR, HOST, LOCK,
                            NOTIFICATIONS_FILE, PORT, PROVIDERS,
                            REMINDERS_FILE, VERSION, VERSION_CHANNELS,
@@ -26,14 +26,37 @@ from ..ui.page import HTML_PAGE
 
 
 
-def build_status(refresh_update=True):
-    """仪表盘状态概览：模型/通道/版本、记忆条数、本事、提醒、会话、健康。"""
+_STATUS_CACHE = {"at": 0.0, "data": None}
+_STATUS_TTL = 3.0  # 全量状态短缓存：轮询/连点不重复聚合
+
+
+def build_status(refresh_update=True, lite=False):
+    """仪表盘状态概览：模型/通道/版本、记忆条数、本事、提醒、会话、健康。
+
+    lite=True 只回浏览器/心跳/版本（前端高频轮询用），不做全量聚合；
+    全量结果缓存 3 秒。旧版每 3 秒全量聚合含全库安全审计，实测约 940ms。
+    """
+    import copy
+    import time as _time
+    if lite:
+        cfg = load_config()
+        return {
+            "ok": True, "lite": True, "name": cfg["name"],
+            "version": VERSION, "runtime": "python",
+            "browser": load_json(DATA_DIR / "browser_state.json",
+                                 {"running": False, "step": "空闲", "url": ""}),
+            "heartbeat": _heartbeat_status(),
+        }
+    now = _time.time()
+    if _STATUS_CACHE["data"] is not None \
+            and now - _STATUS_CACHE["at"] < _STATUS_TTL:
+        return copy.deepcopy(_STATUS_CACHE["data"])
     cfg = load_config()
     prov = provider_by_id(cfg.get("provider", "deepseek"))
     memory_text = read_text_file("memory.md")
     memory_count = sum(1 for line in memory_text.splitlines()
                        if line.strip().startswith("- "))
-    abilities = [name for name, _ in load_ability_texts()]
+    abilities = ability_names()
     reminders = [r for r in load_json(REMINDERS_FILE, []) if not r.get("fired")]
     reminders.sort(key=lambda r: r.get("due_at", 0))
     checks = [
@@ -44,7 +67,7 @@ def build_status(refresh_update=True):
         {"label": "长期记忆 memory.md", "ok": (APP_HOME / "memory.md").exists()},
         {"label": "本事文件夹", "ok": bool(abilities)},
     ]
-    return {
+    result = {
         "ok": True,
         "name": cfg["name"],
         "version": VERSION,
@@ -75,6 +98,9 @@ def build_status(refresh_update=True):
         "automation": _automation_status(),
         "security": _security_status(cfg),
     }
+    _STATUS_CACHE["at"] = now
+    _STATUS_CACHE["data"] = copy.deepcopy(result)
+    return result
 
 
 def _computer_status(cfg):
@@ -271,7 +297,7 @@ def _heartbeat_status():
 def _market_catalog(query=""):
     """技能/插件市场列表：注册表条目 + 本机已装状态。"""
     from ..core.ecosystem import plugins_registry_data, search_registry
-    installed_skills = {name for name, _ in load_ability_texts()}
+    installed_skills = set(ability_names())
     installed_plugins = set()
     for entry in plugins_registry_data().get("plugins", []):
         if entry.get("id"):
@@ -571,16 +597,35 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
         if path == "/":
-            body = HTML_PAGE.encode("utf-8")
+            # 291KB 单文件：gzip + ETag，刷新/重开不重复全量传输与解析
+            import gzip as _gzip
+            import hashlib as _hashlib
+            raw = HTML_PAGE.encode("utf-8")
+            etag = '"%s"' % _hashlib.sha256(raw).hexdigest()[:16]
+            if self.headers.get("If-None-Match") == etag:
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                return
+            body = raw
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "no-cache")
+            if "gzip" in (self.headers.get("Accept-Encoding") or ""):
+                body = _gzip.compress(raw, compresslevel=6)
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
         elif path == "/api/health":
             self.send_json({"ok": True, "name": load_config()["name"]})
         elif path == "/api/status":
-            self.send_json(build_status())
+            lite = (parse_qs(parsed.query).get("lite") or [""])[0] \
+                in ("1", "true")
+            self.send_json(build_status(lite=lite))
         elif path == "/api/settings":
             self.send_json(public_settings(load_config()))
         elif path == "/api/sessions":
@@ -611,9 +656,25 @@ class Handler(BaseHTTPRequestHandler):
             from ..core.memory_search import search_memory
             self.send_json({"ok": True, "results": search_memory(query)})
         elif path == "/api/session":
-            sid = (parse_qs(parsed.query).get("id") or [""])[0]
+            qs = parse_qs(parsed.query)
+            sid = (qs.get("id") or [""])[0]
             sess = load_sessions().get(sid)
-            self.send_json({"messages": sess["messages"] if sess else []})
+            messages = sess["messages"] if sess else []
+            total = len(messages)
+            # 长会话分页：默认只回最近 60 条，before 为已加载的最早下标
+            try:
+                limit = max(1, min(200, int((qs.get("limit") or [60])[0])))
+            except Exception:
+                limit = 60
+            try:
+                before = int((qs.get("before") or [total])[0])
+            except Exception:
+                before = total
+            before = max(0, min(total, before))
+            start = max(0, before - limit)
+            self.send_json({"messages": messages[start:before],
+                            "total": total, "start": start,
+                            "has_more": start > 0})
         elif path == "/api/notifications":
             self.send_json({"notifications": load_json(NOTIFICATIONS_FILE, [])})
         elif path == "/api/usage":

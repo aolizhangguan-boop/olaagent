@@ -479,12 +479,14 @@ def backup_before_upgrade():
 # ---------- 6/7. 状态与撤销 ----------
 def learning_status():
     cfg = load_config()
+    experiences = _load_list(EXPERIENCE_FILE)  # 各读一次，别重复解析
+    lessons = _load_list(LESSONS_FILE)
     return {
         "enabled": learning_enabled(cfg),
-        "experience_count": len(_load_list(EXPERIENCE_FILE)),
-        "lesson_count": len(_load_list(LESSONS_FILE)),
-        "experiences": list(reversed(_load_list(EXPERIENCE_FILE)[-50:])),
-        "lessons": list(reversed(_load_list(LESSONS_FILE)[-50:])),
+        "experience_count": len(experiences),
+        "lesson_count": len(lessons),
+        "experiences": list(reversed(experiences[-50:])),
+        "lessons": list(reversed(lessons[-50:])),
         "self_skills": self_skills(),
         "recent": learning_log(20),
         "upgrade": load_json(UPGRADE_FILE, {}),

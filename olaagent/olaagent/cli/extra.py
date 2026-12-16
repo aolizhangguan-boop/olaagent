@@ -1987,7 +1987,7 @@ def cmd_skills(args):
         return 0
     if sub == "audit":
         from ..core.security import skill_security_audit
-        result = skill_security_audit()
+        result = skill_security_audit(force=True)
         print("技能/插件安全审计：扫描 %d 个文件，%d 个含风险模式" % (
             result["scanned"], result["flagged"]))
         for item in result["items"][:50]:

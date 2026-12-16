@@ -129,38 +129,74 @@ _SKILL_RISK_PATTERNS = [
 ]
 
 
-def skill_security_audit():
-    """扫描已装技能/插件文本里的高风险模式，返回逐项风险清单。"""
-    import re
+_SKILL_RISK_COMPILED = None
+_AUDIT_CACHE = {"at": 0.0, "result": None}
+_AUDIT_TTL = 60.0  # 状态轮询别每 3 秒重扫全库；CLI 明细走 force=True
+
+
+def _audit_roots():
+    """只扫技能/插件目录，绝不扫整个仓库根。
+
+    旧实现把 ecosystem_roots()（仓库根/安装根）整棵树 rglob，
+    状态接口每次要读上千文件做正则，实测约 940ms，是仪表盘卡顿主因。
+    """
     from pathlib import Path
-    from .config import APP_HOME
-    roots = []
+    from .config import APP_HOME, WORKSPACE
+    roots = [APP_HOME / "abilities", APP_HOME / "skills",
+             APP_HOME / "plugins", WORKSPACE / "plugins"]
     try:
-        from .ecosystem import ecosystem_roots
-        roots.extend(ecosystem_roots())
+        from .ecosystem import find_ecosystem_dir
+        for name in ("skills-library", "plugins"):
+            found = find_ecosystem_dir(name)
+            if found:
+                roots.append(found)
     except Exception:
         pass
-    roots.extend([APP_HOME / "abilities", APP_HOME / "skills",
-                  APP_HOME / "plugins"])
-    seen, items = set(), []
+    seen, out = set(), []
     for root in roots:
-        root = Path(root)
+        key = str(Path(root).absolute())
+        if key not in seen:
+            seen.add(key)
+            out.append(Path(root))
+    return out
+
+
+def skill_security_audit(force=False):
+    """扫描已装技能/插件文本里的高风险模式，返回逐项风险清单。
+
+    结果进程内缓存 60 秒（状态轮询复用）；force=True 立即重扫。
+    """
+    import copy
+    import re
+    import time
+    global _SKILL_RISK_COMPILED
+    now = time.time()
+    if not force and _AUDIT_CACHE["result"] is not None \
+            and now - _AUDIT_CACHE["at"] < _AUDIT_TTL:
+        return copy.deepcopy(_AUDIT_CACHE["result"])
+    if _SKILL_RISK_COMPILED is None:
+        _SKILL_RISK_COMPILED = [
+            (label, re.compile(pattern, re.I))
+            for label, pattern in _SKILL_RISK_PATTERNS]
+    seen, items = set(), []
+    for root in _audit_roots():
         if not root.exists():
             continue
-        for path in sorted(root.rglob("*")):
-            if not path.is_file() or path.suffix.lower() not in (
+        for path in root.rglob("*"):
+            if path.suffix.lower() not in (
                     ".md", ".py", ".js", ".json", ".txt"):
                 continue
-            key = str(path.resolve())
-            if key in seen:
+            key = str(path.absolute())
+            if key in seen or not path.is_file():
                 continue
             seen.add(key)
             try:
-                text = path.read_text(encoding="utf-8", errors="ignore")[:200000]
+                with path.open("rb") as fh:
+                    text = fh.read(200000).decode("utf-8", errors="ignore")
             except Exception:
                 continue
-            risks = [label for label, pattern in _SKILL_RISK_PATTERNS
-                     if re.search(pattern, text, flags=re.I)]
+            risks = [label for label, pattern in _SKILL_RISK_COMPILED
+                     if pattern.search(text)]
             if risks:
                 items.append({"path": str(path), "name": path.parent.name
                               if path.name in ("SKILL.md", "plugin.json")
@@ -169,5 +205,9 @@ def skill_security_audit():
                               "level": "high" if len(risks) >= 3 else
                               "medium" if len(risks) == 2 else "low"})
     items.sort(key=lambda x: -len(x["risks"]))
-    return {"ok": not any(i["level"] == "high" for i in items),
-            "scanned": len(seen), "flagged": len(items), "items": items[:100]}
+    result = {"ok": not any(i["level"] == "high" for i in items),
+              "scanned": len(seen), "flagged": len(items),
+              "items": items[:100]}
+    _AUDIT_CACHE["at"] = now
+    _AUDIT_CACHE["result"] = copy.deepcopy(result)
+    return result

@@ -49,11 +49,13 @@ input,select,textarea{font-family:inherit;color:inherit}
 #sidebar{width:274px;flex:none;background:var(--bg-side);border-right:1px solid var(--line);
   display:flex;flex-direction:column;min-height:0;z-index:30;
   transition:transform .22s ease}
-.brand{display:flex;align-items:center;gap:10px;padding:16px 16px 12px}
-.logo{width:34px;height:34px;border-radius:9px;flex:none;object-fit:cover;
-  border:1px solid var(--line);background:#fff}
-.brand-name{min-width:0;flex:1}
-.brand-name h1{font-size:15px;font-weight:650;letter-spacing:.01em;
+.brand{display:flex;flex-direction:column;align-items:center;gap:8px;
+  padding:18px 16px 12px;text-align:center}
+.logo{width:170px;height:170px;max-width:72%;aspect-ratio:1;border-radius:2px;
+  flex:none;object-fit:cover;border:1px solid var(--line);background:#000}
+.brand-name{min-width:0}
+@media (max-height:760px){.logo{width:118px;height:118px}.brand{padding-top:12px}}
+.brand-name h1{font-size:19px;font-weight:650;letter-spacing:.01em;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .brand-name p{font-size:11.5px;color:var(--ink-3);margin-top:1px;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -268,7 +270,7 @@ html[data-theme="dark"] .tok-fn{color:#67e8f9}
 #send svg{width:16px;height:16px}
 #send.running{background:#c0392b;color:#fff;animation:sendPulse 1.2s ease-in-out infinite}
 #send.running .stop-square{width:12px;height:12px;background:#fff;border-radius:2px}
-@keyframes sendPulse{0%,100%{box-shadow:0 0 0 0 rgba(192,57,43,.45)}50%{box-shadow:0 0 0 7px rgba(192,57,43,0)}}
+@keyframes sendPulse{0%,100%{opacity:1}50%{opacity:.72}}
 #runProgress{border-bottom:1px dashed var(--line);padding:2px 2px 10px;margin-bottom:8px}
 #runProgress[hidden]{display:none}
 .rp-head{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--ink-2)}
@@ -286,9 +288,9 @@ html[data-theme="dark"] .tok-fn{color:#67e8f9}
   overflow:hidden;margin-top:7px;position:relative}
 .rp-fill{height:100%;border-radius:99px;background:var(--accent);
   width:0;transition:width .35s ease}
-.rp-fill.indeterminate{width:38%!important;position:absolute;
-  animation:rpSlide 1.15s ease-in-out infinite}
-@keyframes rpSlide{0%{left:-38%}100%{left:100%}}
+.rp-fill.indeterminate{width:38%!important;position:absolute;left:0;
+  will-change:transform;animation:rpSlide 1.15s ease-in-out infinite}
+@keyframes rpSlide{0%{transform:translateX(-100%)}100%{transform:translateX(263%)}}
 .rp-plan{list-style:none;margin-top:8px;display:flex;flex-direction:column;gap:3px;
   max-height:132px;overflow:auto}
 .rp-plan li{font-size:12.5px;color:var(--ink-3);display:flex;gap:7px;align-items:baseline}
@@ -732,6 +734,21 @@ html[data-theme="dark"] .wiz-steps span{background:#07121d}
 html[data-theme="dark"] .pill{border-color:#16425f;color:#5f93ad;background:#050b12}
 html[data-theme="dark"] .bar{background:#22d3ee;box-shadow:0 0 10px rgba(34,211,238,.5)}
 html[data-theme="dark"] .subagent-status-line{background:rgba(5,11,18,.94)}
+/* ===== 性能：离屏内容跳过渲染、扫描线不参与滚动重绘 ===== */
+.msg,.mitem,.task-card,.chan{content-visibility:auto;contain-intrinsic-size:auto 120px}
+.mitem{contain-intrinsic-size:auto 150px}
+html[data-theme="dark"] #content::before,html[data-theme="dark"] #content::after{
+  contain:strict;transform:translateZ(0)}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms!important;
+    animation-iteration-count:1!important;transition-duration:.01ms!important}
+}
+.load-earlier{display:block;margin:0 auto 14px;padding:7px 16px;
+  border:1px solid var(--line-2);border-radius:2px;color:var(--accent-ink);
+  font-family:var(--mono);font-size:12.5px;background:var(--bg-elev)}
+.market-more{display:block;margin:14px auto 4px;padding:8px 22px;
+  border:1px solid var(--line-2);border-radius:2px;color:var(--accent-ink);
+  font-family:var(--mono);font-size:13px;background:var(--bg-elev)}
 </style>
 </head>
 <body>
@@ -886,7 +903,7 @@ html[data-theme="dark"] .subagent-status-line{background:rgba(5,11,18,.94)}
    
    <section class="view market-view" id="viewMarket" hidden>
     <div class="market-tabs">
-      <button class="market-tab" id="marketTabPlugin" onclick="setMarketTab('plugin')">能力扩展</button>
+      <button class="market-tab nav-on" id="marketTabPlugin" onclick="setMarketTab('plugin')">能力扩展</button>
       <button class="market-tab" id="marketTabSkill" onclick="setMarketTab('skill')">技能库</button>
       <button class="market-tab" id="marketTabWorkshop" onclick="setMarketTab('workshop')">我的本事</button>
     </div>
@@ -1244,15 +1261,25 @@ const I18N = {
 };
 let currentLang = "zh-CN";
 function t(zh){ const pack = I18N[currentLang] || {}; return pack[zh] || zh; }
+let _i18nEntries = null, _i18nCache = new Map();
 function translateText(text){
-  if (currentLang === "zh-CN" || !text) return text;
+  // 旧版每个文本节点都全量 sort 语言包，是英文模式卡顿主因；
+  // 现在预排序一次 + 结果缓存 + 无中文直接跳过。
+  if (currentLang === "zh-CN" || !text || !/[\u4e00-\u9fff]/.test(text))
+    return text;
+  const cached = _i18nCache.get(text);
+  if (cached !== undefined) return cached;
   const pack = I18N[currentLang] || {};
+  if (!_i18nEntries)
+    _i18nEntries = Object.keys(pack).filter(k => k.length >= 2)
+      .sort((a,b)=>b.length-a.length);
   const trimmed = text.trim();
-  if (pack[trimmed]) return text.replace(trimmed, pack[trimmed]);
-  let out = text;
-  Object.keys(pack).sort((a,b)=>b.length-a.length).forEach(k=>{
-    if (k.length >= 2 && out.includes(k)) out = out.split(k).join(pack[k]);
-  });
+  let out = pack[trimmed] ? text.replace(trimmed, pack[trimmed]) : text;
+  if (out === text)
+    for (const k of _i18nEntries)
+      if (out.includes(k)) out = out.split(k).join(pack[k]);
+  if (_i18nCache.size > 2000) _i18nCache.clear();
+  _i18nCache.set(text, out);
   return out;
 }
 let _i18nApplying = false;
@@ -1280,6 +1307,7 @@ function applyI18n(root){
 }
 function setLanguage(lang, persist){
   currentLang = I18N[lang] ? lang : "zh-CN";
+  _i18nEntries = null; _i18nCache.clear();
   document.documentElement.lang = currentLang;
   try{ localStorage.setItem("ola_lang", currentLang); }catch(e){}
   const sel = document.getElementById("langSelect");
@@ -1290,12 +1318,22 @@ function setLanguage(lang, persist){
   else if (persist) location.reload();  // 切回中文整页恢复原文最干净
   if (persist) api("/api/settings", {language: currentLang}).catch(()=>{});
 }
+let _i18nQueue = new Set(), _i18nScheduled = false;
 new MutationObserver(muts=>{
   if (currentLang === "zh-CN" || _i18nApplying) return;
   muts.forEach(m=>m.addedNodes && m.addedNodes.forEach(n=>{
-    if (n.nodeType === 1) applyI18n(n);
-    else if (n.nodeType === 3 && n.parentElement) applyI18n(n.parentElement);
+    const root = n.nodeType === 1 ? n
+      : (n.nodeType === 3 ? n.parentElement : null);
+    if (root && !root.closest(".md,.think-body")) _i18nQueue.add(root);
   }));
+  if (!_i18nScheduled && _i18nQueue.size){
+    _i18nScheduled = true;
+    requestAnimationFrame(() => {
+      _i18nScheduled = false;
+      const roots = Array.from(_i18nQueue); _i18nQueue.clear();
+      roots.forEach(r => { if (r.isConnected) applyI18n(r); });
+    });
+  }
 }).observe(document.body, {childList:true, subtree:true});
 
 let sessionId = localStorage.getItem("ola_session") || "";
@@ -1411,7 +1449,7 @@ function toolsLine(tools){
   });
   return wrap;
 }
-function addMsg(role, text, tools){
+function addMsg(role, text, tools, opts){
   const div = document.createElement("div");
   div.className = "msg " + (role === "user" ? "user" : "bot");
   if (role === "user"){ div.textContent = text; }
@@ -1429,8 +1467,9 @@ function addMsg(role, text, tools){
     lastReply = text || lastReply;
   }
   if (tools && tools.length) div.appendChild(toolsLine(tools));
-  chatEl.appendChild(div);
-  scrollMain(true);
+  if (opts && opts.fragment) opts.fragment.appendChild(div);
+  else chatEl.appendChild(div);
+  if (!opts || !opts.noScroll) scrollMain(true);
   return div;
 }
 function setMsgText(div, text){
@@ -1474,7 +1513,14 @@ function sessionSearchChanged(q){
   clearTimeout(sessionTimer);
   sessionTimer = setTimeout(() => { sessionQuery = q.trim(); loadSessions(); }, 280);
 }
-async function loadSessions(){
+let _sessionsInFlight = null;
+function loadSessions(){
+  if (_sessionsInFlight) return _sessionsInFlight;
+  _sessionsInFlight = _loadSessionsInner()
+    .finally(() => { _sessionsInFlight = null; });
+  return _sessionsInFlight;
+}
+async function _loadSessionsInner(){
   const box = document.getElementById("sessions");
   try{
     const params = new URLSearchParams();
@@ -1506,6 +1552,7 @@ async function loadSessions(){
   sessionGroupsData.forEach(g => { const n = (g.name || "").trim(); if (byGroup.has(n) && !order.includes(n)) order.push(n); });
   Array.from(byGroup.keys()).sort().forEach(g => { if (g && !order.includes(g)) order.push(g); });
   if (byGroup.has("")) order.push("");
+  const frag = document.createDocumentFragment();
   order.forEach(g => {
     const items = byGroup.get(g).slice().sort((a, b) =>
       (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) ||
@@ -1538,8 +1585,9 @@ async function loadSessions(){
       items.forEach(x => body.appendChild(sessionItem(x)));
       wrap.appendChild(body);
     }
-    box.appendChild(wrap);
+    frag.appendChild(wrap);
   });
+  box.appendChild(frag);
 }
 function closeSessionMenus(){
   document.querySelectorAll(".sess-menu").forEach(m => m.remove());
@@ -1647,17 +1695,54 @@ async function createSession(){
   }catch(e){ /* 后端没就绪时退回本地新对话 */ }
   newChat();
 }
+let _sessionStart = 0;
 async function openSession(id){
   sessionId = id;
   localStorage.setItem("ola_session", id);
   showView("chat");
   try{
-    const data = await api("/api/session?id=" + encodeURIComponent(id));
+    // 长会话只先渲染最近 60 条，往上点「加载更早」再补，避免一次几百条卡死
+    const data = await api("/api/session?id=" + encodeURIComponent(id) +
+      "&limit=60");
     chatEl.innerHTML = "";
-    (data.messages || []).forEach(m => addMsg(m.role, m.content));
-    if (!chatEl.children.length) addMsg("assistant", "这个对话还没有内容，说点什么吧。");
+    _sessionStart = data.start || 0;
+    if (data.has_more){
+      const more = el("button", "load-earlier",
+        "加载更早的消息（还有 " + _sessionStart + " 条）");
+      more.onclick = () => loadEarlierMessages(more);
+      chatEl.appendChild(more);
+    }
+    const frag = document.createDocumentFragment();
+    (data.messages || []).forEach(m =>
+      addMsg(m.role, m.content, null, {fragment: frag, noScroll: true}));
+    chatEl.appendChild(frag);
+    scrollMain(true);
+    if (!chatEl.querySelector(".msg"))
+      addMsg("assistant", "这个对话还没有内容，说点什么吧。");
   }catch(e){ toast("这个对话读不出来"); }
   loadSessions();
+}
+async function loadEarlierMessages(btn){
+  if (!sessionId || _sessionStart <= 0) return;
+  btn.disabled = true; btn.textContent = "加载中…";
+  try{
+    const data = await api("/api/session?id=" +
+      encodeURIComponent(sessionId) + "&limit=60&before=" + _sessionStart);
+    const frag = document.createDocumentFragment();
+    (data.messages || []).forEach(m =>
+      addMsg(m.role, m.content, null, {fragment: frag, noScroll: true}));
+    const anchor = btn.nextSibling;
+    const oldHeight = mainEl.scrollHeight;
+    chatEl.insertBefore(frag, anchor);
+    mainEl.scrollTop += mainEl.scrollHeight - oldHeight;
+    _sessionStart = data.start || 0;
+    if (data.has_more){
+      btn.disabled = false;
+      btn.textContent = "加载更早的消息（还有 " + _sessionStart + " 条）";
+    } else btn.remove();
+  }catch(e){
+    btn.disabled = false; btn.textContent = "加载失败，点这里重试";
+  }
 }
 function toggleSidebar(force){
   const sb = document.getElementById("sidebar"), mask = document.getElementById("drawerMask");
@@ -1821,12 +1906,14 @@ function startTakeoverPoll(){
   takeoverTimer = setInterval(async () => {
     const view = document.getElementById("viewComputer");
     if (!view || view.hidden){ stopTakeoverPoll(); return; }
+    if (document.hidden) return;
+    let t = {};
     try{
       const data = await api("/api/computer");
-      renderTakeover(data.computer || {}, null);
+      t = renderTakeover(data.computer || {}, null) || {};
     }catch(e){}
-    refreshTakeoverShot();
-  }, 1500);
+    if (t.active || t.paused) refreshTakeoverShot();
+  }, 2000);
 }
 function stopTakeoverPoll(){
   if (takeoverTimer){ clearInterval(takeoverTimer); takeoverTimer = null; }
@@ -2005,6 +2092,9 @@ function showProgress(ev){
     fill.classList.add("indeterminate");
   }
   const planEl = document.getElementById("rpPlan");
+  const planSig = JSON.stringify(ev.plan || []);
+  if (planEl.dataset.sig === planSig){ rpRenderMeta(); return; }
+  planEl.dataset.sig = planSig;
   planEl.innerHTML = "";
   (ev.plan || []).forEach(item => {
     const li = document.createElement("li");
@@ -2079,11 +2169,17 @@ function thinkStage(div, label){
 }
 function thinkAppend(div, text){
   if (!div || !div._think || !text) return;
-  div._think.text += text;
-  div._think.label.textContent = "思考中";
-  div._think.body.textContent = div._think.text;
-  div._think.body.scrollTop = div._think.body.scrollHeight;
-  scrollMain(true);
+  const th = div._think;
+  th.text += text;
+  th.label.textContent = "思考中";
+  if (th._paintQueued) return;  // 逐 token 全文重排很卡，合并到下一帧
+  th._paintQueued = true;
+  requestAnimationFrame(() => {
+    th._paintQueued = false;
+    if (!div._think) return;
+    th.body.textContent = th.text;
+    th.body.scrollTop = th.body.scrollHeight;
+  });
 }
 function thinkFinish(div){
   if (!div || !div._think) return;
@@ -2118,6 +2214,22 @@ async function streamRequest(path, body, div){
   const reader = r.body.getReader(), decoder = new TextDecoder();
   let buf = "", text = "", tools = [], gotEvent = false, finished = false;
   const md = div.querySelector(".md");
+  let paintQueued = false, lastPaint = 0;
+  const paintDelta = () => {
+    // Markdown 全量重解析逐 token 做会卡；节流到约 12fps，用户上翻时不抢滚动
+    const now = performance.now();
+    if (paintQueued) return;
+    if (now - lastPaint < 80){
+      paintQueued = true;
+      setTimeout(() => { paintQueued = false; paintDelta(); }, 80);
+      return;
+    }
+    lastPaint = now;
+    const nearBottom = !mainEl ||
+      mainEl.scrollHeight - mainEl.scrollTop - mainEl.clientHeight < 240;
+    md.innerHTML = renderMarkdown(text);
+    if (nearBottom) scrollMain(true);
+  };
   const onEvent = ev => {
     if (!ev || !ev.type) return;
     gotEvent = true;
@@ -2128,8 +2240,7 @@ async function streamRequest(path, body, div){
       thinkAppend(div, ev.text || "");
     } else if (ev.type === "delta"){
       text += ev.text || "";
-      md.innerHTML = renderMarkdown(text);
-      scrollMain(true);
+      paintDelta();
     } else if (ev.type === "tool"){
       tools.push({tool: ev.tool, summary: ev.summary});
       div.querySelectorAll(".tools").forEach(n => n.remove());
@@ -2510,6 +2621,7 @@ async function saveSettings(){
   }catch(e){ msg.className = "msg-line err"; msg.textContent = "保存失败：" + (e.message || e); }
 }
 async function checkNotify(){
+  if (document.hidden) return;
   try{
     const data = await api("/api/notifications");
     const unread = data.notifications.filter(n => !n.read);
@@ -2585,8 +2697,9 @@ async function browserAction(action){
   pollBrowser();
 }
 async function pollBrowser(){
+  if (document.hidden || currentView !== "status") return;
   try{
-    const st = await api("/api/status");
+    const st = await api("/api/status?lite=1");
     renderBrowser(st.browser);
     renderHeartbeat(st.heartbeat);
   }catch(e){}
@@ -2652,10 +2765,12 @@ function renderUsage(u){
   });
 }
 let marketLoaded = false;
-let marketTab = "all";
+let marketTab = "plugin";
 let marketData = {skills: [], plugins: []};
 let marketTimer = null;
 let marketCat = "全部", marketShowAll = false;
+const MARKET_PAGE = 24;
+let marketShown = MARKET_PAGE;
 const MARKET_CATS = ["通道", "模型", "记忆", "语音", "网页", "电脑操控", "媒体",
   "安全", "文档", "效率", "自动化", "研究", "学习", "办公", "创作", "生活", "开发"];
 const MARKET_RULES = [
@@ -2696,7 +2811,7 @@ function marketItems(){
 }
 function setMarketTab(tab){
   marketTab = tab;
-  marketCat = "全部"; marketShowAll = false;
+  marketCat = "全部"; marketShowAll = false; marketShown = MARKET_PAGE;
   [["plugin", "marketTabPlugin"], ["skill", "marketTabSkill"],
    ["workshop", "marketTabWorkshop"]].forEach(([t, id]) => {
     const n = document.getElementById(id);
@@ -2727,7 +2842,7 @@ async function loadMarket(){
     marketData = {skills: [], plugins: []}; marketLoaded = false;
     showMarketMsg("连接断了，看看那个黑色窗口还在不在。点左侧「能力库」可重试。", true);
   }
-  renderMarket();
+  if (currentView === "market") renderMarket();
 }
 function showMarketMsg(text, isErr){
   const box = document.getElementById("marketMsg");
@@ -2781,13 +2896,22 @@ function marketSection(title, sub, items, withViewAll){
   if (sub) head.appendChild(el("span", "", sub));
   if (withViewAll){
     const all = el("button", "view-all", marketShowAll ? "收起" : "查看全部");
-    all.onclick = () => { marketShowAll = !marketShowAll; renderMarket(); };
+    all.onclick = () => { marketShowAll = !marketShowAll;
+      marketShown = MARKET_PAGE; renderMarket(); };
     head.appendChild(all);
   }
   sec.appendChild(head);
   const grid = el("div", "market-grid");
-  items.forEach(item => grid.appendChild(marketItem(item)));
+  const frag = document.createDocumentFragment();
+  items.slice(0, marketShown).forEach(item => frag.appendChild(marketItem(item)));
+  grid.appendChild(frag);
   sec.appendChild(grid);
+  if (items.length > marketShown){
+    const more = el("button", "market-more",
+      "加载更多（已显示 " + marketShown + " / " + items.length + "）");
+    more.onclick = () => { marketShown += MARKET_PAGE; renderMarket(); };
+    sec.appendChild(more);
+  }
   return sec;
 }
 function renderMarket(){
@@ -2816,7 +2940,7 @@ function renderMarket(){
     const chip = el("button", "chip" + (marketCat === cat ? " on" : ""));
     chip.appendChild(document.createTextNode(cat));
     chip.appendChild(el("span", "chip-count", String(n)));
-    chip.onclick = () => { marketCat = cat; marketShowAll = false; renderMarket(); };
+    chip.onclick = () => { marketCat = cat; marketShowAll = false; marketShown = MARKET_PAGE; renderMarket(); };
     chipsBox.appendChild(chip);
   });
   const box = document.getElementById("marketList");
@@ -2847,6 +2971,7 @@ function renderMarket(){
   if (hot.length)
     box.appendChild(marketSection("热门", "大家装得多的", hot, false));
   const rest = marketShowAll ? all : all.slice(0, 9);
+  if (marketShowAll && marketShown < MARKET_PAGE) marketShown = MARKET_PAGE;
   box.appendChild(marketSection("全部" + (marketTab === "plugin" ? "插件" : "技能"),
     "共 " + all.length + " 个", rest, all.length > 9));
 }
@@ -3176,7 +3301,7 @@ function renderTaskWidgets(t){
   renderQuestions(t.questions);
 }
 async function refreshTaskWidgets(){
-  if (taskWidgetsBusy) return;
+  if (taskWidgetsBusy || document.hidden) return;
   taskWidgetsBusy = true;
   try{
     const t = normalizeTasks(await api("/api/tasks"));
@@ -3188,12 +3313,13 @@ async function refreshTaskWidgets(){
 function startTasksPoll(){
   stopTasksPoll();
   tasksPollTimer = setInterval(() => {
+    if (document.hidden) return;
     const ae = document.activeElement;
     const editing = ae && document.getElementById("viewTasks").contains(ae) &&
       ["INPUT", "TEXTAREA", "SELECT"].includes(ae.tagName) &&
       !["spawnVisibility", "spawnModel", "spawnThinking"].includes(ae.id);
     if (editing) refreshTaskWidgets(); else loadTasks();
-  }, 3000);
+  }, 5000);
 }
 function stopTasksPoll(){
   if (tasksPollTimer){ clearInterval(tasksPollTimer); tasksPollTimer = null; }
@@ -3552,28 +3678,35 @@ function syncComposer(){
   document.getElementById("agentName").textContent = settingsData.name || "ola";
   syncComposer();
   document.title = "olaagent";
-  loadSessions(); loadMarket();
-  try{ await loadModels(); }catch(e){}
+  // 初始化只拉聊天必需的（会话/模型并行）；市场/状态/用量进对应页面才拉，
+  // 旧版开局连发约 9 个请求含全量状态聚合，是打开就卡的主因之一。
+  const modelsReady = loadModels().catch(() => {});
+  loadSessions();
   if (sessionId){ await openSession(sessionId); }
-  if (!chatEl.children.length){
+  await modelsReady;
+  if (!chatEl.querySelector(".msg")){
     addMsg("assistant", settingsData.has_key || (modelsData.current || {}).has_key
       ? "你好，我是 " + (settingsData.name || "ola") + "，你的智能体。想让我帮你做什么？"
       : "你好，我是 " + (settingsData.name || "ola") + "，你的智能体。先把服务商和 API Key 配置好，我就能开始干活了。");
   }
-  loadSessions();
-  loadStatus();
-  loadUsage();
-  setMarketTab("plugin");
   const hashView = (location.hash || "").replace(/^#\//, "");
   if (VIEWS.includes(hashView) && hashView !== "chat") showView(hashView, false);
+  const idle = window.requestIdleCallback ||
+    (fn => setTimeout(fn, 600));
+  idle(() => {  // 空闲时补市场徽章与任务小状态，不挡首屏
+    if (!marketLoaded) loadMarket().catch(() => {});
+    refreshTaskWidgets();
+  });
   checkNotify();
-  setInterval(checkNotify, 5000);
-  setInterval(loadStatus, 15000);
-  setInterval(pollBrowser, 3000);
-  refreshTaskWidgets();
+  setInterval(checkNotify, 15000);
+  setInterval(() => {  // 状态页开着才刷新全量状态
+    if (!document.hidden && currentView === "status") loadStatus();
+  }, 30000);
+  setInterval(pollBrowser, 5000);
   setInterval(() => {
-    if (document.getElementById("viewTasks").hidden) refreshTaskWidgets();
-  }, 5000);
+    if (!document.hidden &&
+        document.getElementById("viewTasks").hidden) refreshTaskWidgets();
+  }, 10000);
   const hasKey = settingsData.has_key || (modelsData.current || {}).has_key;
   const prov = (modelsData.providers || []).find(p =>
     p.id === ((modelsData.current || {}).provider || settingsData.provider));

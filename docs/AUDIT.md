@@ -1,6 +1,6 @@
 # olaagent 完整审计：与 OpenClaw 逐项对比
 
-审计对象：olaagent v12.16.0.8（版本号按日期：月.日.0.当天第几版）。
+审计对象：olaagent v12.16.0.9（版本号按日期：月.日.0.当天第几版）。
 对比对象：OpenClaw（同类个人智能体，下称「龙虾」），依据其公开文档与
 公开命令参考做定性对比；olaagent 一侧的每条结论都给出可复查的证据
 （命令 / 文件 / 测试）。不夸大：补不了的差距如实写明并给出补齐路径。
@@ -187,25 +187,30 @@
 | Bedrock/Vertex 原生直连 | 需 SigV4/OAuth 云凭证签名 | 后续补签名层；现可用兼容网关/自定义端点 |
 | 51 家模型未逐家真 Key 实测 | 无各家真实 Key | 用户实测反馈逐家修正；协议已 mock 验证 |
 | 社区生态规模 | 新项目，用户与贡献者少 | 开放投稿（CONTRIBUTING 已备）、市场持续扩容 |
-| npm/winget/Homebrew 未上架 | 需发 Release 并提交审核 | 打 tag v12.16.0.8 → 传产物 → 替换哈希 → 提交 |
+| npm/winget/Homebrew 未上架 | 需发 Release 并提交审核 | 打 tag v12.16.0.9 → 传产物 → 替换哈希 → 提交 |
 | Windows 真机/桌面 exe 未实测 | 开发环境为 Linux | 需 Windows 真机安装与打包验证 |
 
-## 全量测试汇总（v12.16.0.8）
+## 全量测试汇总（v12.16.0.9）
 
 | 测试文件 | 结果 |
 |---|---|
 | tests/test_commands.py | 312/312 |
 | tests/test_ecosystem.py | 228/228 |
+| tests/test_hacker_ui.py | 104/104 |
 | tests/test_features.py | 78/78 |
+| tests/test_client_gaps.py | 74/74 |
 | tests/test_v31.py | 62/62 |
-| tests/test_v32.py（模型51家/协议/学习） | 32/32 |
+| tests/test_nav_pages.py | 56/56 |
+| tests/test_keyfix_harness.py | 48/48 |
+| tests/test_computer.py | 42/42 |
+| tests/test_heavy.py | 37/37 |
 | tests/test_node.js | 36/36 |
-| olaagent/tests/test_cli.py | 25/25 |
-| olaagent/tests/test_e2e.py | 22/22 |
+| tests/test_v32.py | 32/32 |
 | olaagent/tests/test_structure.py | 32/32 |
-| tests/test_browser_tool.py | 4 项（1 跳过：无浏览器环境） |
-| tests/test_computer.py（电脑操控/验收） | 42/42 |
-| tests/test_client_gaps.py（客户端/通道/加密） | 47/47 |
-| tests/test_takeover.py（可靠接管） | 20/20 |
-| tests/test_heavy.py（重型版） | 37/37 |
-| **合计** | **977 项，976 通过 + 1 跳过** |
+| tests/test_migration.py | 26/26 |
+| olaagent/tests/test_cli.py | 25/25 |
+| tests/test_perf.py（性能） | 23/23 |
+| olaagent/tests/test_e2e.py | 22/22 |
+| tests/test_takeover.py | 20/20 |
+| tests/test_browser_tool.py | 1 跳过（无浏览器环境） |
+| **合计** | **1257 项通过 + 1 跳过** |

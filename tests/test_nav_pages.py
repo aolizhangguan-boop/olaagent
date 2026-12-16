@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""12.16.0.8 导航切页 + 真实数据 + 会话折叠测试。"""
+"""12.16.0.9 导航切页 + 真实数据 + 会话折叠测试。"""
 import os
 import re
 import subprocess
