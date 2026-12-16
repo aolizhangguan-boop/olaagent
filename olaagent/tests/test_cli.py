@@ -139,7 +139,7 @@ def main():
         check("doctor 自检通过", rc == 0 and "Python 版本" in out and "API Key 已填" in out
               and "本事文件夹" in out and "一切正常" in out, out)
         rc, out = run_cli(home, ["version"])
-        check("version 输出", rc == 0 and "olaagent v12.16.1.1" in out, out)
+        check("version 输出", rc == 0 and "olaagent v12.16.1.2" in out, out)
         rc, out = run_cli(home, ["--help"])
         check("--help 中文帮助", rc == 0 and "setup" in out and "配置向导" in out
               and "doctor" in out, out)

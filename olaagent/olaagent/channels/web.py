@@ -835,6 +835,10 @@ class Handler(BaseHTTPRequestHandler):
             # 重型版设置：thinking/搜索/图像/TTS/出网（密钥只写不回显）
             if body.get("thinking") in ("off", "low", "medium", "high", "auto"):
                 cfg["thinking"] = body["thinking"]
+            if isinstance(body.get("fast_model_routing"), bool):
+                cfg["fast_model_routing"] = body["fast_model_routing"]
+            if isinstance(body.get("fast_model"), str):
+                cfg["fast_model"] = body["fast_model"].strip()[:80]
             if body.get("search_provider") in (
                     "duckduckgo", "brave", "tavily", "serpapi", "custom"):
                 cfg["search_provider"] = body["search_provider"]

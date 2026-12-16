@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""12.16.1.1 黑客主题控制台测试：左侧导航不为空/可点、原创命名、
+"""12.16.1.2 黑客主题控制台测试：左侧导航不为空/可点、原创命名、
 黑底蓝光默认主题、新 logo、能力库真数据（106 技能+30 插件）。"""
 import base64
 import re
@@ -26,8 +26,9 @@ for label, view in [("对话", "chat"), ("控制台", "status"), ("能力库", "
                     ("自动任务", "automation"), ("学习中心", "learn"),
                     ("电脑接管", "computer"), ("任务看板", "tasks")]:
     check(f"导航「{label}」可点进 {view}",
-          label in nav and f"showView('{view}')" in nav)
-check("导航有设置入口", "showView('settings')" in nav)
+          label in nav and f'data-view="{view}"' in nav
+          and "bindSideNav" in html)
+check("导航有设置入口", 'data-view="settings"' in nav)
 check("无重复双入口（插件/市场旧名已去）",
       ">插件<" not in nav and ">市场<" not in nav and "navPlugin" not in html)
 check("能力库徽章存在", 'id="marketBadge"' in nav)
@@ -153,8 +154,8 @@ check("能力库 106 技能", len(data["skills"]) == 106, len(data["skills"]))
 check("能力库 30 插件", len(data["plugins"]) == 30, len(data["plugins"]))
 
 # ---- 版本 ----
-check("版本 12.16.1.1",
-      (ROOT / "olaagent/VERSION").read_text().strip() == "12.16.1.1")
+check("版本 12.16.1.2",
+      (ROOT / "olaagent/VERSION").read_text().strip() == "12.16.1.2")
 
 
 # ---- 直角 + 思考面板 ----

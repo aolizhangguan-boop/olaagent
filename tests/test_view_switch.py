@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""12.16.1.1 视图显隐 + 聊天页下方清理测试。
+"""12.16.1.2 视图显隐 + 聊天页下方清理测试。
 
 真机 bug：点「控制台」后对话页输入框下面接着控制台整页内容，
 所有页面叠在同一长页，点菜单像没反应。根因是
@@ -52,7 +52,8 @@ for vid in ["viewStatus", "viewMarket", "viewAutomation", "viewLearn",
 show = re.search(r"function showView\(name, pushHash\)\{(.*?)\n\}", html, re.S).group(1)
 check("showView 遍历全部视图", "VIEWS.forEach" in show)
 check("非当前视图全部 hidden", "view.hidden = v !== name" in show)
-check("当前菜单高亮同步", 'nav.classList.toggle("nav-on", v === name)' in show)
+check("当前菜单高亮同步", "highlightNav(name)" in show
+      and "function highlightNav" in html)
 check("VIEWS 八页齐全",
       'const VIEWS = ["chat","status","market","automation","learn",'
       '"computer","tasks","settings"];' in html)
@@ -96,8 +97,8 @@ check("徽章显示运行数量", 'badge.textContent = String(active.length)' in
 check("隐藏可见性子代理不提示", 'a.visibility !== "hidden"' in fn)
 
 # ---- 版本 ----
-check("版本 12.16.1.1",
-      (ROOT / "olaagent/VERSION").read_text().strip() == "12.16.1.1")
+check("版本 12.16.1.2",
+      (ROOT / "olaagent/VERSION").read_text().strip() == "12.16.1.2")
 
 failed = [n for n, ok in RESULTS if not ok]
 print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过")

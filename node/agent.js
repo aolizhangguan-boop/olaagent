@@ -68,8 +68,8 @@ const MODEL_MAX_ATTEMPTS = 3;
 function readVersion() {
   try {
     const v = fs.readFileSync(path.join(APP_HOME, "VERSION"), "utf8").trim();
-    return v || "12.16.1.1";
-  } catch (_) { return "12.16.1.1"; }
+    return v || "12.16.1.2";
+  } catch (_) { return "12.16.1.2"; }
 }
 const VERSION = readVersion();
 
@@ -205,6 +205,9 @@ const DEFAULT_CONFIG = {
   image_size: "1024x1024",
   tts_base_url: "", tts_api_key: "", tts_model: "tts-1", tts_voice: "alloy",
   egress_mode: "off", egress_allowlist: [], heavy_preset: false,
+  // 快速模型路由：慢思考模型在非深度任务自动切快速模型提速（默认开，
+  // 设置页可关；fast_model 留空则按已知配对自动选，如 reasoner→chat）
+  fast_model_routing: true, fast_model: "",
   freedom_migrated: false, theme_migrated: false,
 };
 
@@ -471,6 +474,8 @@ function vaultStatus() {
 function resolveSecretRef(v) { return isSecretRef(v) ? vaultGet(secretRefName(v)) : v; }
 function encryptedConfigCopy(cfg, explicitClear) {
   const out = Object.assign({}, cfg || {});
+  // 运行时临时字段（_tool_names/_should_cancel 等）不落盘污染 config.json
+  for (const key of Object.keys(out)) if (key.startsWith("_")) delete out[key];
   const clear = new Set(explicitClear || []);
   let raw = {};
   try { raw = loadJson(CONFIG_FILE, {}); } catch (_) {}
@@ -755,6 +760,8 @@ function publicSettings(cfg) {
     egress_mode: cfg.egress_mode || "off",
     egress_allowlist: cfg.egress_allowlist || [],
     heavy_preset: !!cfg.heavy_preset,
+    fast_model_routing: cfg.fast_model_routing !== false,
+    fast_model: cfg.fast_model || "",
     user_home: USER_HOME, workspace: WORKSPACE,
   };
 }
@@ -1336,7 +1343,309 @@ function loadAbilityTexts() {
   } catch (_) {}
   return texts;
 }
-function buildSystemPrompt(cfg, query) {
+
+// ---------- 意图路由与提速（与 Python 版对齐） ----------
+// 对话慢/工作慢的根源是每句话都带全部工具定义+全量系统提示+慢思考模型，
+// 还要模型自己一步步探索。路由先分清三类：简单问答不带工具直答；行动
+// 任务只带相关工具子集、状态类任务系统先查好注入；深度任务才用慢模型。
+const ROUTE_CATEGORY_PATTERNS = [
+  ["channel", /飞书|feishu|lark|telegram|discord|钉钉|dingtalk|企业微信|企微|wecom|whatsapp|个人微信|微信(机器人|通道|群|消息)|通道|channel|webhook|cli_[a-z0-9]{6,}/i],
+  ["update", /检查更新|有没有(新版|更新)|最新(版|版本)|新版本|更新(你|自己|ola|agent|软件|程序|吧)|升级(你|自己|ola|agent|软件|程序)|版本(是)?(多少|几|号)/i],
+  ["model", /模型|model|api ?key|服务商|provider|换个?大脑|大脑(换|慢|快|是)/i],
+  ["market", /市场|技能库|能力库|插件|market|装(个|一个)?技能|技能(装|卸)/i],
+  ["automation", /自动任务|定时|cron|watcher|监听|提醒我|闹钟|每天.{0,8}(提醒|发|运行|执行)|每周.{0,8}(提醒|发|运行)/i],
+  ["browser", /浏览器|browser/i],
+  ["computer", /电脑|屏幕|鼠标|键盘|窗口|进程|音量|亮度|剪贴板|截图|系统信息|内存|硬盘|磁盘|电池|打开.{0,6}(程序|应用|软件|记事本|计算器)|关机|重启(电脑|系统)|cpu/i],
+  ["file", /文件|文件夹|桌面|文档|下载(目录|文件夹)?|目录|路径|报告|表格|\.(txt|md|docx|xlsx|pdf|png|jpe?g|zip|csv)\b/i],
+  ["web", /搜索|搜一下|联网|上网|网页|网址|https?:\/\/|天气|新闻|查一下.{0,10}(价格|资料|消息|新闻|天气)/i],
+  ["memory", /还记得|记得我|记住|忘掉|长期记忆|我的(喜好|偏好|生日|名字是)|之前(说|聊)过/i],
+  ["task", /子代理|subagent|目标|goal|任务看板|后台.{0,6}(处理|干|跑|做)|并行(处理|干|做)/i],
+  ["media", /生成.{0,4}图|画一(张|幅)|朗读|语音|tts|配音|docx|xlsx|excel|word文档/i],
+  ["command", /运行命令|执行命令|终端|命令行|shell|powershell|脚本|代码|编程|git\b|npm\b|python\b|node\.js|报错/i],
+  ["time", /几点|几号|星期几|周几|查时间|现在.{0,4}时间|今天.{0,4}(几号|星期|日期)/i],
+];
+const ROUTE_TOOL_SUBSETS = {
+  channel: ["channel_status", "configure_channel", "send_feishu",
+    "send_channel"],
+  update: ["check_update", "self_update"],
+  model: [],
+  market: [],
+  automation: ["create_reminder", "list_reminders", "get_current_time"],
+  browser: ["browser_open", "browser_click", "browser_type",
+    "browser_scroll", "browser_screenshot", "browser_extract",
+    "browser_wait", "browser_close"],
+  computer: ["system_info", "list_processes", "kill_process",
+    "screenshot_screen", "mouse_move", "mouse_click", "mouse_drag",
+    "visual_click", "keyboard_type", "keyboard_hotkey", "open_target",
+    "open_app", "list_windows", "focus_window", "wait_window",
+    "takeover_status", "clipboard_get", "clipboard_set", "set_volume",
+    "set_brightness", "list_files", "open_file"],
+  file: ["list_files", "read_file", "write_file", "make_folder",
+    "move_file", "copy_file", "delete_file", "search_files", "open_file",
+    "open_target", "read_document", "write_document"],
+  web: ["web_search", "web_fetch", "fetch_url", "browser_open",
+    "browser_extract", "browser_screenshot", "browser_close"],
+  memory: ["search_memory", "remember", "search_sessions"],
+  task: ["spawn_subagent", "list_subagents", "collect_subagents",
+    "create_goal", "list_goals", "update_goal", "search_sessions"],
+  media: ["generate_image", "text_to_speech", "send_voice_message",
+    "read_document", "write_document", "read_file", "write_file"],
+  command: ["run_command", "list_files", "read_file", "write_file",
+    "search_files", "list_processes", "kill_process"],
+  time: ["get_current_time", "create_reminder", "list_reminders"],
+  generic: ["list_files", "read_file", "write_file", "make_folder",
+    "search_files", "open_target", "run_command", "channel_status",
+    "check_update",
+    "system_info", "list_windows", "screenshot_screen", "web_search",
+    "web_fetch", "remember", "search_memory", "get_current_time",
+    "create_reminder", "list_reminders"],
+};
+const ROUTE_ACTION_RE = /打开|关闭|新建|创建|删除|删掉|移动|复制|改名|重命名|写入|保存|运行|执行|安装|卸载|配置|设置|修复|修好|检查|查看|列出|搜索|查找|发送|发给|发到|提醒|定时|更新|升级|截图|点击|输入|启动|停止|结束进程|记住|安排|下载|上传|生成|朗读|切换|换成|调到|调高|调低|整理|处理|做一下|弄一下|搞定|继续|接着|算一下|计算|转换/i;
+const ROUTE_CONCEPT_RE = /什么是|是什么|哪个好|有什么区别|区别是|原理|为什么|怎么理解|介绍一下/i;
+const ROUTE_DEEP_RE = /深度|深入(分析|研究|思考)|仔细(想|分析)|认真分析|推理|证明|架构(设计|方案)|方案设计|代码审查|重构|研究报告|利弊分析|复杂.{0,6}(问题|任务|分析)|长文|写一篇/i;
+const ROUTE_FOLLOWUP_RE = /^(继续|接着|然后呢|好|好的|可以|行|嗯|对|就这样|这个|那个|它|上面|填好了|弄好了|好了|更新吧|来吧)[。！!？?~～\s]*$/i;
+
+function routeCategoriesOf(text) {
+  const found = [];
+  for (const [name, re] of ROUTE_CATEGORY_PATTERNS) {
+    if (re.test(text)) found.push(name);
+  }
+  return found;
+}
+function classifyIntent(text, history) {
+  text = String(text || "");
+  let categories = routeCategoriesOf(text);
+  // 凭证粘贴（cli_xxx / app_secret=...）必然是通道任务
+  if (/(app_?id|app_?secret|bot_?token|webhook)\s*[:：=]/i.test(text) &&
+      !categories.includes("channel")) categories.push("channel");
+  const followup = ROUTE_FOLLOWUP_RE.test(text.trim()) ||
+    /^(继续|接着)/.test(text.trim()) ||
+    (text.trim().length <= 8 && /这个|那个/.test(text));
+  if (/^(帮我)?(更新|升级)(一下|吧)?[。！!\s]*$/.test(text.trim()) &&
+      !categories.includes("update")) categories.push("update");
+  if (followup && Array.isArray(history)) {
+    // 「继续/填好了」这类短跟进继承最近对话的任务类型，别当闲聊丢工具
+    for (const msg of history.slice(-6)) {
+      const content = typeof msg.content === "string" ? msg.content : "";
+      for (const name of routeCategoriesOf(content)) {
+        if (!categories.includes(name)) categories.push(name);
+      }
+    }
+  }
+  const conceptual = ROUTE_CONCEPT_RE.test(text) &&
+    !/帮我|我的|现在|状态|通没通|好了吗|能不能(更新|用|发|打开)/.test(text);
+  const action = !conceptual &&
+    (categories.length > 0 || ROUTE_ACTION_RE.test(text));
+  if (action && !categories.length) categories = ["generic"];
+  const tools = [];
+  if (action) {
+    // 通用兜底小工具（与 Python 版一致）：记事/看时间随时可能用上
+    tools.push("get_current_time", "remember");
+    for (const name of categories) {
+      for (const tool of ROUTE_TOOL_SUBSETS[name] || []) {
+        if (!tools.includes(tool)) tools.push(tool);
+      }
+    }
+  }
+  return {
+    kind: action ? "action" : "chat",
+    categories, tools,
+    deep: ROUTE_DEEP_RE.test(text) || text.length > 1200,
+    followup,
+    // 插件/MCP 工具只在市场/未知行动任务时带，避免每句都背全量定义
+    includeDynamic: action &&
+      (categories.includes("market") || categories.includes("generic")),
+  };
+}
+// 慢思考模型降级：非深度任务切快速模型，深度任务/用户显式选模型不切
+const SLOW_MODEL_RE = /(reasoner|deepseek-r1|(^|[-_/])r1($|[-_/])|(^|[-_/])o[13]($|[-_/])|qwq|thinking|deep-?research)/i;
+function fastModelFor(cfg) {
+  if (cfg && String(cfg.fast_model || "").trim()) {
+    return String(cfg.fast_model).trim();
+  }
+  const model = String((cfg || {}).model || "").toLowerCase();
+  if (model.includes("deepseek")) return "deepseek-chat";
+  if (model.includes("qwq") || model.includes("qwen")) return "qwen-turbo";
+  if (/(^|[-_/])o[13]($|[-_/])/.test(model)) return "gpt-4o-mini";
+  return "";
+}
+function routeFastModel(cfg, route, opts) {
+  opts = opts || {};
+  if (!cfg || cfg.fast_model_routing === false) return null;
+  if (opts.explicitModel || opts.image) return null;
+  if (route && route.deep) return null;
+  if (!SLOW_MODEL_RE.test(String(cfg.model || ""))) return null;
+  const fast = fastModelFor(cfg);
+  if (!fast || fast === cfg.model) return null;
+  const from = cfg.model;
+  cfg.model = fast;
+  cfg._fast_routed_from = from;
+  return { from, to: fast };
+}
+function capText(text, max) {
+  text = String(text || "");
+  if (text.length <= max) return text;
+  const head = Math.floor(max * 0.72);
+  return text.slice(0, head) + "\n…（中间省略，原长 " + text.length +
+    " 字）…\n" + text.slice(-(max - head));
+}
+// 历史裁剪：最近 12 条原文（单条截断）+ 更早对话的一行一条摘要
+function trimHistory(history, keep) {
+  keep = keep || 12;
+  const items = (history || []).filter(m => m && m.content);
+  const older = items.slice(0, Math.max(0, items.length - keep));
+  const recent = items.slice(-keep).map(m => ({
+    role: m.role,
+    content: capText(typeof m.content === "string" ? m.content
+      : JSON.stringify(m.content), 2000),
+  }));
+  let summary = "";
+  if (older.length) {
+    const lines = older.slice(-24).map(m => {
+      const who = m.role === "user" ? "主人" : "我";
+      const body = String(typeof m.content === "string" ? m.content
+        : JSON.stringify(m.content)).replace(/\s+/g, " ").slice(0, 90);
+      return "- " + who + "：" + body;
+    });
+    summary = "# 更早对话摘要（共 " + older.length +
+      " 条，只留要点；细节需要时用 search_sessions 查）\n" +
+      capText(lines.join("\n"), 1800);
+  }
+  return { summary, recent };
+}
+function historyMessages(history) {
+  const { summary, recent } = trimHistory(history, 12);
+  const out = [];
+  if (summary) out.push({ role: "system", content: summary });
+  return out.concat(recent);
+}
+function withTimeout(promise, ms, label) {
+  let timer = null;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() =>
+      reject(new Error((label || "查询") + "超时")), ms);
+    if (timer.unref) timer.unref();
+  });
+  return Promise.race([promise, timeout])
+    .finally(() => { if (timer) clearTimeout(timer); });
+}
+// 通用意图直达：状态类任务系统先执行对应状态工具，结果注入上下文，
+// 模型拿到现成状态直接干活/回答，不用自己探索绕圈。并行查、带超时。
+async function prefetchIntentState(route, text, cfg) {
+  if (!route || route.kind !== "action") return [];
+  const cats = new Set(route.categories);
+  const jobs = [];
+  const add = (tool, label, fn, timeout) =>
+    jobs.push({ tool, label, fn, timeout: timeout || 6000 });
+  if (cats.has("channel")) {
+    add("channel_status", "通道状态",
+      () => executeTool("channel_status", {}, cfg));
+  }
+  if (cats.has("update")) {
+    add("check_update", "更新检查",
+      () => executeTool("check_update", {}, cfg), 10000);
+  }
+  if (cats.has("model")) {
+    add("model_status", "当前模型状态", async () => {
+      const prov = providerById(cfg.provider || "deepseek");
+      const lines = ["服务商：" + (prov.label || prov.id),
+        "模型：" + (cfg.model || "未设置") +
+          (cfg._fast_routed_from
+            ? "（本次由慢思考模型 " + cfg._fast_routed_from +
+              " 自动切快速模型提速，深度任务不切）" : ""),
+        "接口地址：" + (cfg.base_url || "默认"),
+        "API Key：" + (cfg.api_key ? "已保存（掩码显示）" : "还没填"),
+        "快速模型路由：" + (cfg.fast_model_routing === false
+          ? "已关闭" : "开启"),
+        "模型建议：" + modelAdvice(cfg).text,
+        "切换模型/服务商在仪表盘「设置」页，或终端运行 olaagent setup。"];
+      return lines.join("\n");
+    });
+  }
+  if (cats.has("market")) {
+    add("market_catalog", "市场目录", async () => {
+      const cat = marketCatalog("");
+      const names = items => items.slice(0, 18)
+        .map(i => i.name + (i.installed ? "（已装）" : "")).join("、");
+      return "技能共 " + cat.skills.length + " 个：" +
+        (names(cat.skills) || "无") + "\n插件共 " + cat.plugins.length +
+        " 个：" + (names(cat.plugins) || "无") +
+        "\n安装/卸载在仪表盘「能力库」页点选即可。";
+    });
+  }
+  if (cats.has("automation")) {
+    add("automation_status", "自动任务状态", async () => {
+      const sum = automationSummary();
+      const cron = (sum.cron || []).slice(0, 12).map(j =>
+        "- " + (j.name || j.id || "定时任务") + " " +
+        (j.schedule || j.cron || j.expression || "") +
+        (j.enabled === false ? "（停用）" : "")).join("\n");
+      const reminders = await executeTool("list_reminders", {}, cfg);
+      return "定时任务 " + (sum.cron || []).length + " 个" +
+        (cron ? "：\n" + cron : "") + "\n监听 " +
+        (sum.watchers || []).length + " 个，webhook " +
+        (sum.webhooks || []).length + " 个。\n提醒：" + reminders;
+    });
+  }
+  if (cats.has("computer")) {
+    if (/系统信息|配置|内存|硬盘|磁盘|电池|cpu|状态/i.test(text)) {
+      add("system_info", "电脑状态",
+        () => executeTool("system_info", {}, cfg));
+    } else if (/窗口|打开.{0,6}(程序|应用|软件)/.test(text)) {
+      add("list_windows", "当前窗口",
+        () => executeTool("list_windows", {}, cfg));
+    }
+    if (/进程/.test(text)) {
+      add("list_processes", "进程列表",
+        () => executeTool("list_processes", {}, cfg));
+    }
+  }
+  if (cats.has("file")) {
+    const alias = (text.match(/桌面|文档|下载|主页|工作区|workspace/i) || [])[0];
+    if (alias || /列出|有什么|看看.{0,6}(文件|文件夹|目录)/.test(text)) {
+      const target = alias && /工作区|workspace/i.test(alias) ? "." : (alias || ".");
+      add("list_files", "文件列表（" + target + "）",
+        () => executeTool("list_files", { path: target }, cfg));
+    }
+  }
+  if (cats.has("task")) {
+    add("list_subagents", "子代理进度",
+      () => executeTool("list_subagents", {}, cfg));
+    add("list_goals", "目标列表",
+      () => executeTool("list_goals", {}, cfg));
+  }
+  if (cats.has("time")) {
+    add("get_current_time", "当前时间",
+      () => executeTool("get_current_time", {}, cfg));
+  }
+  const url = (String(text).match(/https?:\/\/[^\s，。)）]+/) || [])[0];
+  if (url && cats.has("web")) {
+    add("fetch_url", "网页内容",
+      () => executeTool("fetch_url", { url, max_chars: 4000 }, cfg), 9000);
+  }
+  const picked = jobs.slice(0, 4);
+  return Promise.all(picked.map(async job => {
+    try {
+      const result = await withTimeout(
+        Promise.resolve().then(job.fn), job.timeout, job.label);
+      return { tool: job.tool, label: job.label,
+        result: capText(String(result || ""), 2600), ok: true };
+    } catch (e) {
+      return { tool: job.tool, label: job.label,
+        result: "预先查询没成功：" + e.message +
+          "。需要时再用对应工具查，不要因此绕圈探索。", ok: false };
+    }
+  }));
+}
+function prefetchInjection(prefetched) {
+  if (!prefetched || !prefetched.length) return "";
+  return "\n\n# 系统已预先查好的状态（真实结果，直接用，不要重复调" +
+    "状态工具再查一遍；刚改完配置需要复查时除外）\n" +
+    prefetched.map(p => "## " + p.label + "（" + p.tool + "）\n" +
+      p.result).join("\n\n");
+}
+
+function buildFullSystemPrompt(cfg, query) {
   const parts = [];
   const identity = cleanStaleLines(
     readTextFile("identity.md").split("{{AGENT_NAME}}").join(cfg.name))
@@ -1439,6 +1748,124 @@ function buildSystemPrompt(cfg, query) {
   return parts.join("\n\n");
 }
 
+
+// 系统提示按任务瘦身：简单问答只带身份/主人/记忆要点/相关本事；
+// 行动任务只带相关类别的能力说明+做事规则。技能目录只注入与本次
+// 任务相关的本事全文，其余只报名字，不再每句背全部技能文本。
+function relevantSkillTexts(query, route) {
+  const all = loadAbilityTexts();
+  if (!all.length) return { picked: [], names: [] };
+  const q = String(query || "").toLowerCase();
+  const bigrams = new Set();
+  const han = q.replace(/[^一-鿿]/g, "");
+  for (let i = 0; i + 1 < han.length; i++) bigrams.add(han.slice(i, i + 2));
+  const words = q.match(/[a-z][a-z0-9_-]{2,}/g) || [];
+  const scored = all.map(([name, text]) => {
+    let score = 0;
+    const hay = (name + "\n" + text.slice(0, 900)).toLowerCase();
+    if (q.includes(name.toLowerCase())) score += 10;
+    for (const bg of bigrams) if (hay.includes(bg)) score += 1;
+    for (const w of words) if (hay.includes(w)) score += 2;
+    return { name, text, score };
+  }).filter(s => s.score >= 3)
+    .sort((a, b) => b.score - a.score).slice(0, 3);
+  return { picked: scored, names: all.map(([n]) => n) };
+}
+const ROUTE_PROMPT_SECTIONS = {
+  channel: "- 通道直达：状态已由系统预查注入；配置/修复通道用 configure_channel（飞书 feishu_bot，App ID 必须 cli_ 开头，逐字段核对，校验+真验证+失败回滚），禁止 run_command 翻 config、禁止自己写 config.json。凭证没给就直接问主人要。发消息用 send_feishu/send_channel。",
+  update: "- 更新：检查结果已由系统预查注入；主人说更新就调 self_update（保留配置记忆），不要自己下载覆盖。",
+  model: "- 模型状态已由系统预查注入；切换模型/服务商引导主人去设置页或 olaagent setup，不要编造已切换。慢思考模型非深度任务会自动切快速模型，设置页「快速模型路由」可关。",
+  market: "- 市场目录已由系统预查注入；安装/卸载引导主人去仪表盘「能力库」页，不要编造已安装。",
+  automation: "- 自动任务状态已由系统预查注入；提醒用 create_reminder/list_reminders。定时任务在仪表盘「自动任务」页管理。",
+  browser: "- 浏览器自动化带可见光标：browser_open 打开，browser_click/type 操作（敏感按钮先确认），browser_extract 读内容。",
+  computer: "- 操作电脑：打开文件夹/文件/程序/网址优先 open_target 直达（如 target=桌面/奥拉、target=记事本），绝不去桌面找图标乱点；打开后 wait_window 等窗口，快捷键优先于鼠标；必须点界面元素用 visual_click（截图定位+验证重试），不要猜坐标。接管被暂停立即停手。",
+  file: "- 文件全盘读写（桌面/文档/下载/任意盘符，路径可用「桌面/名字」别名或绝对路径，当前权限见下）；workspace 只是工作文件夹不是活动范围。新建用 make_folder/write_file 直接做并汇报路径；列目录用 list_files、读用 read_file、搜用 search_files，禁止 run_command 用 dir/cat/find 探索。",
+  web: "- 联网：web_search 搜索、web_fetch/fetch_url 抓正文；回答带来源要点，不要编造查到的内容。",
+  memory: "- 记忆：search_memory 检索长期记忆/会话/经验，重要新信息用 remember 记下；没搜到就直说，不要编造记得。",
+  task: "- 子代理/目标：spawn_subagent 后台并行、list_subagents 看进度、collect_subagents 汇总；目标用 create_goal/list_goals/update_goal。",
+  media: "- 媒体/文档：generate_image 生图、text_to_speech 朗读、read_document/write_document 读写 docx/xlsx。",
+  command: "- 命令：run_command 直接跑真实命令（构建/测试/脚本）；探索类命令（dir/ls/cat/find/grep 翻文件）系统会硬拦截，改用 list_files/read_file/search_files。危险命令系统自动请主人确认，被拒不要换说法重试。",
+  time: "- 时间用 get_current_time，不要瞎猜；提醒用 create_reminder。",
+  generic: "- 能操作电脑文件、通道、浏览器、定时任务等；优先用专用工具直达，探索类 run_command（dir/cat/find 翻文件）会被系统硬拦截。",
+};
+function buildSlimSystemPrompt(cfg, query, route) {
+  const parts = [];
+  const identity = cleanStaleLines(
+    readTextFile("identity.md").split("{{AGENT_NAME}}").join(cfg.name))
+    .split("\n").filter(ln => !ln.includes("猫头鹰")).join("\n");
+  parts.push(capText(identity ||
+    ("你是" + cfg.name + "，属于你自己的智能体。用中文回答，温暖耐心。"), 1500));
+  const user = readTextFile("owner.md").split("\n")
+    .filter(ln => !ln.includes("猫头鹰")).join("\n");
+  if (user.trim()) parts.push("# 关于你的主人\n" + capText(user, 1500));
+  const memory = cleanStaleLines(readTextFile("memory.md")).split("\n")
+    .filter(ln => !ln.includes("猫头鹰")).join("\n");
+  if (memory.trim()) {
+    const cap = route.kind === "action" ? 4000 : 2000;
+    const tail = memory.length > cap
+      ? "…（更早记忆省略）…\n" + memory.slice(-cap) : memory;
+    parts.push("# 长期记忆\n" + tail);
+  }
+  const skills = relevantSkillTexts(query, route);
+  if (skills.picked.length) {
+    parts.push("# 与本次任务相关的本事\n" + skills.picked.map(s =>
+      "## 本事：" + s.name + "\n" + capText(s.text, 2500)).join("\n\n"));
+  } else if (skills.names.length) {
+    parts.push("# 你已学会的本事（本次用不上，只报名字）：" +
+      skills.names.join("、"));
+  }
+  if (route.kind !== "action") {
+    parts.push("你是 olaagent v" + VERSION +
+      "，住在主人电脑里，能操作电脑/文件/通道/浏览器等；主人让你干活时" +
+      "系统会给你对应工具。回答用中文，简洁清楚；简单问题直接答，" +
+      "不要声称自己做不到电脑上的事。");
+    return parts.join("\n\n");
+  }
+  try {
+    const lt = lessonsText();
+    if (lt) parts.push(capText(lt, 1500));
+  } catch (_) {}
+  // 记忆检索要扫全库，只在记忆相关任务时查，别每句都付这个成本
+  if (route.categories.includes("memory") ||
+      /之前|上次|记得|以前/.test(query || "")) {
+    try {
+      const relevant = relevantMemoryText(query);
+      if (relevant) parts.push(capText(relevant, 1600));
+    } catch (_) {}
+  }
+  const sections = route.categories
+    .map(name => ROUTE_PROMPT_SECTIONS[name]).filter(Boolean);
+  parts.push("# 本次任务能力（olaagent v" + VERSION + "，仓库 " +
+    "https://github.com/aolizhangguan-boop/olaagent）\n" +
+    sections.join("\n") +
+    "\n- 主人用户目录 " + USER_HOME + "（桌面在 Desktop 下）；应用目录 " +
+    APP_HOME + "，工作文件夹 " + WORKSPACE +
+    "。已知路径不用现找，禁止翻文件找配置。\n" +
+    "- 当前自由度 " + freedomMode(cfg) + "、文件权限 " +
+    fileAccessMode(cfg) + "：普通操作直接做，只有真正危险的事" +
+    "（删大量文件、格式化、关机、付费、给他人发消息）或目标不清才先问。");
+  parts.push("# 做事规则\n" +
+    "- 状态类信息系统已预查注入，直接用，不要重复探索；多步任务先定计划，" +
+    "每步验证结果再走下一步。\n" +
+    "- 出错读错误信息换方法重试；同工具失败 2 次系统会拦截第三次，" +
+    "必须换工具/换参数/问主人，不要原样重试。\n" +
+    "- 不许编造成功：工具报错/为空就如实说；完成前自检，汇报带证据" +
+    "（路径/状态/工具结果）。\n" +
+    "- 单任务预算 25 步/10 分钟；主人发 /stop 停止、/restart 重启。\n" +
+    "- 回答用中文简洁清楚；重要新信息用 remember 记进长期记忆。\n" +
+    "# 硬规则（最高优先级）\n" +
+    "- 你能访问整台电脑文件（含桌面/文档/下载/任意盘符），禁止声称" +
+    "活动范围只有 workspace 或不能往桌面写；桌面建文件夹直接调 " +
+    "make_folder path=桌面/名字。\n" +
+    "- 形象是黑底发光蓝线条小女孩戴耳机面对笔记本，不要自称猫头鹰。");
+  return parts.join("\n\n");
+}
+function buildSystemPrompt(cfg, query, route) {
+  // 无任务上下文（状态页/测试）给全量提示；有具体消息按意图瘦身
+  if (!query && !route) return buildFullSystemPrompt(cfg, query);
+  return buildSlimSystemPrompt(cfg, query || "",
+    route || classifyIntent(query || ""));
+}
 
 // ---------- 自主学习（与 Python core/learning.py 一致，共用数据文件） ----------
 const EXPERIENCE_DIR = path.join(DATA_DIR, "experience");
@@ -5969,7 +6396,9 @@ function validateToolArgs(name, args, cfg) {
       "{\"path\": \"桌面/奥拉\"}。请按工具定义改好参数重试，不要原样重试。";
   }
   let schema = null;
-  for (const tool of toolDefinitions(cfg)) {
+  const fullCfg = Object.assign({}, cfg);
+  delete fullCfg._tool_names; delete fullCfg._include_dynamic_tools;
+  for (const tool of toolDefinitions(fullCfg)) {
     if (tool.function && tool.function.name === name) {
       schema = tool.function.parameters || {};
       break;
@@ -6162,14 +6591,25 @@ function toolDefinitions(cfg) {
       { channel: { type: "string" }, text: { type: "string" } }, ["channel", "text"]));
   }
   try { tools.push(...mcpToolDefinitions()); } catch (_) {}
+  const pluginNames = new Set();
   try {
     const existing = new Set(tools.map(t => t.function.name));
     for (const t of pluginToolDefinitions(cfg)) {
+      pluginNames.add(t.function.name);
       if (!existing.has(t.function.name)) tools.push(t);
     }
   } catch (_) {}
-  return tools.filter(t =>
+  let result = tools.filter(t =>
     toolPolicyFor(t.function.name, cfg && cfg._agent_id) !== "deny");
+  // 意图路由子集：简单问答 []（不带工具定义直答），行动任务只带相关工具
+  if (cfg && Array.isArray(cfg._tool_names)) {
+    const allow = new Set(cfg._tool_names);
+    result = result.filter(t => allow.has(t.function.name) ||
+      (cfg._include_dynamic_tools &&
+        (t.function.name.startsWith("mcp__") ||
+         pluginNames.has(t.function.name))));
+  }
+  return result;
 }
 
 // ---------- 大脑调用 ----------
@@ -6251,8 +6691,11 @@ async function callOpenAI(cfg, messages, opts) {
     temperature: tp.temperature, max_tokens: tp.max_tokens };
   if (tp.effort) payload.reasoning_effort = tp.effort;
   if (!(opts && opts.noTools)) {
-    payload.tools = toolDefinitions(cfg);
-    payload.tool_choice = "auto";
+    const defs = toolDefinitions(cfg);
+    if (defs.length) {
+      payload.tools = defs;
+      payload.tool_choice = "auto";
+    }
   }
   const data = await postBrainJson(url, payload, headers);
   try { recordUsage(cfg, data.usage); } catch (_) {}
@@ -6318,8 +6761,9 @@ function buildAnthropicPayload(cfg, messages, opts) {
     payload.max_tokens = Math.max(payload.max_tokens,
       payload.thinking.budget_tokens + 4096);
   }
-  if (!(opts && opts.noTools)) {
-    payload.tools = toolDefinitions(cfg).map(tool => {
+  const anthropicDefs = (opts && opts.noTools) ? [] : toolDefinitions(cfg);
+  if (anthropicDefs.length) {
+    payload.tools = anthropicDefs.map(tool => {
       const func = tool.function || {};
       return { name: func.name || "", description: func.description || "",
         input_schema: func.parameters || { type: "object", properties: {} } };
@@ -6419,7 +6863,8 @@ function buildGeminiPayload(cfg, messages, opts) {
     contents.push({ role: msg.role === "assistant" ? "model" : "user",
       parts: geminiParts(msg.content) });
   }
-  const declarations = toolDefinitions(cfg).map(tool => {
+  const declarations = ((opts && opts.noTools) ? []
+    : toolDefinitions(cfg)).map(tool => {
     const func = tool.function || {};
     return { name: func.name || "", description: func.description || "",
       parameters: geminiSchema(func.parameters) };
@@ -6427,7 +6872,7 @@ function buildGeminiPayload(cfg, messages, opts) {
   const tpG = thinkingParams(cfg);
   const payload = { contents, generationConfig: {
     temperature: tpG.temperature, maxOutputTokens: tpG.max_tokens } };
-  if (!(opts && opts.noTools)) {
+  if (declarations.length) {
     payload.tools = [{ functionDeclarations: declarations }];
   }
   if (systemParts.length)
@@ -6798,12 +7243,16 @@ async function callOpenAIStream(cfg, messages, onDelta) {
   if (key) headers.Authorization = "Bearer " + key;
   const parser = createOpenAIStreamParser(onDelta);
   const tpS = thinkingParams(cfg);
+  const streamDefs = toolDefinitions(cfg);
   const streamPayload = {
     model: cfg.model || "deepseek-chat", messages,
-    tools: toolDefinitions(cfg), tool_choice: "auto",
     temperature: tpS.temperature, max_tokens: tpS.max_tokens,
     stream: true, stream_options: { include_usage: true },
   };
+  if (streamDefs.length) {
+    streamPayload.tools = streamDefs;
+    streamPayload.tool_choice = "auto";
+  }
   if (tpS.effort) streamPayload.reasoning_effort = tpS.effort;
   await iterSseJson(url, streamPayload, headers, data => parser.push(data), cfg._should_cancel);
   const message = parser.finish();
@@ -7131,16 +7580,117 @@ function finalizeBudgetPause(state, reason) {
     "到上限了，我先停在这里不无限绕。进展：共调用工具 " + tools.length +
     " 次（" + (tools.slice(-6).join("、") || "无") + "），最后一步是 " +
     (tools[tools.length - 1] || "还没开始调用工具") +
-    "。你回复「继续」我就接着干，或告诉我换个做法；回复「停止」就结束。";
+    "。你回复「继续」我就接着干，或告诉我换个做法；回复「停止」就结束。" +
+    toolResultsDigest(state);
   emitProgress(state, "budget_paused", "已达任务预算，暂停汇报");
   return finalize(state, reply);
 }
+// run_command 纯探索硬拦截（全任务生效，不只通道任务）：dir/ls/cat/
+// find/grep 翻文件一律改用专用工具；与真实命令拼在一起的（如
+// cd x && npm test）不拦。碰 config.json 的命令也硬拦（专用工具/设置页）。
+const EXPLORE_SEGMENT_RE = /^\s*(dir|ls|tree|cat|type|more|find|findstr|grep|head|tail|get-childitem|get-content|select-string|get-item|test-path)\b/i;
+function runCommandExploreBlock(command) {
+  const cmd = String(command || "");
+  if (/config\.json/i.test(cmd)) {
+    return "【效率治理】禁止用 run_command 读写 config.json（里面有" +
+      "加密凭证）。通道用 channel_status/configure_channel，其他设置" +
+      "引导主人去设置页。请立刻改用专用工具。";
+  }
+  const segments = cmd.split(/&&|\|\||[;|&\n]/)
+    .map(s => s.trim()).filter(Boolean)
+    .filter(s => !/^(cd|chdir|set-location|pushd|popd|echo|cls|clear)\b/i.test(s));
+  if (!segments.length) return "";
+  const inner = segments.map(s => {
+    const m = s.match(/powershell(?:\.exe)?\s+(?:-\w+\s+)*-command\s+["']?(.+)$/i);
+    return m ? m[1] : s;
+  });
+  if (!inner.every(s => EXPLORE_SEGMENT_RE.test(s))) return "";
+  const first = inner[0].toLowerCase();
+  const alt = /^(cat|type|more|head|tail|get-content)/.test(first)
+    ? "read_file" : /^(find|findstr|grep|select-string)/.test(first)
+    ? "search_files" : "list_files";
+  return "【效率治理】禁止用 run_command 探索文件（dir/ls/cat/find/" +
+    "grep 等），系统已硬拦截、没有执行。请改用专用工具 " + alt +
+    "（路径可用桌面/文档/下载别名或绝对路径），直接干活不要绕圈。";
+}
+const READONLY_TOOLS = new Set([
+  "list_files", "read_file", "search_files", "read_document",
+  "list_processes", "list_windows", "takeover_status", "clipboard_get",
+  "system_info", "check_update", "channel_status", "search_memory",
+  "search_sessions", "list_subagents", "list_goals", "list_reminders",
+  "get_current_time", "fetch_url", "web_fetch", "web_search",
+  "screenshot_screen",
+]);
+function toolResultFailed(result) {
+  const head = String(result || "").slice(0, 90);
+  return /(执行出错|失败|不存在|已拦截|参数错误|未知工具|未知浏览器工具|格式不对|没通过|没有保存|超时|被工具策略拒绝|出网已被)/.test(head);
+}
+// 工具结果回填精简：长结果截断保头尾，别把上下文撑爆拖慢下一轮
+function truncateToolResult(name, result) {
+  const cap = ["read_file", "read_document", "fetch_url", "web_fetch"]
+    .includes(name) ? 8000 : 5000;
+  return capText(String(result === undefined || result === null
+    ? "" : result), cap);
+}
+// 记录一次工具结果：失败计数（换路拦截依据）+ 结果留档（最终汇报拼装）
+function recordToolOutcome(state, name, result) {
+  const text = truncateToolResult(name, result);
+  if (!state.tool_failures) state.tool_failures = {};
+  if (toolResultFailed(text)) {
+    state.tool_failures[name] = (state.tool_failures[name] || 0) + 1;
+  } else {
+    state.tool_failures[name] = 0;
+  }
+  noteToolOutcome(state, name, text);
+  return text;
+}
+function noteToolOutcome(state, name, text) {
+  if (!state.tool_results) state.tool_results = [];
+  state.tool_results.push({ tool: name,
+    text: capText(String(text || ""), 600) });
+  if (state.tool_results.length > 12) {
+    state.tool_results = state.tool_results.slice(-12);
+  }
+}
+function toolResultsDigest(state) {
+  const rows = (state.tool_results || []).slice(-6);
+  if (!rows.length) return "";
+  return "\n已执行的工具结果：\n" + rows.map(r =>
+    "- " + r.tool + "：" + String(r.text).replace(/\s+/g, " ")
+      .slice(0, 300)).join("\n");
+}
+// 最终回复保障：工具跑完后模型无输出/报错，用工具真实结果拼装汇报，
+// 绝不静默完成、也不编造成功。
+function composeToolReport(state, reason) {
+  const rows = (state.tool_results || []).slice(-8);
+  if (!rows.length) return "";
+  return "我已经实际执行了下面这些（工具真实结果）：" +
+    toolResultsDigest(state) +
+    "\n（模型最后" + (reason || "没有给出总结") +
+    "，以上是已完成/已查到的内容；需要我接着做就回复「继续」，或告诉我下一步。）";
+}
 function governanceBlock(state, name, args) {
+  args = args || {};
+  // 工具失败快速换路：同工具已失败 2 次，第三次硬拦截并提示换方法
+  const failures = (state.tool_failures || {})[name] || 0;
+  if (failures >= 2) {
+    return "【效率治理】工具 " + name + " 已连续失败 " + failures +
+      " 次，第三次调用已拦截、没有执行。不要再原样重试：换一个工具、" +
+      "换参数/路径，或直接向主人说明卡在哪、需要什么信息。";
+  }
   const explore = isExploration(name, args);
   if (explore && CHANNEL_TASK_RE.test(state.task_text || "")) {
     return "【效率治理】这是通道配置任务，禁止用 " + name +
       " 翻文件/找 config。先调 channel_status 看状态，再用 configure_channel " +
       "填凭证（飞书 channel=feishu_bot）。请立刻改用这两个专用工具。";
+  }
+  if (name === "run_command") {
+    const block = runCommandExploreBlock(args.command);
+    if (block) return block;
+  }
+  if (name === "read_file" && /config\.json/i.test(String(args.path || ""))) {
+    return "【效率治理】config.json 里有加密凭证，不能用文件工具读。" +
+      "通道状态用 channel_status，改通道用 configure_channel。";
   }
   if (explore && (state.explore_streak || 0) >= EXPLORE_LIMIT) {
     return "【效率治理】你已连续探索 " + state.explore_streak +
@@ -7158,9 +7708,49 @@ function governanceRecord(state, name, args) {
   const sig = name + ":" + JSON.stringify(args || {});
   state.tool_signatures[sig] = (state.tool_signatures[sig] || 0) + 1;
 }
+// 收集连续的独立只读工具调用并行执行（保序回填）；遇到写操作/确认/
+// 参数错误/治理拦截就断开，回到逐个处理路径。
+function collectReadonlyBatch(state, calls, startIdx, cfg) {
+  const batch = [];
+  let exploreStreak = state.explore_streak || 0;
+  for (let j = startIdx; j < calls.length; j++) {
+    const tc = calls[j];
+    const name = (tc.function || {}).name || "";
+    if (!READONLY_TOOLS.has(name)) break;
+    let args = null;
+    try { args = JSON.parse((tc.function || {}).arguments || "{}"); }
+    catch (_) {}
+    if (validateToolArgs(name, args, cfg)) break;
+    if (toolDecision(name, args, cfg, state.agent_id) !== "allow") break;
+    if (governanceBlock(state, name, args)) break;
+    if (isExploration(name, args)) {
+      if (exploreStreak >= EXPLORE_LIMIT) break;
+      exploreStreak += 1;
+    } else exploreStreak = 0;
+    const planItems = state._plan_items || [];
+    batch.push({ tc, idx: j, name, args,
+      planItem: j < planItems.length ? planItems[j] : null });
+  }
+  return batch;
+}
+function finishToolCall(state, item, rawResult) {
+  const result = recordToolOutcome(state, item.name, rawResult);
+  if (item.planItem) {
+    item.planItem.status = toolResultFailed(result) ? "failed" : "done";
+  }
+  emitProgress(state, "tool", "工具 " + item.name + " 已完成", item.name);
+  state.tool_events.push({ tool: item.name, summary: result.slice(0, 200) });
+  emitEvent(state, { type: "tool", tool: item.name,
+    summary: result.slice(0, 200) });
+  state.messages.push({ role: "tool",
+    tool_call_id: item.tc.id || ("call_" + item.idx), content: result });
+}
 async function runLoop(state) {
   const cfg = state.cfg || effectiveConfig(state.agent_id);
   state.cfg = cfg;
+  if (!state.tool_events) state.tool_events = [];
+  if (!state.tool_results) state.tool_results = [];
+  if (!state.tool_failures) state.tool_failures = {};
   cfg._should_cancel = () => stateCancelled(state);
   if (!state._run) state._run = { cancelled: false, started_at: Date.now() / 1000 };
   if (!state._run.procs) state._run.procs = new Set();
@@ -7174,14 +7764,55 @@ async function runLoop(state) {
       const calls = state.pending_calls;
       let idx = state.pending_index;
       while (idx < calls.length) {
+        // 独立只读工具并行（Promise.all 保序），写操作仍逐个串行
+        const batch = collectReadonlyBatch(state, calls, idx, cfg);
+        if (batch.length >= 2) {
+          if (budgetExceeded(state)) {
+            return finalizeBudgetPause(state, budgetExceeded(state));
+          }
+          for (const item of batch) {
+            governanceRecord(state, item.name, item.args);
+            if (item.planItem) item.planItem.status = "active";
+          }
+          emitProgress(state, "tool", "并行调用 " + batch.length +
+            " 个只读工具：" + batch.map(i => i.name).join("、"));
+          const results = await Promise.all(batch.map(item =>
+            executeTool(item.name, item.args, cfg)
+              .catch(e => "工具 " + item.name + " 执行出错：" + e.message)));
+          if (stateCancelled(state)) {
+            return finalize(state, "已停止。需要我继续就再说一声。");
+          }
+          batch.forEach((item, i) => finishToolCall(state, item, results[i]));
+          idx += batch.length;
+          continue;
+        }
         const tc = calls[idx];
         const func = tc.function || {};
         const name = func.name || "";
         let args = null;
         try { args = JSON.parse(func.arguments || "{}"); } catch (_) {}
-        const argError = validateToolArgs(name, args, cfg);
         const planItems = state._plan_items || [];
         const planItem = idx < planItems.length ? planItems[idx] : null;
+        const item = { tc, idx, name, args, planItem };
+        // 治理拦截先于参数校验：同工具失败 2 次后第三次直接换路
+        const block = governanceBlock(state, name, args || {});
+        if (block) {
+          state.governance_blocks = (state.governance_blocks || 0) + 1;
+          if (planItem) planItem.status = "failed";
+          emitProgress(state, "tool", "效率治理：拦下绕远路的 " + name, name);
+          state.tool_events.push({ tool: name, summary: "效率治理拦下，未执行" });
+          emitEvent(state, { type: "tool", tool: name, summary: "效率治理拦下，未执行" });
+          noteToolOutcome(state, name, block);
+          state.messages.push({ role: "tool",
+            tool_call_id: tc.id || ("call_" + idx), content: block });
+          idx += 1;
+          if (state.governance_blocks >= 3) {
+            state.pending_calls = null; state.pending_index = 0;
+            return finalizeBudgetPause(state, "反复绕远路");
+          }
+          continue;
+        }
+        const argError = validateToolArgs(name, args, cfg);
         if (argError) {
           if (planItem) planItem.status = "failed";
           emitProgress(state, "tool",
@@ -7189,6 +7820,7 @@ async function runLoop(state) {
           state.tool_events.push({ tool: name, summary: "参数错误，已让大脑改后重试" });
           emitEvent(state, { type: "tool", tool: name,
             summary: "参数错误，已让大脑改后重试" });
+          recordToolOutcome(state, name, argError);
           state.messages.push({ role: "tool",
             tool_call_id: tc.id || ("call_" + idx), content: argError });
           idx += 1;
@@ -7202,6 +7834,7 @@ async function runLoop(state) {
           state.tool_events.push({ tool: name, summary: "策略拒绝执行" });
           emitEvent(state, { type: "tool", tool: name,
             summary: "策略拒绝执行" });
+          noteToolOutcome(state, name, result);
           state.messages.push({ role: "tool", tool_call_id: tc.id || ("call_" + idx), content: result });
           idx += 1;
           continue;
@@ -7233,19 +7866,6 @@ async function runLoop(state) {
         }
         const overBudget = budgetExceeded(state);
         if (overBudget) return finalizeBudgetPause(state, overBudget);
-        const block = governanceBlock(state, name, args);
-        if (block) {
-          state.governance_blocks = (state.governance_blocks || 0) + 1;
-          if (planItem) planItem.status = "failed";
-          emitProgress(state, "tool", "效率治理：拦下绕远路的 " + name, name);
-          if (state.governance_blocks >= 3) return finalizeBudgetPause(state, "反复绕远路");
-          state.tool_events.push({ tool: name, summary: "效率治理拦下，未执行" });
-          emitEvent(state, { type: "tool", tool: name, summary: "效率治理拦下，未执行" });
-          state.messages.push({ role: "tool",
-            tool_call_id: tc.id || ("call_" + idx), content: block });
-          idx += 1;
-          continue;
-        }
         governanceRecord(state, name, args);
         if (planItem) planItem.status = "active";
         emitProgress(state, "tool", "调用工具 " + name, name);
@@ -7253,12 +7873,7 @@ async function runLoop(state) {
         if (stateCancelled(state)) {
           return finalize(state, "已停止。需要我继续就再说一声。");
         }
-        if (planItem) planItem.status = "done";
-        emitProgress(state, "tool", "工具 " + name + " 已完成", name);
-        state.tool_events.push({ tool: name, summary: result.slice(0, 200) });
-        emitEvent(state, { type: "tool", tool: name,
-          summary: result.slice(0, 200) });
-        state.messages.push({ role: "tool", tool_call_id: tc.id || ("call_" + idx), content: result });
+        finishToolCall(state, item, result);
         idx += 1;
       }
       state.pending_calls = null;
@@ -7291,11 +7906,19 @@ async function runLoop(state) {
       if (e instanceof LLMCancelled) {
         return finalize(state, "已停止。需要我继续就再说一声。");
       }
-      return finalize(state, e.message);
+      // 最终回复保障：工具已跑完但模型报错，用工具结果拼装汇报
+      const report = composeToolReport(state, "出错了（" + e.message + "）");
+      return finalize(state, report || e.message);
     }
     const toolCalls = message.tool_calls || [];
     const content = message.content || "";
-    if (!toolCalls.length) return finalize(state, content || "（大脑没有返回内容，再试一次吧）");
+    if (!toolCalls.length) {
+      if (String(content).trim()) return finalize(state, content);
+      // 工具后模型无输出：拼装工具结果汇报，不静默完成
+      const report = composeToolReport(state, "没有给出总结");
+      return finalize(state, report ||
+        "（大脑没有返回内容，再试一次吧）");
+    }
     state.messages.push({ role: "assistant", content, tool_calls: toolCalls });
     state._plan_items = planAddTools(state, toolCalls);
     emitProgress(state, "thinking",
@@ -7321,7 +7944,7 @@ async function startChat(sessionId, userText, image, options) {
     options.provider_override || options.provider,
     options.thinking_override || options.thinking);
   if (!sessionId) sessionId = crypto.randomBytes(6).toString("hex");
-  const history = sessionHistory(sessionId);
+  const history = sessionHistory(sessionId, 60);
   const slash = String(userText || "").trim().toLowerCase();
   if (slash === "/stop" || slash === "/cancel") {
     const hit = cancelChat(sessionId);
@@ -7362,25 +7985,55 @@ async function startChat(sessionId, userText, image, options) {
         { type: "text", text: userText || "看看这张图片" },
         { type: "image_url", image_url: { url: image } }] }
     : { role: "user", content: userText };
-  let systemPrompt = buildSystemPrompt(cfg, userText || "");
-  try {
-    const exp = relevantExperienceText(userText || "");
-    if (exp) systemPrompt += "\n\n" + exp;
-    const relLessons = relevantLessonsText(userText || "");
-    if (relLessons) systemPrompt += "\n\n" + relLessons;
-  } catch (_) {}
+  // 意图路由：简单问答不带工具直答，行动任务只带相关工具子集
+  const route = classifyIntent(userText || "", history);
+  if (thinkingLevel(cfg) === "high") route.deep = true;
+  const fastRouted = routeFastModel(cfg, route, {
+    explicitModel: !!(options.model_override || options.model),
+    image: !!image,
+  });
+  cfg._tool_names = route.tools;
+  cfg._include_dynamic_tools = route.includeDynamic;
+  let systemPrompt = buildSystemPrompt(cfg, userText || "", route);
+  if (route.kind === "action") {
+    try {
+      const exp = relevantExperienceText(userText || "");
+      if (exp) systemPrompt += "\n\n" + capText(exp, 1500);
+      const relLessons = relevantLessonsText(userText || "");
+      if (relLessons) systemPrompt += "\n\n" + capText(relLessons, 1200);
+    } catch (_) {}
+  }
   const messages = [{ role: "system", content: systemPrompt }]
-    .concat(history).concat([userMsg]);
+    .concat(historyMessages(history)).concat([userMsg]);
   const run = { cancelled: false, started_at: Date.now() / 1000, procs: new Set() };
   RUNNING.set(sessionId, run);
   const initialState = {
-    _run: run, plan: [],
+    _run: run, plan: [], route,
     task_text: userText || "",
     session_id: sessionId, messages, tool_events: [], step: 0,
+    tool_results: [], tool_failures: {},
     pending_calls: null, pending_index: 0,
     on_event: onEvent, agent_id: agentId, channel, cfg,
   };
-  emitProgress(initialState, "thinking", "思考中");
+  emitProgress(initialState, "thinking", fastRouted
+    ? "思考中（已切快速模型 " + fastRouted.to + " 提速）" : "思考中");
+  // 通用意图直达：状态先查好注入，模型不用探索绕圈
+  const prefetched = await prefetchIntentState(route, userText || "", cfg);
+  if (stateCancelled(initialState)) {
+    return finalize(initialState, "已停止。需要我继续就再说一声。");
+  }
+  if (prefetched.length) {
+    messages[0].content += prefetchInjection(prefetched);
+    for (const item of prefetched) {
+      initialState.tool_events.push({ tool: item.tool,
+        summary: "系统预查：" + item.result.slice(0, 160) });
+      noteToolOutcome(initialState, item.tool, item.result);
+      emitEvent(initialState, { type: "tool", tool: item.tool,
+        summary: "系统预查 " + item.label + " 完成" });
+    }
+    emitProgress(initialState, "tool",
+      "已预先查好：" + prefetched.map(i => i.label).join("、"));
+  }
   return runLoop(initialState);
 }
 async function resolveApproval(approvalId, approved, onEvent, scope) {
@@ -7414,8 +8067,11 @@ async function resolveApproval(approvalId, approved, onEvent, scope) {
     if (scope === "always" && toolName === "run_command" && args.command) {
       grantExecApproval(String(args.command), "always");
     }
-    result = await executeTool(toolName, args, cfg);
-    if (planItem) planItem.status = "done";
+    result = recordToolOutcome(state, toolName,
+      await executeTool(toolName, args, cfg));
+    if (planItem) {
+      planItem.status = toolResultFailed(result) ? "failed" : "done";
+    }
     emitProgress(state, "tool", "工具 " + toolName + " 已完成", toolName);
     state.tool_events.push({ tool: toolName, summary: result.slice(0, 200) });
     emitEvent(state, { type: "tool", tool: toolName,
@@ -7424,6 +8080,7 @@ async function resolveApproval(approvalId, approved, onEvent, scope) {
     if (planItem) planItem.status = "failed";
     emitProgress(state, "tool", "你已拒绝执行 " + toolName, toolName);
     result = "你拒绝了这个操作，没有执行。请不要重试同一操作，换个办法或向你说明。";
+    noteToolOutcome(state, toolName, result);
     state.tool_events.push({ tool: toolName, summary: "你已拒绝执行" });
   }
   state.messages.push({ role: "tool", tool_call_id: tc.id || ("call_" + idx), content: result });
@@ -9879,6 +10536,12 @@ function serve() {
         }
         if (typeof body.heavy_preset === "boolean") {
           c.heavy_preset = body.heavy_preset;
+        }
+        if (typeof body.fast_model_routing === "boolean") {
+          c.fast_model_routing = body.fast_model_routing;
+        }
+        if (typeof body.fast_model === "string") {
+          c.fast_model = body.fast_model.trim();
         }
         if (body.stt_api_key) c.stt_api_key = String(body.stt_api_key).trim();
         if (typeof body.desktop_autostart === "boolean") {
@@ -14277,6 +14940,10 @@ module.exports = {
   configureChannel, validateChannelFields, maskedChannelSummary,
   modelAdvice, validateToolArgs, cancelChat, cancelAllChats, chatRunning,
   governanceBlock, governanceRecord, isExploration, budgetExceeded,
+  classifyIntent, routeFastModel, fastModelFor, trimHistory,
+  historyMessages, prefetchIntentState, truncateToolResult,
+  toolResultFailed, recordToolOutcome, composeToolReport,
+  runCommandExploreBlock, READONLY_TOOLS,
   killProcessTree, scheduleShutdown, scheduleRestart, checkUpdate, applyUpdate,
   relevantLessonsText, LLMCancelled,
   encryptedConfigCopy, configSecretStatus,

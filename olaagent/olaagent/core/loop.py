@@ -12,6 +12,8 @@ from ..tools.registry import execute_tool, validate_tool_args
 from .brain import LLMCancelled, LLMError, call_llm, call_llm_stream
 from .config import (EXPLORE_LIMIT, LOCK, MAX_STEPS, TASK_BUDGET_SECONDS,
                      load_config, provider_by_id, tool_decision)
+from .fastpath import (PARALLEL_SAFE, classify, estimate_tokens,
+                       fast_model_route, trim_history, trim_tool_result)
 from .sessions import save_session_message, session_history
 
 PENDING = {}  # approval_id -> 正在等命令确认的循环状态
@@ -134,8 +136,9 @@ def finalize(state, reply):
     try:
         from .learning import record_experience
         task = state.get("task_text") or ""
-        tools = [e.get("tool") for e in state.get("tool_events") or []
-                 if e.get("tool")]
+        tools = list(dict.fromkeys(
+            e.get("tool") for e in state.get("tool_events") or []
+            if e.get("tool")))
         if task and (tools or len(task) >= 8):
             record_experience(task, reply, tools,
                               success=not str(reply).startswith(
@@ -315,6 +318,9 @@ def _governance_block(state, name, args):
                 "configure_channel，文件用 list_files/read_file 的明确路径，"
                 "更新用 check_update），或向主人汇报卡在哪。"
                 % state.get("explore_streak", 0))
+    if state.get("tool_failures", {}).get(name, 0) >= 2:
+        return ("【快速换路】工具 %s 已失败 2 次，不要再试它。"
+                "换别的工具/方法，或向主人汇报卡在哪。" % name)
     sig = name + ":" + json.dumps(args or {}, ensure_ascii=False, sort_keys=True)
     if state.get("tool_signatures", {}).get(sig, 0) >= 3:
         return ("【效率治理】工具 %s 已用相同参数调用 3 次，不要原样重试。"
@@ -330,6 +336,25 @@ def _governance_record(state, name, args):
     sig = name + ":" + json.dumps(args or {}, ensure_ascii=False, sort_keys=True)
     sigs = state.setdefault("tool_signatures", {})
     sigs[sig] = sigs.get(sig, 0) + 1
+
+
+_FAIL_HINT = re.compile(r"出错|失败|错误|error|exception|traceback|不存在|拒绝|超时", re.I)
+
+
+def _assemble_reply(state, reason=""):
+    """最终回复保障：模型无输出/报错时用工具结果拼装汇报，不静默完成。"""
+    events = state.get("tool_events") or []
+    lines = []
+    if reason:
+        lines.append(reason)
+    if events:
+        lines.append("已执行 %d 步：" % len(events))
+        for e in events[-8:]:
+            lines.append("- %s：%s" % (e.get("tool", ""),
+                                        str(e.get("summary", ""))[:160]))
+    else:
+        lines.append("这次没能生成回复，你再发一次或换个说法试试。")
+    return "\n".join(lines)
 
 
 def run_loop(state):
@@ -348,6 +373,51 @@ def run_loop(state):
         if state.get("pending_calls") is not None:
             calls = state["pending_calls"]
             idx = state["pending_index"]
+            # 独立只读工具并行：一批全是安全只读且策略放行时并发执行保序
+            if idx == 0 and len(calls) > 1:
+                _parsed = []
+                for _tc in calls:
+                    _fn = _tc.get("function", {})
+                    try:
+                        _a = json.loads(_fn.get("arguments") or "{}")
+                    except Exception:
+                        _a = None
+                    _parsed.append((_tc, _fn.get("name", ""), _a))
+                if all(n in PARALLEL_SAFE and isinstance(a, dict)
+                       and not validate_tool_args(n, a, cfg)
+                       and tool_decision(n, a, cfg,
+                                         state.get("agent_id", "main")) == "allow"
+                       and not _governance_block(state, n, a)
+                       for _tc, n, a in _parsed):
+                    from concurrent.futures import ThreadPoolExecutor
+                    emit_progress(state, "tool",
+                                  "并行执行 %d 个只读工具" % len(calls))
+                    with ThreadPoolExecutor(max_workers=min(4, len(calls))) as ex:
+                        _results = list(ex.map(
+                            lambda na: trim_tool_result(
+                                execute_tool(na[0], na[1], cfg)),
+                            [(n, a) for _tc, n, a in _parsed]))
+                    _items = state.get("_plan_items") or []
+                    for _i, ((_tc, _n, _a), _r) in enumerate(
+                            zip(_parsed, _results)):
+                        _governance_record(state, _n, _a)
+                        if _FAIL_HINT.search(_r[:300]):
+                            _f = state.setdefault("tool_failures", {})
+                            _f[_n] = _f.get(_n, 0) + 1
+                        if _i < len(_items):
+                            _items[_i]["status"] = "done"
+                        state["tool_events"].append(
+                            {"tool": _n, "summary": _r[:200]})
+                        if state.get("on_event"):
+                            state["on_event"]({"type": "tool", "tool": _n,
+                                                "summary": _r[:200]})
+                        state["messages"].append({
+                            "role": "tool",
+                            "tool_call_id": _tc.get("id", "call_%d" % _i),
+                            "content": _r})
+                    state["pending_calls"] = None
+                    state["pending_index"] = 0
+                    continue
             while idx < len(calls):
                 tc = calls[idx]
                 func = tc.get("function", {})
@@ -454,7 +524,10 @@ def run_loop(state):
                 if plan_item:
                     plan_item["status"] = "active"
                 emit_progress(state, "tool", "调用工具 %s" % name, name)
-                result = execute_tool(name, args, cfg)
+                result = trim_tool_result(execute_tool(name, args, cfg))
+                if _FAIL_HINT.search(result[:300]):
+                    fails = state.setdefault("tool_failures", {})
+                    fails[name] = fails.get(name, 0) + 1
                 if _cancelled(state):
                     return _finalize_cancelled(state)
                 if plan_item:
@@ -497,11 +570,16 @@ def run_loop(state):
         except LLMCancelled:
             return _finalize_cancelled(state)
         except LLMError as e:
+            if state.get("tool_events"):
+                return finalize(state, _assemble_reply(
+                    state, "模型中途出错（%s），先把已干完的汇报给你：" % e))
             return finalize(state, str(e))
         tool_calls = message.get("tool_calls") or []
         content = message.get("content") or ""
         if not tool_calls:
-            return finalize(state, content or "（大脑没有返回内容，再试一次吧）")
+            if not str(content).strip():
+                content = _assemble_reply(state)
+            return finalize(state, content)
         assistant_msg = {"role": "assistant", "content": content, "tool_calls": tool_calls}
         state["messages"].append(assistant_msg)
         state["_plan_items"] = _plan_add_tools(state, tool_calls)
@@ -580,7 +658,13 @@ def start_chat(session_id, user_text, image=None, on_event=None,
                              agent_id=agent_id, channel=channel)
         return {"status": "done", "session_id": session_id,
                 "reply": reply, "tool_events": []}
-    system_prompt = build_system_prompt(cfg)
+    plan = classify(user_text or "")
+    cfg, route_note = fast_model_route(cfg, user_text or "")
+    if plan["tools"] is not None:
+        cfg["_tool_names"] = plan["tools"]
+    system_prompt = build_system_prompt(cfg, task_text=user_text or "")
+    if route_note:
+        system_prompt += "\n（" + route_note + "）"
     try:
         from .learning import relevant_experience_text, relevant_lessons_text
         exp = relevant_experience_text(user_text or "")
@@ -599,7 +683,19 @@ def start_chat(session_id, user_text, image=None, on_event=None,
     except Exception:
         pass
     messages = [{"role": "system", "content": system_prompt}]
-    messages.extend(history)
+    messages.extend(trim_history(history))
+    precheck_events = []
+    if plan.get("precheck"):
+        _tool, _args = plan["precheck"]
+        try:
+            _result = trim_tool_result(execute_tool(_tool, dict(_args), cfg))
+            messages.append({"role": "system", "content":
+                             "系统已预检 %s，结果如下，直接据此动手，"
+                             "不要再探索找状态：\n%s" % (_tool, _result)})
+            precheck_events.append(
+                {"tool": _tool, "summary": "系统预检：" + _result[:160]})
+        except Exception:
+            pass
     if image:
         messages.append({"role": "user", "content": [
             {"type": "text", "text": user_text or "看看这张图片"},
@@ -615,7 +711,7 @@ def start_chat(session_id, user_text, image=None, on_event=None,
         "task_text": user_text or "",
         "session_id": session_id,
         "messages": messages,
-        "tool_events": [],
+        "tool_events": precheck_events,
         "step": 0,
         "pending_calls": None,
         "pending_index": 0,

@@ -382,6 +382,12 @@ def tool_definitions(cfg):
                                     cfg.get("_agent_id")) != "deny"]
     except Exception:
         pass
+    # 快速路径：cfg["_tool_names"] 给了子集就只带相关工具（简单问答为
+    # 空列表=不带工具直答），上下文从 62 个工具定义瘦到个位数。
+    names = (cfg or {}).get("_tool_names")
+    if names is not None:
+        keep = set(names)
+        tools = [t for t in tools if t["function"]["name"] in keep]
     return tools
 
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""12.16.1.1 导航切页 + 真实数据 + 会话折叠测试。"""
+"""12.16.1.2 导航切页 + 真实数据 + 会话折叠测试。"""
 import os
 import re
 import subprocess
@@ -30,16 +30,17 @@ pages = [("对话", "chat", "viewChat"), ("控制台", "status", "viewStatus"),
          ("设置", "settings", "viewSettings")]
 for label, view, vid in pages:
     check(f"菜单「{label}」点击切到 {view} 页",
-          label in nav and f"showView('{view}')" in nav
+          label in nav and f'data-view="{view}"' in nav
+          and "bindSideNav" in html
           and f'id="{vid}"' in html)
 check("自动任务与任务看板不再共用一页",
-      nav.count("showView('tasks')") == 1
-      and nav.count("showView('automation')") == 1)
+      nav.count('data-view="tasks"') == 1
+      and nav.count('data-view="automation"') == 1)
 check("hash 路由后退/刷新保持", "hashchange" in html
       and 'history.pushState(null, "", "#/" + name)' in html
       and "hashView" in html)
 check("当前页高亮 aria-current", 'aria-current' in html
-      and 'nav.classList.toggle("nav-on", v === name)' in html)
+      and "function highlightNav" in html)
 check("加载失败错误+重试", "function viewError" in html
       and "loadGuarded" in html and '"重试"' in html)
 for box, fn in [("dashboard", "loadStatus"), ("marketList", "loadMarket"),

@@ -44,9 +44,9 @@ LOCK = threading.RLock()
 def _read_version():
     try:
         v = (APP_HOME / "VERSION").read_text(encoding="utf-8").strip()
-        return v or "12.16.1.1"
+        return v or "12.16.1.2"
     except Exception:
-        return "12.16.1.1"
+        return "12.16.1.2"
 
 
 VERSION = _read_version()
@@ -207,6 +207,8 @@ DEFAULT_CONFIG = {
     "close_to_tray": True,
     # 重型版：模型思考档位 / 联网搜索 / 图像生成 / TTS / 出网策略。
     "thinking": "auto",  # off/low/medium/high/auto
+    "fast_model_routing": True,  # 慢思考模型非深度任务自动切快速模型
+    "fast_model": "",  # 快速模型名（空=按服务商默认，如 deepseek-chat）
     "search_provider": "duckduckgo",  # duckduckgo/brave/tavily/serpapi/custom
     "search_api_key": "",
     "search_base_url": "",
@@ -975,6 +977,8 @@ def public_settings(cfg):
         "dingtalk_webhook_masked": mask_secret(cfg.get("dingtalk_webhook", "")),
         "secrets_encrypted": config_secret_status()["ok"],
         "thinking": cfg.get("thinking", "auto"),
+        "fast_model_routing": cfg.get("fast_model_routing") is not False,
+        "fast_model": cfg.get("fast_model", ""),
         "model_advice": model_advice(cfg),
         "search_provider": cfg.get("search_provider", "duckduckgo"),
         "has_search_key": bool(cfg.get("search_api_key")),

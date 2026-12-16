@@ -163,10 +163,12 @@ def _call_openai(cfg, messages):
     payload = {
         "model": cfg.get("model") or "deepseek-chat",
         "messages": messages,
-        "tools": tool_definitions(cfg),
-        "tool_choice": "auto",
         "temperature": thinking_params(cfg)["temperature"],
     }
+    _tools = tool_definitions(cfg)
+    if _tools:  # 简单问答不带工具定义，首字更快
+        payload["tools"] = _tools
+        payload["tool_choice"] = "auto"
     _effort = thinking_params(cfg)["effort"]
     if _effort:
         payload["reasoning_effort"] = _effort
@@ -446,12 +448,14 @@ def _call_openai_stream(cfg, messages, on_delta):
     payload = {
         "model": cfg.get("model") or "deepseek-chat",
         "messages": messages,
-        "tools": tool_definitions(cfg),
-        "tool_choice": "auto",
         "temperature": thinking_params(cfg)["temperature"],
         "stream": True,
         "stream_options": {"include_usage": True},
     }
+    _tools = tool_definitions(cfg)
+    if _tools:
+        payload["tools"] = _tools
+        payload["tool_choice"] = "auto"
     headers = {}
     key = _api_key_for(cfg)
     if key:

@@ -74,6 +74,7 @@ input,select,textarea{font-family:inherit;color:inherit}
   transition:background .13s,color .13s}
 .nav-item svg{width:16px;height:16px;flex:none;opacity:.75}
 .nav-item:hover{background:var(--bg-hover);color:var(--ink)}
+.nav-item:active{background:var(--bg-active);color:var(--ink)}
 .nav-item.nav-on{background:var(--bg-active);color:var(--ink);font-weight:600}
 .nav-item .nav-badge{margin-left:auto;font-size:11px;color:var(--accent-ink);
   background:var(--accent-soft);border-radius:99px;padding:1px 7px;font-family:var(--mono)}
@@ -751,14 +752,14 @@ html[data-theme="dark"] #content::before,html[data-theme="dark"] #content::after
     <button class="new-btn" onclick="createSession()" title="新建对话">＋ 新建</button>
   </div>
   <nav class="side-nav">
-    <button class="nav-item nav-on" id="navChat" onclick="showView('chat')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12.5h5"/></svg>对话</button>
-    <button class="nav-item" id="navStatus" onclick="showView('status')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/></svg>控制台</button>
-    <button class="nav-item" id="navMarket" onclick="showView('market')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.2 4.6L19 9l-3.5 3.3.9 4.9L12 14.8l-4.4 2.4.9-4.9L5 9l4.8-1.4z"/></svg>能力库<span class="nav-badge" id="marketBadge" hidden></span></button>
-    <button class="nav-item" id="navAutomation" onclick="showView('automation')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></svg>自动任务</button>
-    <button class="nav-item" id="navLearn" onclick="showView('learn')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4c-2-1.6-5-2-8-2v16c3 0 6 .4 8 2 2-1.6 5-2 8-2V2c-3 0-6 .4-8 2z"/><path d="M12 4v16"/></svg>学习中心</button>
-    <button class="nav-item" id="navComputer" onclick="showView('computer')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4M7 9l3 2-3 2M12.5 13H17"/></svg>电脑接管</button>
-    <button class="nav-item" id="navTasks" onclick="showView('tasks')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="5" height="16" rx="1"/><rect x="10" y="4" width="5" height="10" rx="1"/><rect x="17" y="4" width="5" height="13" rx="1"/></svg>任务看板<span class="nav-badge" id="tasksBadge" hidden></span></button>
-    <button class="nav-item" id="navSettings" onclick="showView('settings')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7h9M18 7h1M5 12h3M12 12h7M5 17h11M20 17h-1"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="17" r="2"/></svg>设置</button>
+    <button class="nav-item nav-on" id="navChat" data-view="chat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12.5h5"/></svg>对话</button>
+    <button class="nav-item" id="navStatus" data-view="status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/></svg>控制台</button>
+    <button class="nav-item" id="navMarket" data-view="market"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.2 4.6L19 9l-3.5 3.3.9 4.9L12 14.8l-4.4 2.4.9-4.9L5 9l4.8-1.4z"/></svg>能力库<span class="nav-badge" id="marketBadge" hidden></span></button>
+    <button class="nav-item" id="navAutomation" data-view="automation"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></svg>自动任务</button>
+    <button class="nav-item" id="navLearn" data-view="learn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4c-2-1.6-5-2-8-2v16c3 0 6 .4 8 2 2-1.6 5-2 8-2V2c-3 0-6 .4-8 2z"/><path d="M12 4v16"/></svg>学习中心</button>
+    <button class="nav-item" id="navComputer" data-view="computer"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4M7 9l3 2-3 2M12.5 13H17"/></svg>电脑接管</button>
+    <button class="nav-item" id="navTasks" data-view="tasks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="5" height="16" rx="1"/><rect x="10" y="4" width="5" height="10" rx="1"/><rect x="17" y="4" width="5" height="13" rx="1"/></svg>任务看板<span class="nav-badge" id="tasksBadge" hidden></span></button>
+    <button class="nav-item" id="navSettings" data-view="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7h9M18 7h1M5 12h3M12 12h7M5 17h11M20 17h-1"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="17" r="2"/></svg>设置</button>
   </nav>
   <div class="side-scroll">
     <div class="side-label"><span>会话</span></div>
@@ -843,7 +844,7 @@ html[data-theme="dark"] #content::before,html[data-theme="dark"] #content::after
     </div>
     <div class="panel">
       <h2>版本</h2>
-      <p class="sub">olaagent 按日期命名版本（月.日.1.序号（ola 定版，12.16.1.1 起，后续 12.16.1.2、12.16.1.3 递增））。有新版时它能自己更新，配置和记忆保留。</p>
+      <p class="sub">olaagent 按日期命名版本（月.日.1.序号（ola 定版，12.16.1.2 起，后续 12.16.1.2、12.16.1.3 递增））。有新版时它能自己更新，配置和记忆保留。</p>
       <div id="versionCard"><div class="empty">正在读取…</div></div>
       <div class="btn-row">
         <button class="btn" onclick="checkUpdateNow()">检查更新</button>
@@ -1057,6 +1058,7 @@ html[data-theme="dark"] #content::before,html[data-theme="dark"] #content::after
       <div class="field"><label>API Key</label><input id="setKey" type="password" placeholder="粘贴你的 Key（不要带空格）" onblur="fetchLiveModels('set',false)"></div>
     </div>
     <div class="checks"><label><input type="checkbox" id="clearKey">清除已保存的 Key</label></div>
+    <div class="checks"><label><input type="checkbox" id="setFastRouting" checked>快速模型路由（慢思考模型如 deepseek-reasoner 在日常对话/干活时自动切快速模型提速，深度任务不切）</label></div>
     <p class="hint" id="modelAdvice"></p>
     <h3>通道（可多选）</h3>
     <div class="checks" id="setChannels"><label><input type="checkbox" name="setChannel" value="web">网页窗口</label><label><input type="checkbox" name="setChannel" value="terminal">终端聊天</label><label><input type="checkbox" name="setChannel" value="feishu_webhook">飞书群</label><label><input type="checkbox" name="setChannel" value="feishu_bot">飞书机器人</label><label><input type="checkbox" name="setChannel" value="telegram">Telegram</label><label><input type="checkbox" name="setChannel" value="discord">Discord</label><label><input type="checkbox" name="setChannel" value="wecom">企业微信</label><label><input type="checkbox" name="setChannel" value="dingtalk">钉钉</label><label><input type="checkbox" name="setChannel" value="whatsapp">WhatsApp</label><label><input type="checkbox" name="setChannel" value="wechat">微信</label></div>
@@ -1197,7 +1199,7 @@ const I18N = {
       "Give ola new abilities: extensions work instantly, skills apply next chat. All stored locally.",
     "系统概览 · 每 15 秒自动刷新。版本、模型、通道、用量、学习与电脑接管状态都在这里。":
       "Overview · auto-refreshes every 15s. Version, model, channels, usage, learning and computer status.",
-    "olaagent 按日期命名版本（月.日.1.序号（ola 定版，12.16.1.1 起，后续 12.16.1.2、12.16.1.3 递增））。有新版时它能自己更新，配置和记忆保留。":
+    "olaagent 按日期命名版本（月.日.1.序号（ola 定版，12.16.1.2 起，后续 12.16.1.2、12.16.1.3 递增））。有新版时它能自己更新，配置和记忆保留。":
       "Versions are date-based. ola can self-update; config and memory are kept.",
     "ola 能从哪些地方跟你说话。凭证只存在你这台电脑上。":
       "Where ola can talk to you. Credentials stay on this PC.",
@@ -1746,33 +1748,68 @@ function viewError(boxId, err, retryFn){
 async function loadGuarded(boxId, fn){
   try{ await fn(); }catch(e){ viewError(boxId, e, () => loadGuarded(boxId, fn)); }
 }
+function highlightNav(name){
+  // 点击即时高亮：不等页面数据加载，先给用户反馈
+  document.querySelectorAll(".side-nav .nav-item[data-view]").forEach(nav => {
+    const on = nav.dataset.view === name;
+    nav.classList.toggle("nav-on", on);
+    nav.setAttribute("aria-current", on ? "page" : "false");
+  });
+}
 function showView(name, pushHash){
   if (!VIEWS.includes(name)) name = "chat";
   currentView = name;
+  try{ highlightNav(name); }catch(e){ console.error("菜单高亮失败", e); }
   VIEWS.forEach(v => {
-    const view = document.getElementById("view" + v[0].toUpperCase() + v.slice(1));
-    const nav = document.getElementById("nav" + v[0].toUpperCase() + v.slice(1));
-    if (view) view.hidden = v !== name;
-    if (nav){ nav.classList.toggle("nav-on", v === name);
-      nav.setAttribute("aria-current", v === name ? "page" : "false"); }
+    try{
+      const view = document.getElementById("view" + v[0].toUpperCase() + v.slice(1));
+      if (view) view.hidden = v !== name;
+    }catch(e){ console.error("切换视图失败", v, e); }
   });
-  if (pushHash !== false && location.hash !== "#/" + name)
-    history.pushState(null, "", "#/" + name);
-  if (window.innerWidth <= 720) toggleSidebar(false);
-  if (name === "status") loadGuarded("dashboard", async () => { await loadStatus(); await loadUsage(); });
-  if (name === "market") loadGuarded("marketList", loadMarket);
-  if (name === "automation") loadGuarded("cronList", loadAutomation);
-  if (name === "learn") loadGuarded("learnSummary", loadLearn);
-  if (name === "computer"){ loadGuarded("computerSummary", loadComputer); startTakeoverPoll(); }
-  else stopTakeoverPoll();
-  if (name === "tasks"){ loadGuarded("subagentList", loadTasks); startTasksPoll(); }
-  else stopTasksPoll();
-  if (name === "settings") loadGuarded("settingsPageBox", openSettings);
-  scrollMain(false);
+  try{
+    if (pushHash !== false && location.hash !== "#/" + name)
+      history.pushState(null, "", "#/" + name);
+    if (window.innerWidth <= 720) toggleSidebar(false);
+  }catch(e){ console.error("导航状态更新失败", e); }
+  // 单个页面加载报错只影响该页，不阻断其他菜单（try/catch 隔离）
+  const loaders = {
+    status: () => loadGuarded("dashboard", async () => { await loadStatus(); await loadUsage(); }),
+    market: () => loadGuarded("marketList", loadMarket),
+    automation: () => loadGuarded("cronList", loadAutomation),
+    learn: () => loadGuarded("learnSummary", loadLearn),
+    computer: () => { loadGuarded("computerSummary", loadComputer); startTakeoverPoll(); },
+    tasks: () => { loadGuarded("subagentList", loadTasks); startTasksPoll(); },
+    settings: () => loadGuarded("settingsPageBox", openSettings),
+  };
+  try{ if (name !== "computer") stopTakeoverPoll(); }catch(e){}
+  try{ if (name !== "tasks") stopTasksPoll(); }catch(e){}
+  try{ if (loaders[name]) loaders[name](); }
+  catch(e){ console.error("页面加载失败", name, e); }
+  try{ scrollMain(false); }catch(e){}
 }
+// 左侧菜单事件委托：一个监听管全部菜单项，单个菜单报错不影响其他菜单
+(function bindSideNav(){
+  const nav = document.querySelector(".side-nav");
+  if (!nav || nav.dataset.bound) return;
+  nav.dataset.bound = "1";
+  nav.addEventListener("click", event => {
+    const btn = event.target && event.target.closest
+      ? event.target.closest(".nav-item[data-view]") : null;
+    if (!btn || !nav.contains(btn)) return;
+    const view = btn.dataset.view;
+    try{ highlightNav(view); }catch(e){ console.error("菜单高亮失败", e); }
+    try{ showView(view); }
+    catch(e){
+      console.error("菜单切换失败", view, e);
+      try{ toast("这个页面打开时出错了，其他菜单还能用"); }catch(_){}
+    }
+  });
+})();
 window.addEventListener("hashchange", () => {
-  const name = (location.hash || "").replace(/^#\//, "");
-  if (VIEWS.includes(name) && name !== currentView) showView(name, false);
+  try{
+    const name = (location.hash || "").replace(/^#\//, "");
+    if (VIEWS.includes(name) && name !== currentView) showView(name, false);
+  }catch(e){ console.error("hash 导航失败", e); }
 });
 function renderVersion(up, version){
   const box = document.getElementById("versionCard");
@@ -2551,6 +2588,8 @@ async function openSettings(){
   const adviceEl = document.getElementById("modelAdvice");
   if (adviceEl) adviceEl.textContent = advice ? ("模型建议：" + advice) : "";
   document.getElementById("clearKey").checked = false;
+  document.getElementById("setFastRouting").checked =
+    s.fast_model_routing !== false;
   const fb = s.fallback_model || (modelsData.fallbacks && modelsData.fallbacks[0] &&
     (modelsData.fallbacks[0].model || modelsData.fallbacks[0])) || "";
   document.getElementById("setFallback").value = typeof fb === "string" ? fb : "";
@@ -2593,6 +2632,7 @@ async function saveSettings(){
     base_url: document.getElementById("setBase").value.trim(),
     api_key: document.getElementById("setKey").value.trim(),
     clear_key: document.getElementById("clearKey").checked,
+    fast_model_routing: document.getElementById("setFastRouting").checked,
     fallback_model: document.getElementById("setFallback").value.trim(),
     channels: channels.length ? channels : ["web"],
     channel: channels[0] || "web",

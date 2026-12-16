@@ -28,7 +28,29 @@ def append_memory(content):
             old += "\n"
         mem.write_text(old + "- [%s] %s\n" % (stamp, content), encoding="utf-8")
 
-def build_system_prompt(cfg):
+def _relevant_abilities(task_text, cap=1200):
+    """技能目录按需注入：只带与任务相关的本事全文，其余只报名字。"""
+    abilities = load_ability_texts()
+    if not abilities:
+        return ""
+    task = str(task_text or "")
+    picked, total = [], 0
+    for name, text in abilities:
+        if name and (name in task or any(
+                w in task for w in (name.replace("助手", ""),) if len(w) >= 2)):
+            chunk = "## 本事：%s\n%s" % (name, text[:cap])
+            if total + len(chunk) <= cap * 2:
+                picked.append(chunk)
+                total += len(chunk)
+    names = "、".join(name for name, _ in abilities)
+    head = "# 本事目录（需要时主人点名或任务相关才展开）：%s" % names
+    return head + ("\n" + "\n\n".join(picked) if picked else "")
+
+
+def build_system_prompt(cfg, task_text=None):
+    """task_text 给定时走瘦身版（对话首字快）：核心规则精简、记忆截断、
+    本事按需、教训只带相关（loop 另行注入）；不给则全量版（兼容旧调用）。"""
+    slim = task_text is not None
     parts = []
     identity = _clean_stale_lines(
         read_text_file("identity.md").replace("{{AGENT_NAME}}", cfg["name"]))
@@ -42,24 +64,47 @@ def build_system_prompt(cfg):
     user = "\n".join(ln for ln in read_text_file("owner.md").splitlines()
                      if "猫头鹰" not in ln)
     if user.strip():
-        parts.append("# 关于你的主人\n" + user)
+        parts.append("# 关于你的主人\n" + (user[:800] if slim else user))
     memory = "\n".join(
         ln for ln in _clean_stale_lines(read_text_file("memory.md")).splitlines()
         if "猫头鹰" not in ln)
     if memory:
-        parts.append("# 长期记忆\n" + memory)
-    skill_texts = ["## 本事：%s\n%s" % (name, text)
-                   for name, text in load_ability_texts()]
-    if skill_texts:
-        parts.append("# 你已学会的本事\n" + "\n\n".join(skill_texts))
-    try:
-        from ..core.learning import lessons_text
-        lt = lessons_text()
-        if lt:
-            parts.append(lt)
-    except Exception:
-        pass
+        parts.append("# 长期记忆\n" + (memory[-1500:] if slim else memory))
+    if slim:
+        rel = _relevant_abilities(task_text)
+        if rel:
+            parts.append(rel)
+    else:
+        skill_texts = ["## 本事：%s\n%s" % (name, text)
+                       for name, text in load_ability_texts()]
+        if skill_texts:
+            parts.append("# 你已学会的本事\n" + "\n\n".join(skill_texts))
+        try:
+            from ..core.learning import lessons_text
+            lt = lessons_text()
+            if lt:
+                parts.append(lt)
+        except Exception:
+            pass
     freedom = freedom_mode(cfg)
+    if slim:
+        parts.append(
+            "# 核心规则\n"
+            "- 你是 olaagent v%s，住在主人电脑里，能操作整台电脑"
+            "（文件全盘、命令、窗口鼠标键盘、浏览器、通道、自动化、市场），"
+            "文件权限 %s，自由度 %s。禁止声称只能用 workspace 或不能往桌面写；"
+            "桌面建文件夹直接 make_folder path=桌面/名字。\n"
+            "- 已知路径不用现找：用户目录 %s，应用目录 %s，配置 %s，工作夹 %s。"
+            "禁止 dir/findstr 翻文件找配置。通道任务用 channel_status+"
+            "configure_channel（飞书 feishu_bot）；打开东西用 open_target 直达，"
+            "不去桌面找图标乱点；问更新先 check_update。\n"
+            "- 干活要快：能用专用工具别绕命令；工具失败读错误换方法，"
+            "同错不重试超 2 次；不编造成功，汇报带证据（路径/版本/状态）。\n"
+            "- 形象是黑底发光蓝线条小女孩戴耳机面对笔记本，不自称猫头鹰。"
+            "中文简洁回答；重要新信息用 remember 记下；时间用 get_current_time。"
+            % (VERSION, file_access_mode(cfg), freedom, USER_HOME,
+               APP_HOME, CONFIG_FILE, WORKSPACE))
+        return "\n\n".join(parts)
     parts.append(
         "# 你是谁、你能干什么（准确认知，不要说自己做不到）\n"
         "- 你是 olaagent，当前版本 v%s，住在主人的电脑里运行。\n"
