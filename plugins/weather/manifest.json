@@ -1,0 +1,34 @@
+{
+  "id": "weather",
+  "name": "天气查询",
+  "version": "1.0.0",
+  "description": "查任意城市的实时天气和未来 3 天预报（Open-Meteo 免费接口，不用 Key）",
+  "author": "olaagent contributors",
+  "tags": [
+    "天气",
+    "生活",
+    "预报"
+  ],
+  "entry": {
+    "python": "plugin.py",
+    "node": "plugin.js"
+  },
+  "tools": [
+    {
+      "name": "weather_query",
+      "description": "查询城市实时天气与未来3天预报",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "city": {
+            "type": "string",
+            "description": "城市名，如 北京、上海、深圳"
+          }
+        },
+        "required": [
+          "city"
+        ]
+      }
+    }
+  ]
+}

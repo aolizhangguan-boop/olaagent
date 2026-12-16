@@ -457,6 +457,7 @@ function usageSummary() {
 
 async function executeTool(name, args, cfg) {
   try {
+    if (isPluginTool(name)) return await callPluginTool(name, args, cfg);
     if (name.startsWith("mcp__")) return await callMcpTool(name, args);
     switch (name) {
       case "list_files": return toolListFiles(args);
@@ -524,6 +525,12 @@ function toolDefinitions(cfg) {
     tools.push(fn("send_feishu", "把一句话发到你的飞书群", { text: { type: "string" } }, ["text"]));
   }
   try { tools.push(...mcpToolDefinitions()); } catch (_) {}
+  try {
+    const existing = new Set(tools.map(t => t.function.name));
+    for (const t of pluginToolDefinitions(cfg)) {
+      if (!existing.has(t.function.name)) tools.push(t);
+    }
+  } catch (_) {}
   return tools;
 }
 
@@ -3215,39 +3222,349 @@ function cmdWebhooks(args) {
   return 1;
 }
 
-// ----- 技能与插件 -----
+// ----- 技能与插件生态 -----
+// skills-library/ 内置技能库 + registry/ 市场索引 + plugins/ 内置插件，
+// 离线优先、GitHub raw 兜底，与 Python 版 core/ecosystem.py 一致。
+const RAW_BASE = (process.env.OLA_REGISTRY_RAW ||
+  "https://raw.githubusercontent.com/aolizhangguan-boop/olaagent/main").replace(/\/+$/, "");
+function ecosystemRoots() {
+  const roots = [];
+  if (process.env.OLA_REPO_ROOT) roots.push(path.resolve(process.env.OLA_REPO_ROOT));
+  roots.push(APP_HOME, path.dirname(APP_HOME));
+  // 从代码位置推导：<根>/node/agent.js，上一级是安装根/仓库根
+  roots.push(path.resolve(__dirname, ".."), path.resolve(__dirname, "..", ".."));
+  return [...new Set(roots)];
+}
+function findEcosystemDir(name) {
+  for (const root of ecosystemRoots()) {
+    const cand = path.join(root, name);
+    try { if (fs.statSync(cand).isDirectory()) return cand; } catch (_) {}
+  }
+  return null;
+}
+async function fetchText(url) {
+  const resp = await httpRequest("GET", url, { "User-Agent": "OlaAgent/1.0" }, null, 20000);
+  if (resp.status >= 400) throw new Error("HTTP " + resp.status);
+  return resp.body.toString("utf8");
+}
+function rawUrl(rel) {
+  return RAW_BASE + "/" + rel.split("/").map(encodeURIComponent).join("/");
+}
+function loadPluginManifest(dir) {
+  for (const fname of ["manifest.json", "plugin.json"]) {
+    const f = path.join(dir || "", fname);
+    try {
+      const meta = JSON.parse(fs.readFileSync(f, "utf8"));
+      if (meta && typeof meta === "object") {
+        if (!meta.id) meta.id = path.basename(dir);
+        return meta;
+      }
+    } catch (_) {}
+  }
+  return null;
+}
+function scanSkillsLibrary() {
+  const entries = [];
+  const lib = findEcosystemDir("skills-library");
+  if (!lib) return entries;
+  for (const slug of fs.readdirSync(lib).sort()) {
+    const md = path.join(lib, slug, "SKILL.md");
+    if (!fs.existsSync(md)) continue;
+    let name = slug, desc = "";
+    try {
+      for (const raw of fs.readFileSync(md, "utf8").split("\n")) {
+        const line = raw.trim();
+        if (line.startsWith("# ") && name === slug) name = line.slice(2).trim();
+        else if (line.startsWith("> ")) { desc = line.slice(2).trim(); break; }
+      }
+    } catch (_) {}
+    entries.push({ id: slug, name, description: desc, version: "1.0.0",
+      author: "olaagent contributors",
+      path: "skills-library/" + slug + "/SKILL.md", tags: [] });
+  }
+  return entries;
+}
+function scanPluginsLibrary() {
+  const entries = [];
+  const lib = findEcosystemDir("plugins");
+  if (!lib) return entries;
+  for (const slug of fs.readdirSync(lib).sort()) {
+    const dir = path.join(lib, slug);
+    const meta = loadPluginManifest(dir);
+    if (!meta) continue;
+    entries.push({ id: meta.id || slug, name: meta.name || slug,
+      description: meta.description || "", version: meta.version || "",
+      author: meta.author || "", path: "plugins/" + slug,
+      tags: meta.tags || [], tools: (meta.tools || []).map(t => t.name),
+      files: fs.readdirSync(dir).filter(f =>
+        fs.statSync(path.join(dir, f)).isFile()).sort() });
+  }
+  return entries;
+}
+function loadRegistry(kind) {
+  const regDir = findEcosystemDir("registry");
+  if (regDir) {
+    const data = loadJson(path.join(regDir, kind + ".json"), null);
+    if (data && Array.isArray(data[kind])) return data[kind];
+    if (Array.isArray(data)) return data;
+  }
+  return kind === "skills" ? scanSkillsLibrary() : scanPluginsLibrary();
+}
+function searchRegistry(kind, keyword) {
+  const kw = String(keyword || "").trim().toLowerCase();
+  return loadRegistry(kind).filter(e => {
+    const hay = [e.id || "", e.name || "", e.description || "",
+      (e.tags || []).join(" ")].join(" ").toLowerCase();
+    return !kw || hay.includes(kw);
+  });
+}
+function findRegistryEntry(kind, query) {
+  query = String(query || "").trim();
+  const entries = loadRegistry(kind);
+  const exact = entries.find(e => e.id === query || e.name === query);
+  if (exact) return exact;
+  const hits = searchRegistry(kind, query);
+  return hits.length === 1 ? hits[0] : null;
+}
+async function installSkillEntry(entry) {
+  ensureDirs();
+  const rel = entry.path || ("skills-library/" + entry.id + "/SKILL.md");
+  let text = null, source = "";
+  for (const root of ecosystemRoots()) {
+    const local = path.join(root, rel);
+    if (fs.existsSync(local)) { text = fs.readFileSync(local, "utf8"); source = "本地技能库"; break; }
+  }
+  if (text === null) { text = await fetchText(rawUrl(rel)); source = "GitHub 市场"; }
+  const name = entry.name || entry.id || "新技能";
+  const dest = path.join(ABILITIES_DIR, name + ".md");
+  fs.writeFileSync(dest, text, "utf8");
+  return { dest, source };
+}
+function skillLibraryText(entry) {
+  const rel = entry.path || ("skills-library/" + entry.id + "/SKILL.md");
+  for (const root of ecosystemRoots()) {
+    const local = path.join(root, rel);
+    if (fs.existsSync(local)) return fs.readFileSync(local, "utf8");
+  }
+  return null;
+}
+function pluginsRegistryData() {
+  const data = loadData("plugins.json", { plugins: [] });
+  if (!data || typeof data !== "object") return { plugins: [] };
+  data.plugins = data.plugins || [];
+  return data;
+}
+function registerPlugin(meta, dest) {
+  const data = pluginsRegistryData();
+  const pid = meta.id || path.basename(dest);
+  const name = meta.name || pid;
+  data.plugins = data.plugins.filter(p => p.id !== pid && p.name !== name);
+  const entry = { id: pid, name, version: meta.version || "",
+    description: meta.description || "", path: dest, enabled: true,
+    tools: (meta.tools || []).map(t => t.name) };
+  data.plugins.push(entry);
+  saveData("plugins.json", data);
+  return entry;
+}
+function copyDirSync(src, dest) {
+  fs.mkdirSync(dest, { recursive: true });
+  for (const f of fs.readdirSync(src)) {
+    if (f === "__pycache__") continue;
+    const s = path.join(src, f), d = path.join(dest, f);
+    if (fs.statSync(s).isDirectory()) copyDirSync(s, d);
+    else fs.copyFileSync(s, d);
+  }
+}
+async function installPluginEntry(entry) {
+  ensureDirs();
+  const pid = entry.id || entry.name;
+  const rel = entry.path || ("plugins/" + pid);
+  const dest = path.join(WORKSPACE, "plugins", pid);
+  let localSrc = null;
+  for (const root of ecosystemRoots()) {
+    const cand = path.join(root, rel);
+    if (fs.existsSync(cand) && loadPluginManifest(cand) &&
+        path.resolve(cand) !== path.resolve(dest)) { localSrc = cand; break; }
+  }
+  if (localSrc) {
+    fs.rmSync(dest, { recursive: true, force: true });
+    copyDirSync(localSrc, dest);
+  } else {
+    const files = entry.files || ["manifest.json", "plugin.py", "plugin.js", "README.md"];
+    fs.mkdirSync(dest, { recursive: true });
+    for (const fname of files) {
+      const text = await fetchText(rawUrl(rel + "/" + fname));
+      fs.writeFileSync(path.join(dest, fname), text, "utf8");
+    }
+  }
+  const meta = loadPluginManifest(dest);
+  if (!meta) throw new Error("插件 " + pid + " 没有可读的 manifest.json");
+  return registerPlugin(meta, dest);
+}
+function installPluginDir(srcDir) {
+  ensureDirs();
+  const meta = loadPluginManifest(srcDir);
+  if (!meta) throw new Error("没找到可读的 manifest.json / plugin.json：" + srcDir);
+  const pid = meta.id || path.basename(srcDir);
+  const dest = path.join(WORKSPACE, "plugins", pid);
+  if (path.resolve(srcDir) !== path.resolve(dest)) {
+    fs.rmSync(dest, { recursive: true, force: true });
+    copyDirSync(srcDir, dest);
+  }
+  return registerPlugin(meta, dest);
+}
+function pluginContext(entry, cfg) {
+  const pid = entry.id || entry.name || "plugin";
+  const dataDir = path.join(DATA_DIR, "plugin-data", pid);
+  fs.mkdirSync(dataDir, { recursive: true });
+  return { app_home: APP_HOME, workspace: WORKSPACE, data_dir: DATA_DIR,
+    plugin_dir: entry.path || "", plugin_data_dir: dataDir, config: cfg || {} };
+}
+function loadNodePlugin(entry, meta) {
+  const entryFile = (meta.entry && meta.entry.node) || "plugin.js";
+  const entryPath = path.join(entry.path || "", entryFile);
+  if (!fs.existsSync(entryPath)) return { error: "入口文件不存在：" + entryPath };
+  delete require.cache[require.resolve(entryPath)];
+  return { mod: require(entryPath) };
+}
+function moduleTools(mod, meta) {
+  const tools = {};
+  if (mod && typeof mod.register === "function") {
+    mod.register({ addTool(name, description, parameters, fn) {
+      tools[name] = { description,
+        parameters: parameters || { type: "object", properties: {} }, fn };
+    } });
+    return tools;
+  }
+  const declared = (mod && (mod.tools || mod.TOOLS)) || meta.tools || [];
+  for (const t of declared) {
+    if (t && t.name) tools[t.name] = { description: t.description || "",
+      parameters: t.parameters || { type: "object", properties: {} }, fn: null };
+  }
+  return tools;
+}
+function enabledPluginTools(cfg) {
+  const definitions = [], dispatch = {}, errors = [];
+  for (const entry of pluginsRegistryData().plugins) {
+    if (entry.enabled === false) continue;
+    const meta = loadPluginManifest(entry.path || "");
+    if (!meta) { errors.push(entry.name + "：manifest 不可读"); continue; }
+    let mod, tools;
+    try {
+      const loaded = loadNodePlugin(entry, meta);
+      if (loaded.error) { errors.push(entry.name + "：" + loaded.error); continue; }
+      mod = loaded.mod;
+      tools = moduleTools(mod, meta);
+    } catch (e) { errors.push(entry.name + "：加载失败 " + e.message); continue; }
+    for (const [toolName, info] of Object.entries(tools)) {
+      if (dispatch[toolName]) {
+        errors.push("工具名重复，已跳过：" + toolName + "（插件 " + entry.name + "）");
+        continue;
+      }
+      dispatch[toolName] = { entry, meta, mod, info };
+      definitions.push({ type: "function", function: { name: toolName,
+        description: info.description, parameters: info.parameters } });
+    }
+  }
+  return { definitions, dispatch, errors };
+}
+function pluginToolDefinitions(cfg) {
+  try { return enabledPluginTools(cfg).definitions; } catch (_) { return []; }
+}
+function isPluginTool(name) {
+  try { return !!enabledPluginTools().dispatch[name]; } catch (_) { return false; }
+}
+async function callPluginTool(name, args, cfg) {
+  const { dispatch } = enabledPluginTools(cfg);
+  const hit = dispatch[name];
+  if (!hit) return "未知工具：" + name;
+  const ctx = pluginContext(hit.entry, cfg);
+  let result;
+  if (hit.info.fn) result = await hit.info.fn(args || {}, ctx);
+  else if (hit.mod && typeof hit.mod.callTool === "function") {
+    result = await hit.mod.callTool(name, args || {}, ctx);
+  } else if (hit.mod && typeof hit.mod.call_tool === "function") {
+    result = await hit.mod.call_tool(name, args || {}, ctx);
+  } else return "插件 " + hit.entry.name + " 没有实现工具 " + name;
+  return typeof result === "string" ? result : JSON.stringify(result);
+}
+function pluginDoctor() {
+  const lines = [];
+  let bad = 0;
+  const plugins = pluginsRegistryData().plugins;
+  if (!plugins.length) return { lines: ["没有插件，无需检查。"], bad: 0 };
+  for (const entry of plugins) {
+    if (!entry.path || !fs.existsSync(entry.path)) {
+      lines.push("[注意] " + entry.name + "：路径不存在 " + entry.path); bad++; continue;
+    }
+    const meta = loadPluginManifest(entry.path);
+    if (!meta) { lines.push("[注意] " + entry.name + "：manifest.json 不可读"); bad++; continue; }
+    if (entry.enabled === false) {
+      lines.push("[关闭] " + entry.name + " " + (meta.version || "") + "（已禁用，不加载）");
+      continue;
+    }
+    try {
+      const loaded = loadNodePlugin(entry, meta);
+      if (loaded.error) { lines.push("[注意] " + entry.name + "：" + loaded.error); bad++; continue; }
+      const tools = moduleTools(loaded.mod, meta);
+      lines.push("[好] " + entry.name + " " + (meta.version || "") + "：" +
+        Object.keys(tools).length + " 个工具（" +
+        (Object.keys(tools).join("、") || "无") + "）");
+    } catch (e) {
+      lines.push("[注意] " + entry.name + "：加载失败 " + e.message); bad++;
+    }
+  }
+  return { lines, bad };
+}
+
 const BUILTIN_SKILLS = {
   "每日简报": "# 每日简报\n\n早上给用户一份简短简报：日期、天气提醒（如能查）、今日提醒、一个小目标。中文，简洁。\n",
   "英语陪练": "# 英语陪练\n\n陪用户练英语：先讲小词意思，再连成句子；英文在上、中文注解在下；难词加汉语谐音读法。\n",
   "写作助手": "# 写作助手\n\n帮用户写和改文字：先问清用途和语气，再给稿子，保留用户原意。\n",
   "代码助手": "# 代码助手\n\n帮用户写代码：先说清思路，再给完整可运行代码，最后说怎么运行和测试。\n",
 };
+function printSkillEntry(entry, installed) {
+  console.log("  " + entry.name + " [" + entry.id + "] v" + (entry.version || "") +
+    " " + (entry.description || "") +
+    (installed.includes(entry.name) ? "（已安装）" : ""));
+}
 async function cmdSkills(args) {
   const sub = args[0] || "list", rest = args.slice(1);
   ensureDirs();
-  if (sub === "list" || sub === "library") {
+  const installed = loadAbilityTexts().map(([n]) => n);
+  if (sub === "list") {
     console.log("已安装的本事（skills）：");
-    for (const [name] of loadAbilityTexts()) console.log("  " + name);
-    if (sub === "library") {
-      console.log("内置本事库（olaagent skills install <名字> 安装）：");
-      for (const name of Object.keys(BUILTIN_SKILLS)) console.log("  " + name);
-    }
+    for (const name of installed) console.log("  " + name);
+    if (!installed.length) console.log("  （还没有）");
+    console.log("技能市场共 " + loadRegistry("skills").length +
+      " 个技能：olaagent skills library 看全部，olaagent skills install <名字> 安装。");
+    return 0;
+  }
+  if (sub === "library") {
+    const entries = loadRegistry("skills");
+    console.log("技能市场（共 " + entries.length + " 个，olaagent skills install <名字> 安装）：");
+    for (const entry of entries) printSkillEntry(entry, installed);
     return 0;
   }
   if (sub === "search") {
     const keyword = rest.join(" ").trim();
-    console.log("搜索本事：" + (keyword || "（全部）"));
+    console.log("搜索技能：" + (keyword || "（全部）"));
     let found = false;
-    const names = Object.keys(BUILTIN_SKILLS).concat(loadAbilityTexts().map(([n]) => n));
-    for (const name of names) {
-      if (!keyword || name.includes(keyword)) { console.log("  " + name); found = true; }
+    for (const entry of searchRegistry("skills", keyword)) {
+      printSkillEntry(entry, installed); found = true;
     }
-    if (!found) console.log("  没找到。可以把 .md 本事文件放进 abilities/ 文件夹。");
+    for (const name of installed) {
+      if ((!keyword || name.includes(keyword)) && !findRegistryEntry("skills", name)) {
+        console.log("  " + name + "（已安装，本地技能）"); found = true;
+      }
+    }
+    if (!found) console.log("  没找到。olaagent skills library 看市场全部技能，也可以把 .md 技能文件放进 abilities/ 文件夹。");
     return 0;
   }
   if (sub === "install") {
-    if (!rest.length) { console.log("用法：olaagent skills install <内置名字|文件路径|网址>"); return 1; }
+    if (!rest.length) { console.log("用法：olaagent skills install <技能名|技能id|文件路径|网址>"); return 1; }
     let src = rest[0];
+    const dryRun = rest.includes("--dry-run");
     if (src.startsWith("github:")) {
       const parts = src.slice("github:".length).split("/");
       if (parts.length < 3) {
@@ -3256,11 +3573,21 @@ async function cmdSkills(args) {
       }
       const url = "https://raw.githubusercontent.com/" + parts[0] + "/" +
         parts[1] + "/main/" + parts.slice(2).join("/");
-      if (rest.includes("--dry-run")) {
-        console.log("将从 GitHub 下载本事：" + url);
+      if (dryRun) { console.log("将从 GitHub 下载本事：" + url); return 0; }
+      src = url;
+    }
+    const entry = findRegistryEntry("skills", src);
+    if (entry) {
+      if (dryRun) {
+        console.log("将从技能市场安装：" + entry.name + " [" + entry.id + "]（" + entry.path + "）");
         return 0;
       }
-      src = url;
+      try {
+        const { dest, source } = await installSkillEntry(entry);
+        console.log("技能已安装：" + entry.name + "（来源：" + source + "，文件：" + dest + "）");
+        console.log("下次对话自动生效，直接对 ola 说触发场景里的话就行。");
+        return 0;
+      } catch (e) { console.log("技能安装失败：" + e.message); return 1; }
     }
     if (BUILTIN_SKILLS[src]) {
       fs.writeFileSync(path.join(ABILITIES_DIR, src + ".md"), BUILTIN_SKILLS[src], "utf8");
@@ -3268,10 +3595,11 @@ async function cmdSkills(args) {
       return 0;
     }
     if (src.startsWith("http")) {
+      if (dryRun) { console.log("将从网址下载本事：" + src); return 0; }
       try {
-        const resp = await httpRequest("GET", src, { "User-Agent": "OlaAgent/1.0" }, null, 20000);
+        const text = await fetchText(src);
         const name = path.basename(src.split("?")[0], ".md") || "新本事";
-        fs.writeFileSync(path.join(ABILITIES_DIR, name + ".md"), resp.body.toString("utf8"), "utf8");
+        fs.writeFileSync(path.join(ABILITIES_DIR, name + ".md"), text, "utf8");
         console.log("本事已安装：" + name);
         return 0;
       } catch (e) { console.log("下载本事失败：" + e.message); return 1; }
@@ -3282,124 +3610,245 @@ async function cmdSkills(args) {
       console.log("本事已安装：" + path.basename(p, ".md"));
       return 0;
     }
-    console.log("没找到这个本事：" + src + "（olaagent skills library 看内置库）");
+    if (fs.existsSync(path.join(p, "SKILL.md"))) {
+      fs.copyFileSync(path.join(p, "SKILL.md"),
+        path.join(ABILITIES_DIR, path.basename(p) + ".md"));
+      console.log("本事已安装：" + path.basename(p));
+      return 0;
+    }
+    console.log("没找到这个技能：" + src + "（olaagent skills library 看市场，olaagent skills search <关键词> 搜索）");
     return 1;
   }
   if (sub === "update") {
     let updated = 0;
-    for (const [name, text] of Object.entries(BUILTIN_SKILLS)) {
-      const p = path.join(ABILITIES_DIR, name + ".md");
-      if (fs.existsSync(p) && fs.readFileSync(p, "utf8") !== text) {
-        fs.writeFileSync(p, text, "utf8");
-        updated++;
+    for (const name of installed) {
+      const entry = findRegistryEntry("skills", name);
+      if (entry) {
+        try { await installSkillEntry(entry); updated++; } catch (_) {}
+      } else if (BUILTIN_SKILLS[name]) {
+        const p = path.join(ABILITIES_DIR, name + ".md");
+        if (fs.existsSync(p) && fs.readFileSync(p, "utf8") !== BUILTIN_SKILLS[name]) {
+          fs.writeFileSync(p, BUILTIN_SKILLS[name], "utf8"); updated++;
+        }
       }
     }
-    console.log("本事更新完成：更新了 " + updated + " 个内置本事。");
+    console.log("技能更新完成：从市场更新了 " + updated + " 个已安装技能。");
+    return 0;
+  }
+  if (sub === "remove" || sub === "uninstall") {
+    if (!rest.length) { console.log("用法：olaagent skills remove <名字>"); return 1; }
+    const entry = findRegistryEntry("skills", rest[0]);
+    const name = entry ? entry.name : rest[0];
+    const p = path.join(ABILITIES_DIR, name + ".md");
+    if (!fs.existsSync(p)) { console.log("没有安装这个技能：" + rest[0]); return 1; }
+    fs.unlinkSync(p);
+    console.log("技能已卸载：" + name);
     return 0;
   }
   if (["info", "check", "verify"].includes(sub)) {
     if (!rest.length) { console.log("用法：olaagent skills " + sub + " <名字>"); return 1; }
-    const p = path.join(ABILITIES_DIR, rest[0] + ".md");
-    if (!fs.existsSync(p)) { console.log("没有这个本事：" + rest[0]); return 1; }
-    const text = fs.readFileSync(p, "utf8");
-    if (sub === "info") { console.log(text.slice(0, 1000)); return 0; }
-    const ok = text.trim().length >= 10 && (text.includes("#") || text.length > 50);
-    console.log("本事 " + rest[0] + " 检查：" + (ok ? "通过" : "内容太少") +
-      "（" + text.length + " 字符）");
+    const entry = findRegistryEntry("skills", rest[0]);
+    const name = entry ? entry.name : rest[0];
+    const p = path.join(ABILITIES_DIR, name + ".md");
+    let text = null;
+    if (fs.existsSync(p)) text = fs.readFileSync(p, "utf8");
+    else if (entry) text = skillLibraryText(entry);
+    if (text === null) { console.log("没有这个技能：" + rest[0]); return 1; }
+    if (sub === "info") {
+      if (entry) {
+        console.log(entry.name + " [" + entry.id + "] v" + (entry.version || "") +
+          " 作者：" + (entry.author || ""));
+        console.log(entry.description || "");
+        console.log("标签：" + (entry.tags || []).join("、"));
+        console.log("状态：" + (fs.existsSync(p) ? "已安装" :
+          "未安装，olaagent skills install " + name + " 安装"));
+        console.log("");
+      }
+      console.log(text.slice(0, 1500));
+      return 0;
+    }
+    const sections = ["说明", "触发场景", "步骤", "示例"].filter(s => text.includes(s));
+    const ok = text.trim().length >= 50 && sections.length >= 2;
+    console.log("技能 " + name + " 检查：" + (ok ? "通过" : "内容太少或缺章节") +
+      "（" + text.length + " 字符，含章节：" + (sections.join("、") || "无") + "）");
     return ok ? 0 : 1;
   }
-  console.log("skills 用法：olaagent skills search|install|update|list|info|check|verify|library");
+  console.log("skills 用法：olaagent skills search|install|update|list|info|check|verify|library|remove");
   return 1;
 }
-function pluginsData() { return loadData("plugins.json", { plugins: [] }); }
-function cmdPlugins(args) {
+function pluginsData() { return pluginsRegistryData(); }
+function findPlugin(plugins, key) {
+  return plugins.find(p => p.name === key || p.id === key) || null;
+}
+const PLUGIN_PY_TEMPLATE = (name, prefix) =>
+  "# -*- coding: utf-8 -*-\n\"\"\"" + name + " 插件（Python 入口）。改这里加你的工具。\"\"\"\n" +
+  "TOOLS = [{\n    \"name\": \"" + prefix + "_hello\",\n" +
+  "    \"description\": \"示例工具：打个招呼\",\n" +
+  "    \"parameters\": {\"type\": \"object\",\n" +
+  "                   \"properties\": {\"name\": {\"type\": \"string\"}},\n" +
+  "                   \"required\": []},\n}]\n\n\n" +
+  "def call_tool(name, args, ctx):\n" +
+  "    if name == \"" + prefix + "_hello\":\n" +
+  "        return \"你好，%s！这是 " + name + " 插件。\" % (args.get(\"name\") or \"朋友\")\n" +
+  "    return \"未知工具：%s\" % name\n";
+const PLUGIN_JS_TEMPLATE = (name, prefix) =>
+  "\"use strict\";\n// " + name + " 插件（Node 入口）。改这里加你的工具。\n" +
+  "const TOOLS = [{\n  name: \"" + prefix + "_hello\",\n" +
+  "  description: \"示例工具：打个招呼\",\n" +
+  "  parameters: { type: \"object\",\n" +
+  "    properties: { name: { type: \"string\" } }, required: [] },\n}];\n" +
+  "async function callTool(name, args, ctx) {\n" +
+  "  if (name === \"" + prefix + "_hello\") {\n" +
+  "    return \"你好，\" + ((args && args.name) || \"朋友\") + \"！这是 " + name + " 插件。\";\n  }\n" +
+  "  return \"未知工具：\" + name;\n}\n" +
+  "module.exports = { tools: TOOLS, callTool };\n";
+async function cmdPlugins(args) {
   const sub = args[0] || "list", rest = args.slice(1);
+  ensureDirs();
   const data = pluginsData();
-  data.plugins = data.plugins || [];
   const plugins = data.plugins;
   if (sub === "list") {
-    if (!plugins.length) {
-      console.log("还没有插件。新建：olaagent plugins init <名字>；安装：olaagent plugins install <目录或文件>");
-    }
+    if (!plugins.length) console.log("还没有安装插件。");
     for (const p of plugins) {
-      console.log("  " + p.name + "  " + (p.version || "") +
-        "（" + (p.enabled === false ? "关闭" : "开启") + "）");
+      console.log("  " + p.name + " [" + (p.id || "") + "] " + (p.version || "") +
+        "（" + (p.enabled === false ? "关闭" : "开启") + "）" + (p.description || ""));
     }
+    console.log("插件市场共 " + loadRegistry("plugins").length +
+      " 个插件：olaagent plugins search 看全部，olaagent plugins install <名字> 安装。");
     return 0;
   }
   if (sub === "search") {
     const keyword = rest.join(" ").trim();
-    console.log("插件搜索：" + (keyword || "（全部）"));
-    for (const p of plugins) if (!keyword || p.name.includes(keyword)) console.log("  " + p.name);
-    console.log("安装：olaagent plugins install npm:<包名> 或 github:用户/仓库 或本地目录");
+    console.log("搜索插件：" + (keyword || "（全部，插件市场）"));
+    const installedIds = new Set(plugins.map(p => p.id));
+    const registryIds = new Set(loadRegistry("plugins").map(e => e.id));
+    let found = false;
+    for (const entry of searchRegistry("plugins", keyword)) {
+      console.log("  " + entry.name + " [" + entry.id + "] v" + (entry.version || "") +
+        " " + (entry.description || "") +
+        (installedIds.has(entry.id) ? "（已安装）" : ""));
+      if (entry.tools && entry.tools.length) {
+        console.log("      工具：" + entry.tools.join("、"));
+      }
+      found = true;
+    }
+    for (const p of plugins) {
+      if ((!keyword || p.name.includes(keyword)) && !registryIds.has(p.id)) {
+        console.log("  " + p.name + "（已安装，本地插件）"); found = true;
+      }
+    }
+    if (!found) console.log("  没找到。也可以装本地目录：olaagent plugins install <目录>，或 npm:<包名> / github:用户/仓库。");
     return 0;
   }
   if (sub === "init") {
     if (!rest.length) { console.log("用法：olaagent plugins init <名字>"); return 1; }
     const name = rest[0];
-    const dest = path.join(WORKSPACE, "plugins", name);
+    const pid = name.toLowerCase().replace(/[^a-z0-9_-]/g, "-");
+    const prefix = pid.replace(/-/g, "_");
+    const dest = path.join(WORKSPACE, "plugins", pid);
     fs.mkdirSync(dest, { recursive: true });
-    fs.writeFileSync(path.join(dest, "plugin.json"), JSON.stringify(
-      { name, version: "0.1.0", description: "我的插件" }, null, 2), "utf8");
-    fs.writeFileSync(path.join(dest, "README.md"), "# " + name + "\n\n插件说明写在这里。\n", "utf8");
-    if (!plugins.some(p => p.name === name)) {
-      plugins.push({ name, version: "0.1.0", path: dest, enabled: true });
-      saveData("plugins.json", data);
-    }
-    console.log("插件已创建：" + dest);
+    const meta = { id: pid, name, version: "0.1.0", description: "我的插件",
+      author: "", tags: [], entry: { python: "plugin.py", node: "plugin.js" },
+      tools: [{ name: prefix + "_hello", description: "示例工具：打个招呼",
+        parameters: { type: "object",
+          properties: { name: { type: "string" } }, required: [] } }] };
+    fs.writeFileSync(path.join(dest, "manifest.json"),
+      JSON.stringify(meta, null, 2), "utf8");
+    fs.writeFileSync(path.join(dest, "plugin.py"), PLUGIN_PY_TEMPLATE(name, prefix), "utf8");
+    fs.writeFileSync(path.join(dest, "plugin.js"), PLUGIN_JS_TEMPLATE(name, prefix), "utf8");
+    fs.writeFileSync(path.join(dest, "README.md"),
+      "# " + name + "\n\n插件说明写在这里。开发指南见仓库 docs/skills-and-plugins.md。\n", "utf8");
+    registerPlugin(meta, dest);
+    console.log("插件已创建并开启：" + dest);
+    console.log("改 plugin.py / plugin.js 加你的工具，下次对话大脑就能调用。");
     return 0;
   }
   if (sub === "install") {
-    if (!rest.length) { console.log("用法：olaagent plugins install <目录|npm:包名|github:用户/仓库>"); return 1; }
+    if (!rest.length) {
+      console.log("用法：olaagent plugins install <插件名|插件id|目录|npm:包名|github:用户/仓库>");
+      return 1;
+    }
+    const dryRun = rest.includes("--dry-run");
     if (rest[0].startsWith("npm:") || rest[0].startsWith("github:")) {
-      return pluginsInstallRemote(rest[0], plugins, data, rest.includes("--dry-run"));
+      return pluginsInstallRemote(rest[0], plugins, data, dryRun);
+    }
+    const entry = findRegistryEntry("plugins", rest[0]);
+    if (entry) {
+      if (dryRun) {
+        console.log("将从插件市场安装：" + entry.name + " [" + entry.id + "]（" + entry.path + "）");
+        return 0;
+      }
+      try {
+        const installed = await installPluginEntry(entry);
+        console.log("插件已安装并开启：" + installed.name + " [" + installed.id +
+          "]，工具：" + ((installed.tools || []).join("、") || "无"));
+        console.log("下次对话大脑就能调用这些工具。");
+        return 0;
+      } catch (e) { console.log("插件安装失败：" + e.message); return 1; }
     }
     const src = path.resolve(rest[0].replace(/^~/, process.env.HOME || "~"));
-    const manifest = fs.existsSync(src) && fs.statSync(src).isDirectory()
-      ? path.join(src, "plugin.json") : src;
-    if (!fs.existsSync(manifest)) { console.log("没找到 plugin.json：" + src); return 1; }
-    let meta;
-    try { meta = JSON.parse(fs.readFileSync(manifest, "utf8")); }
-    catch (e) { console.log("plugin.json 看不懂：" + e.message); return 1; }
-    const name = meta.name || path.basename(src);
-    data.plugins = plugins.filter(p => p.name !== name);
-    data.plugins.push({ name, version: meta.version || "",
-      path: path.dirname(manifest), enabled: true });
-    saveData("plugins.json", data);
-    console.log("插件已安装：" + name);
+    if (fs.existsSync(src) && loadPluginManifest(src)) {
+      try {
+        const installed = installPluginDir(src);
+        console.log("插件已安装并开启：" + installed.name + " [" + installed.id + "]");
+        return 0;
+      } catch (e) { console.log("插件安装失败：" + e.message); return 1; }
+    }
+    console.log("没找到这个插件：" + rest[0] + "（olaagent plugins search 看市场）");
+    return 1;
+  }
+  if (sub === "tools") {
+    const { definitions, errors } = enabledPluginTools();
+    if (!definitions.length) {
+      console.log("没有已开启插件的工具。olaagent plugins search 看市场，install <名字> 安装。");
+    }
+    for (const d of definitions) {
+      console.log("  " + d.function.name + "：" + d.function.description);
+    }
+    for (const err of errors) console.log("  [注意] " + err);
     return 0;
   }
   if (["inspect", "uninstall", "update", "enable", "disable"].includes(sub)) {
     if (!rest.length) { console.log("用法：olaagent plugins " + sub + " <名字>"); return 1; }
-    const plugin = plugins.find(p => p.name === rest[0]);
+    const plugin = findPlugin(plugins, rest[0]);
     if (!plugin) { console.log("没有这个插件：" + rest[0]); return 1; }
-    if (sub === "inspect") console.log(JSON.stringify(plugin, null, 2));
-    else if (sub === "uninstall") {
-      data.plugins = plugins.filter(p => p.name !== rest[0]);
-      console.log("插件已卸载：" + rest[0] + "（文件保留在原处）");
-    } else if (sub === "update") {
-      const manifest = path.join(plugin.path || "", "plugin.json");
-      if (fs.existsSync(manifest)) {
-        const meta = JSON.parse(fs.readFileSync(manifest, "utf8"));
-        plugin.version = meta.version || plugin.version;
+    if (sub === "inspect") {
+      console.log(JSON.stringify(
+        { ...plugin, manifest: loadPluginManifest(plugin.path || "") || {} }, null, 2));
+      return 0;
+    }
+    if (sub === "uninstall") {
+      data.plugins = plugins.filter(p => p !== plugin);
+      saveData("plugins.json", data);
+      console.log("插件已卸载：" + plugin.name + "（文件保留在 " + plugin.path + "）");
+      return 0;
+    }
+    if (sub === "update") {
+      const entry = findRegistryEntry("plugins", plugin.id || plugin.name);
+      if (entry) {
+        try {
+          const updated = await installPluginEntry(entry);
+          console.log("插件已从市场更新：" + updated.name + " " + updated.version);
+          return 0;
+        } catch (e) { console.log("插件更新失败：" + e.message); return 1; }
       }
+      const meta = loadPluginManifest(plugin.path || "");
+      if (meta) plugin.version = meta.version || plugin.version;
+      saveData("plugins.json", data);
       console.log("插件已更新：" + plugin.name + " " + (plugin.version || ""));
-    } else if (sub === "enable") { plugin.enabled = true; console.log("插件已开启：" + rest[0]); }
-    else if (sub === "disable") { plugin.enabled = false; console.log("插件已关闭：" + rest[0]); }
+      return 0;
+    }
+    plugin.enabled = sub === "enable";
     saveData("plugins.json", data);
+    console.log("插件已" + (sub === "enable" ? "开启" : "关闭") + "：" + plugin.name);
     return 0;
   }
   if (sub === "doctor") {
-    let bad = 0;
-    for (const p of plugins) {
-      const ok = fs.existsSync(p.path || "");
-      console.log("  " + (ok ? "[好]" : "[注意] 路径不存在") + " " + p.name);
-      if (!ok) bad++;
-    }
-    if (!plugins.length) console.log("没有插件，无需检查。");
+    const { lines, bad } = pluginDoctor();
+    for (const line of lines) console.log("  " + line);
     return bad ? 1 : 0;
   }
-  console.log("plugins 用法：olaagent plugins list|search|inspect|install|uninstall|update|enable|disable|doctor|init");
+  console.log("plugins 用法：olaagent plugins list|search|inspect|install|uninstall|update|enable|disable|doctor|init|tools");
   return 1;
 }
 
@@ -3855,17 +4304,9 @@ async function pluginsInstallRemote(spec, plugins, data, dryRun) {
       return 1;
     }
   }
-  let meta = {};
-  const manifest = path.join(dest, "plugin.json");
-  if (fs.existsSync(manifest)) {
-    try { meta = JSON.parse(fs.readFileSync(manifest, "utf8")); } catch (_) {}
-  }
-  const pname = meta.name || name;
-  data.plugins = plugins.filter(p => p.name !== pname);
-  data.plugins.push({ name: pname, version: meta.version || "",
-    path: dest, enabled: true });
-  saveData("plugins.json", data);
-  console.log("插件已安装：" + pname + "（" + dest + "）");
+  const meta = loadPluginManifest(dest) || { name, id: name };
+  const installed = registerPlugin(meta, dest);
+  console.log("插件已安装：" + installed.name + "（" + dest + "）");
   return 0;
 }
 

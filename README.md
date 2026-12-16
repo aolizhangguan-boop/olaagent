@@ -102,6 +102,31 @@ olaagent skills list # 本事列表
 olaagent help        # 全部命令（完整表见 COMMANDS.md）
 ```
 
+## 技能与插件（市场）
+
+内置市场：**24 个技能**（每日简报、英语陪练、文件整理、网页调研、代码助手、
+会议纪要、邮件起草、翻译、旅行规划、健身计划、记账、新闻摘要、图片提示词、
+音乐创作、学习计划、浏览器自动化指南、MCP 接入指南、Git 助手、文档写作、
+数据分析、写作助手、购物比价、健康习惯、自媒体文案）和
+**6 个插件**（天气查询、计算器、待办清单、笔记、番茄钟、单位换算）。
+
+```bash
+olaagent skills library        # 看技能市场
+olaagent skills search 英语     # 搜技能
+olaagent skills install 英语陪练 # 装技能（下次对话自动生效）
+olaagent plugins search        # 看插件市场
+olaagent plugins install weather  # 装插件（工具注册给大脑，聊天里直接用）
+olaagent plugins tools         # 看插件给大脑加了哪些工具
+olaagent plugins doctor        # 检查插件是否正常加载
+```
+
+- 技能是一份 Markdown 说明书，装进 `abilities/`；插件是代码
+  （Python + Node 双入口），装进 `workspace/plugins/`，开启后工具进大脑工具表。
+- 安装离线优先：本地技能库直接复制，没有才从 GitHub 下载。
+- 自己写技能/插件、投稿进市场：见
+  [docs/skills-and-plugins.md](docs/skills-and-plugins.md)。
+  `olaagent plugins init 我的插件` 一键生成可运行脚手架。
+
 ## MCP（接入外部工具，也能被外部接入）
 
 ```bash
@@ -148,8 +173,9 @@ olaagent mcp serve
   `olaagent --agent <id> chat` 和它聊，各自记忆互不干扰。
 - **心跳**：`olaagent system heartbeat run` 立即检查提醒/通道/清单，
   服务运行时每 30 分钟自动检查并通知（清单写在 `HEARTBEAT.md`）。
-- **市场**：`olaagent skills install github:用户/仓库/路径.md` 装本事；
-  `olaagent plugins install npm:包名` 或 `github:用户/仓库` 装插件。
+- **市场**：内置技能/插件市场见上文「技能与插件」；也能从外部装：
+  `olaagent skills install github:用户/仓库/路径.md`、
+  `olaagent plugins install npm:包名` 或 `github:用户/仓库`。
 - **开机自启**：`olaagent gateway install`（Windows 计划任务/macOS launchd/
   Linux systemd），`gateway uninstall` 移除。
 - **发布渠道**：winget/Scoop/Homebrew 清单与 Docker 在 `packaging/`，

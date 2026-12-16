@@ -25,6 +25,11 @@ WORKDIR /app
 # 只拷程序本体：Python 版与 Node 版。零第三方依赖，无需 pip/npm install。
 COPY olaagent/ ./olaagent/
 COPY node/ ./node/
+# 技能与插件生态：技能库/市场索引/内置插件/开发者文档
+COPY skills-library/ ./skills-library/
+COPY registry/ ./registry/
+COPY plugins/ ./plugins/
+COPY docs/ ./docs/
 
 # OLA_HOST：见文件头说明，程序已支持（容器内绑 0.0.0.0，宿主机仍只绑 127.0.0.1）。
 # OLA_PORT / OLA_NO_BROWSER：与桌面端启动服务时用的环境变量一致。

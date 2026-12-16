@@ -1,0 +1,75 @@
+{
+  "id": "notes",
+  "name": "笔记",
+  "version": "1.0.0",
+  "description": "随手记笔记、按关键词搜索、查看和删除，数据存在本机",
+  "author": "olaagent contributors",
+  "tags": [
+    "笔记",
+    "记录",
+    "搜索"
+  ],
+  "entry": {
+    "python": "plugin.py",
+    "node": "plugin.js"
+  },
+  "tools": [
+    {
+      "name": "note_add",
+      "description": "保存一条笔记",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "content"
+        ]
+      }
+    },
+    {
+      "name": "note_list",
+      "description": "列出所有笔记标题",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "name": "note_search",
+      "description": "按关键词搜索笔记",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "keyword": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "keyword"
+        ]
+      }
+    },
+    {
+      "name": "note_delete",
+      "description": "删除一条笔记",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    }
+  ]
+}

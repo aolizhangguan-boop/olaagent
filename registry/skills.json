@@ -1,0 +1,318 @@
+{
+  "version": 1,
+  "skills": [
+    {
+      "id": "daily-briefing",
+      "name": "每日简报",
+      "description": "早上给你一份短简报：日期、天气新闻、今日提醒、一个小目标",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/daily-briefing/SKILL.md",
+      "tags": [
+        "简报",
+        "日常",
+        "天气",
+        "新闻"
+      ]
+    },
+    {
+      "id": "english-coach",
+      "name": "英语陪练",
+      "description": "陪英语初学者练对话：小词拆解、中文注解、谐音读法、间隔复习",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/english-coach/SKILL.md",
+      "tags": [
+        "英语",
+        "学习",
+        "对话"
+      ]
+    },
+    {
+      "id": "file-organizer",
+      "name": "文件整理",
+      "description": "把 workspace 文件按类型/日期归类，先出方案确认再动手",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/file-organizer/SKILL.md",
+      "tags": [
+        "文件",
+        "整理",
+        "效率"
+      ]
+    },
+    {
+      "id": "web-research",
+      "name": "网页调研",
+      "description": "抓多个网页交叉核对，给出带出处的调研结论",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/web-research/SKILL.md",
+      "tags": [
+        "调研",
+        "搜索",
+        "网页"
+      ]
+    },
+    {
+      "id": "code-assistant",
+      "name": "代码助手",
+      "description": "写代码、改 bug、讲思路，给完整可运行代码和测试方法",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/code-assistant/SKILL.md",
+      "tags": [
+        "代码",
+        "编程",
+        "开发"
+      ]
+    },
+    {
+      "id": "meeting-notes",
+      "name": "会议纪要",
+      "description": "把会议记录整理成结论、待办、负责人和时间点",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/meeting-notes/SKILL.md",
+      "tags": [
+        "会议",
+        "纪要",
+        "办公"
+      ]
+    },
+    {
+      "id": "email-drafting",
+      "name": "邮件起草",
+      "description": "按用途和语气起草邮件/消息，保留你的原意",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/email-drafting/SKILL.md",
+      "tags": [
+        "邮件",
+        "写作",
+        "办公"
+      ]
+    },
+    {
+      "id": "translator",
+      "name": "翻译",
+      "description": "中英互译并拆词讲解，保留语气和格式",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/translator/SKILL.md",
+      "tags": [
+        "翻译",
+        "英语",
+        "语言"
+      ]
+    },
+    {
+      "id": "travel-planner",
+      "name": "旅行规划",
+      "description": "按天排路线、预算和清单，提醒查实时票价天气",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/travel-planner/SKILL.md",
+      "tags": [
+        "旅行",
+        "规划",
+        "出行"
+      ]
+    },
+    {
+      "id": "fitness-plan",
+      "name": "健身计划",
+      "description": "按目标和器械排一周训练，循序渐进、注意安全",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/fitness-plan/SKILL.md",
+      "tags": [
+        "健身",
+        "健康",
+        "运动"
+      ]
+    },
+    {
+      "id": "bookkeeping",
+      "name": "记账",
+      "description": "随手记收支、按月汇总分类，看钱花在哪",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/bookkeeping/SKILL.md",
+      "tags": [
+        "记账",
+        "财务",
+        "生活"
+      ]
+    },
+    {
+      "id": "news-digest",
+      "name": "新闻摘要",
+      "description": "抓公开新闻源做摘要，标注出处、不编造",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/news-digest/SKILL.md",
+      "tags": [
+        "新闻",
+        "摘要",
+        "资讯"
+      ]
+    },
+    {
+      "id": "image-prompt",
+      "name": "图片提示词",
+      "description": "把想法变成高质量 AI 绘图提示词，中英文双版",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/image-prompt/SKILL.md",
+      "tags": [
+        "图片",
+        "提示词",
+        "AI绘画"
+      ]
+    },
+    {
+      "id": "music-creator",
+      "name": "音乐创作",
+      "description": "写歌词、给曲风和 AI 音乐生成提示词，保留原曲感觉",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/music-creator/SKILL.md",
+      "tags": [
+        "音乐",
+        "歌词",
+        "创作"
+      ]
+    },
+    {
+      "id": "study-plan",
+      "name": "学习计划",
+      "description": "拆目标、排每日任务、间隔复习，防学了就忘",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/study-plan/SKILL.md",
+      "tags": [
+        "学习",
+        "计划",
+        "复习"
+      ]
+    },
+    {
+      "id": "browser-automation",
+      "name": "浏览器自动化指南",
+      "description": "用可见 Agent 光标操作网页：打开、点击、填表、截图",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/browser-automation/SKILL.md",
+      "tags": [
+        "浏览器",
+        "自动化",
+        "网页"
+      ]
+    },
+    {
+      "id": "mcp-guide",
+      "name": "MCP 接入指南",
+      "description": "接入各种 MCP 工具，也把 ola 的本事给别的软件用",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/mcp-guide/SKILL.md",
+      "tags": [
+        "MCP",
+        "工具",
+        "接入"
+      ]
+    },
+    {
+      "id": "git-assistant",
+      "name": "Git 助手",
+      "description": "常用 Git 操作分步指导，危险命令先确认",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/git-assistant/SKILL.md",
+      "tags": [
+        "Git",
+        "代码",
+        "版本"
+      ]
+    },
+    {
+      "id": "doc-writing",
+      "name": "文档写作",
+      "description": "写说明、报告、方案：先大纲后成稿，结构清楚",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/doc-writing/SKILL.md",
+      "tags": [
+        "文档",
+        "写作",
+        "办公"
+      ]
+    },
+    {
+      "id": "data-analysis",
+      "name": "数据分析",
+      "description": "读表格/CSV 做统计和结论，数字可复核",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/data-analysis/SKILL.md",
+      "tags": [
+        "数据",
+        "表格",
+        "分析"
+      ]
+    },
+    {
+      "id": "writing-assistant",
+      "name": "写作助手",
+      "description": "帮你写和改文字：先问用途语气，再给稿子",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/writing-assistant/SKILL.md",
+      "tags": [
+        "写作",
+        "润色",
+        "文案"
+      ]
+    },
+    {
+      "id": "shopping-compare",
+      "name": "购物比价",
+      "description": "对比商品参数价格，给购买建议和避坑点",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/shopping-compare/SKILL.md",
+      "tags": [
+        "购物",
+        "比价",
+        "消费"
+      ]
+    },
+    {
+      "id": "health-habits",
+      "name": "健康习惯",
+      "description": "作息、饮水、运动提醒和习惯打卡，温和不说教",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/health-habits/SKILL.md",
+      "tags": [
+        "健康",
+        "习惯",
+        "生活"
+      ]
+    },
+    {
+      "id": "social-media",
+      "name": "自媒体文案",
+      "description": "写短视频/图文文案：钩子、结构、标题多选",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/social-media/SKILL.md",
+      "tags": [
+        "自媒体",
+        "文案",
+        "短视频"
+      ]
+    }
+  ]
+}

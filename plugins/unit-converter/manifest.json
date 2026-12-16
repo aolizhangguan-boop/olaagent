@@ -1,0 +1,41 @@
+{
+  "id": "unit-converter",
+  "name": "单位换算",
+  "version": "1.0.0",
+  "description": "长度/重量/温度/时间/数据/面积/体积/速度单位互转，支持中文单位名",
+  "author": "olaagent contributors",
+  "tags": [
+    "换算",
+    "单位",
+    "工具"
+  ],
+  "entry": {
+    "python": "plugin.py",
+    "node": "plugin.js"
+  },
+  "tools": [
+    {
+      "name": "unit_convert",
+      "description": "单位换算，如 5 公里转英里、100 华氏度转摄氏度、2 斤转千克",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "number"
+          },
+          "from": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "from",
+          "to"
+        ]
+      }
+    }
+  ]
+}

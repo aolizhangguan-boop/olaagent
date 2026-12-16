@@ -1,0 +1,52 @@
+{
+  "id": "pomodoro",
+  "name": "番茄钟",
+  "version": "1.0.0",
+  "description": "专注倒计时：开始/查看剩余/取消，到点通过提醒系统通知",
+  "author": "olaagent contributors",
+  "tags": [
+    "专注",
+    "倒计时",
+    "效率"
+  ],
+  "entry": {
+    "python": "plugin.py",
+    "node": "plugin.js"
+  },
+  "tools": [
+    {
+      "name": "pomodoro_start",
+      "description": "开始一个专注倒计时（默认25分钟）",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "minutes": {
+            "type": "number"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "pomodoro_status",
+      "description": "查看倒计时还剩多久",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "name": "pomodoro_cancel",
+      "description": "取消当前倒计时",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    }
+  ]
+}

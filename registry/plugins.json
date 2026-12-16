@@ -1,0 +1,145 @@
+{
+  "version": 1,
+  "plugins": [
+    {
+      "id": "calculator",
+      "name": "计算器",
+      "description": "安全计算数学表达式：四则运算、括号、乘方、开方、三角函数、百分比",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "plugins/calculator",
+      "tags": [
+        "计算",
+        "数学",
+        "工具"
+      ],
+      "tools": [
+        "calculator"
+      ],
+      "files": [
+        "README.md",
+        "manifest.json",
+        "plugin.js",
+        "plugin.py"
+      ]
+    },
+    {
+      "id": "notes",
+      "name": "笔记",
+      "description": "随手记笔记、按关键词搜索、查看和删除，数据存在本机",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "plugins/notes",
+      "tags": [
+        "笔记",
+        "记录",
+        "搜索"
+      ],
+      "tools": [
+        "note_add",
+        "note_list",
+        "note_search",
+        "note_delete"
+      ],
+      "files": [
+        "README.md",
+        "manifest.json",
+        "plugin.js",
+        "plugin.py"
+      ]
+    },
+    {
+      "id": "pomodoro",
+      "name": "番茄钟",
+      "description": "专注倒计时：开始/查看剩余/取消，到点通过提醒系统通知",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "plugins/pomodoro",
+      "tags": [
+        "专注",
+        "倒计时",
+        "效率"
+      ],
+      "tools": [
+        "pomodoro_start",
+        "pomodoro_status",
+        "pomodoro_cancel"
+      ],
+      "files": [
+        "README.md",
+        "manifest.json",
+        "plugin.js",
+        "plugin.py"
+      ]
+    },
+    {
+      "id": "todo",
+      "name": "待办清单",
+      "description": "记待办、看清单、勾完成，数据存在本机插件数据目录",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "plugins/todo",
+      "tags": [
+        "待办",
+        "效率",
+        "清单"
+      ],
+      "tools": [
+        "todo_add",
+        "todo_list",
+        "todo_done",
+        "todo_remove"
+      ],
+      "files": [
+        "README.md",
+        "manifest.json",
+        "plugin.js",
+        "plugin.py"
+      ]
+    },
+    {
+      "id": "unit-converter",
+      "name": "单位换算",
+      "description": "长度/重量/温度/时间/数据/面积/体积/速度单位互转，支持中文单位名",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "plugins/unit-converter",
+      "tags": [
+        "换算",
+        "单位",
+        "工具"
+      ],
+      "tools": [
+        "unit_convert"
+      ],
+      "files": [
+        "README.md",
+        "manifest.json",
+        "plugin.js",
+        "plugin.py"
+      ]
+    },
+    {
+      "id": "weather",
+      "name": "天气查询",
+      "description": "查任意城市的实时天气和未来 3 天预报（Open-Meteo 免费接口，不用 Key）",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "plugins/weather",
+      "tags": [
+        "天气",
+        "生活",
+        "预报"
+      ],
+      "tools": [
+        "weather_query"
+      ],
+      "files": [
+        "README.md",
+        "manifest.json",
+        "plugin.js",
+        "plugin.py"
+      ]
+    }
+  ]
+}

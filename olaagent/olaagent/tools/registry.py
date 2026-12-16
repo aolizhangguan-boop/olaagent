@@ -15,8 +15,19 @@ from .reminders import tool_create_reminder, tool_list_reminders
 from .web import tool_fetch_url
 
 
+def _is_plugin_tool(name):
+    try:
+        from ..core.ecosystem import is_plugin_tool
+        return is_plugin_tool(name)
+    except Exception:
+        return False
+
+
 def execute_tool(name, args, cfg):
     try:
+        if name.startswith("plugin__") or _is_plugin_tool(name):
+            from ..core.ecosystem import call_plugin_tool
+            return call_plugin_tool(name, args, cfg)
         if name.startswith("mcp__"):
             from ..core.mcp import call_mcp_tool
             return call_mcp_tool(name, args)
@@ -98,6 +109,14 @@ def tool_definitions(cfg):
     try:
         from ..core.mcp import mcp_tool_definitions
         tools.extend(mcp_tool_definitions())
+    except Exception:
+        pass
+    try:
+        from ..core.ecosystem import plugin_tool_definitions
+        existing = {t["function"]["name"] for t in tools}
+        for t in plugin_tool_definitions(cfg):
+            if t["function"]["name"] not in existing:
+                tools.append(t)
     except Exception:
         pass
     return tools

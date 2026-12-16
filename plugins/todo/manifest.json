@@ -1,0 +1,72 @@
+{
+  "id": "todo",
+  "name": "待办清单",
+  "version": "1.0.0",
+  "description": "记待办、看清单、勾完成，数据存在本机插件数据目录",
+  "author": "olaagent contributors",
+  "tags": [
+    "待办",
+    "效率",
+    "清单"
+  ],
+  "entry": {
+    "python": "plugin.py",
+    "node": "plugin.js"
+  },
+  "tools": [
+    {
+      "name": "todo_add",
+      "description": "添加一条待办",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ]
+      }
+    },
+    {
+      "name": "todo_list",
+      "description": "查看待办清单",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "name": "todo_done",
+      "description": "把一条待办标记完成",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "todo_remove",
+      "description": "删除一条待办",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    }
+  ]
+}

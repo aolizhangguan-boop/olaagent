@@ -1435,6 +1435,8 @@ def cmd_webhooks(args):
 
 
 # ================= 技能与插件 =================
+# 生态实现见 core/ecosystem.py：skills-library/ 内置技能库 +
+# registry/ 市场索引 + plugins/ 内置插件，离线优先、GitHub raw 兜底。
 BUILTIN_SKILLS = {
     "每日简报": "# 每日简报\n\n早上给用户一份简短简报：日期、天气提醒（如能查）、今日提醒、一个小目标。中文，简洁。\n",
     "英语陪练": "# 英语陪练\n\n陪用户练英语：先讲小词意思，再连成句子；英文在上、中文注解在下；难词加汉语谐音读法。\n",
@@ -1443,37 +1445,62 @@ BUILTIN_SKILLS = {
 }
 
 
+def _skill_installed_names():
+    return [name for name, _ in load_ability_texts()]
+
+
+def _print_skill_entry(entry, installed):
+    mark = "（已安装）" if entry.get("name") in installed else ""
+    print("  %s [%s] v%s %s%s" % (
+        entry.get("name"), entry.get("id"), entry.get("version", ""),
+        entry.get("description", ""), mark))
+
+
 def cmd_skills(args):
+    from ..core import ecosystem
     sub = args[0] if args else "list"
     rest = args[1:]
     ensure_dirs()
-    if sub in ("list", "library"):
+    installed = _skill_installed_names()
+    if sub == "list":
         print("已安装的本事（skills）：")
-        for name, _ in load_ability_texts():
+        for name in installed:
             print("  %s" % name)
-        if sub == "library":
-            print("内置本事库（olaagent skills install <名字> 安装）：")
-            for name in BUILTIN_SKILLS:
-                print("  %s" % name)
+        if not installed:
+            print("  （还没有）")
+        total = len(ecosystem.load_registry("skills"))
+        print("技能市场共 %d 个技能：olaagent skills library 看全部，"
+              "olaagent skills install <名字> 安装。" % total)
+        return 0
+    if sub == "library":
+        entries = ecosystem.load_registry("skills")
+        print("技能市场（共 %d 个，olaagent skills install <名字> 安装）：" % len(entries))
+        for entry in entries:
+            _print_skill_entry(entry, installed)
         return 0
     if sub == "search":
         keyword = " ".join(rest).strip()
-        print("搜索本事：%s" % (keyword or "（全部）"))
+        print("搜索技能：%s" % (keyword or "（全部）"))
         found = False
-        for name in list(BUILTIN_SKILLS) + [n for n, _ in load_ability_texts()]:
-            if not keyword or keyword in name:
-                print("  %s" % name)
+        for entry in ecosystem.search_registry("skills", keyword):
+            _print_skill_entry(entry, installed)
+            found = True
+        for name in installed:
+            if (not keyword or keyword in name) and \
+                    not ecosystem.find_registry_entry("skills", name):
+                print("  %s（已安装，本地技能）" % name)
                 found = True
         if not found:
-            print("  没找到。可以把 .md 本事文件放进 abilities/ 文件夹。")
+            print("  没找到。olaagent skills library 看市场全部技能，"
+                  "也可以把 .md 技能文件放进 abilities/ 文件夹。")
         return 0
     if sub == "install":
         if not rest:
-            print("用法：olaagent skills install <内置名字|文件路径|网址>")
+            print("用法：olaagent skills install <技能名|技能id|文件路径|网址>")
             return 1
         src = rest[0]
+        dry_run = "--dry-run" in rest
         if src.startswith("github:"):
-            # github:用户/仓库/路径.md -> raw.githubusercontent.com
             spec = src[len("github:"):]
             parts = spec.split("/", 2)
             if len(parts) < 3:
@@ -1481,19 +1508,34 @@ def cmd_skills(args):
                 return 1
             url = ("https://raw.githubusercontent.com/%s/%s/main/%s"
                    % (parts[0], parts[1], parts[2]))
-            if "--dry-run" in rest:
+            if dry_run:
                 print("将从 GitHub 下载本事：%s" % url)
                 return 0
             src = url
+        entry = ecosystem.find_registry_entry("skills", src)
+        if entry:
+            if dry_run:
+                print("将从技能市场安装：%s [%s]（%s）" % (
+                    entry.get("name"), entry.get("id"), entry.get("path")))
+                return 0
+            try:
+                dest, source = ecosystem.install_skill_entry(entry)
+            except Exception as e:
+                print("技能安装失败：%s" % e)
+                return 1
+            print("技能已安装：%s（来源：%s，文件：%s）" % (entry.get("name"), source, dest))
+            print("下次对话自动生效，直接对 ola 说触发场景里的话就行。")
+            return 0
         if src in BUILTIN_SKILLS:
             (ABILITIES_DIR / (src + ".md")).write_text(BUILTIN_SKILLS[src], encoding="utf-8")
             print("本事已安装：%s" % src)
             return 0
         if src.startswith("http"):
-            import urllib.request
+            if dry_run:
+                print("将从网址下载本事：%s" % src)
+                return 0
             try:
-                with urllib.request.urlopen(src, timeout=20) as resp:
-                    text = resp.read().decode("utf-8", errors="replace")
+                text = ecosystem._fetch_text(src)
             except Exception as e:
                 print("下载本事失败：%s" % e)
                 return 1
@@ -1506,39 +1548,88 @@ def cmd_skills(args):
             shutil.copy(p, ABILITIES_DIR / p.name)
             print("本事已安装：%s" % p.stem)
             return 0
-        print("没找到这个本事：%s（olaagent skills library 看内置库）" % src)
+        if p.exists() and p.is_dir() and (p / "SKILL.md").exists():
+            shutil.copy(p / "SKILL.md", ABILITIES_DIR / (p.name + ".md"))
+            print("本事已安装：%s" % p.name)
+            return 0
+        print("没找到这个技能：%s（olaagent skills library 看市场，"
+              "olaagent skills search <关键词> 搜索）" % src)
         return 1
     if sub == "update":
         updated = 0
-        for name, text in BUILTIN_SKILLS.items():
-            p = ABILITIES_DIR / (name + ".md")
-            if p.exists() and p.read_text(encoding="utf-8") != text:
-                p.write_text(text, encoding="utf-8")
-                updated += 1
-        print("本事更新完成：更新了 %d 个内置本事。" % updated)
+        for name in installed:
+            entry = ecosystem.find_registry_entry("skills", name)
+            if entry:
+                try:
+                    ecosystem.install_skill_entry(entry)
+                    updated += 1
+                except Exception:
+                    pass
+            elif name in BUILTIN_SKILLS:
+                p = ABILITIES_DIR / (name + ".md")
+                if p.exists() and p.read_text(encoding="utf-8") != BUILTIN_SKILLS[name]:
+                    p.write_text(BUILTIN_SKILLS[name], encoding="utf-8")
+                    updated += 1
+        print("技能更新完成：从市场更新了 %d 个已安装技能。" % updated)
+        return 0
+    if sub in ("remove", "uninstall"):
+        if not rest:
+            print("用法：olaagent skills remove <名字>")
+            return 1
+        entry = ecosystem.find_registry_entry("skills", rest[0])
+        name = entry.get("name") if entry else rest[0]
+        p = ABILITIES_DIR / (name + ".md")
+        if not p.exists():
+            print("没有安装这个技能：%s" % rest[0])
+            return 1
+        p.unlink()
+        print("技能已卸载：%s" % name)
         return 0
     if sub in ("info", "check", "verify"):
         if not rest:
             print("用法：olaagent skills %s <名字>" % sub)
             return 1
-        p = ABILITIES_DIR / (rest[0] + ".md")
-        if not p.exists():
-            print("没有这个本事：%s" % rest[0])
+        entry = ecosystem.find_registry_entry("skills", rest[0])
+        name = entry.get("name") if entry else rest[0]
+        p = ABILITIES_DIR / (name + ".md")
+        text = None
+        if p.exists():
+            text = p.read_text(encoding="utf-8")
+        elif entry:
+            text = ecosystem.skill_library_text(entry)
+        if text is None:
+            print("没有这个技能：%s" % rest[0])
             return 1
-        text = p.read_text(encoding="utf-8")
         if sub == "info":
-            print(text[:1000])
-        else:
-            ok = len(text.strip()) >= 10 and ("#" in text or len(text) > 50)
-            print("本事 %s 检查：%s（%d 字符）" % (rest[0], "通过" if ok else "内容太少", len(text)))
-            return 0 if ok else 1
-        return 0
-    print("skills 用法：olaagent skills search|install|update|list|info|check|verify|library")
+            if entry:
+                print("%s [%s] v%s 作者：%s" % (
+                    entry.get("name"), entry.get("id"),
+                    entry.get("version", ""), entry.get("author", "")))
+                print(entry.get("description", ""))
+                print("标签：%s" % "、".join(entry.get("tags") or []))
+                print("状态：%s" % ("已安装" if p.exists() else "未安装，"
+                                    "olaagent skills install %s 安装" % name))
+                print()
+            print(text[:1500])
+            return 0
+        sections = [s for s in ("说明", "触发场景", "步骤", "示例") if s in text]
+        ok = len(text.strip()) >= 50 and len(sections) >= 2
+        print("技能 %s 检查：%s（%d 字符，含章节：%s）" % (
+            name, "通过" if ok else "内容太少或缺章节", len(text),
+            "、".join(sections) or "无"))
+        return 0 if ok else 1
+    print("skills 用法：olaagent skills search|install|update|list|info|check|verify|library|remove")
     return 1
 
 
 def _plugins_data():
-    return _data("plugins.json", {"plugins": []})
+    from ..core import ecosystem
+    return ecosystem.plugins_registry_data()
+
+
+def _find_plugin(plugins, key):
+    return next((p for p in plugins
+                 if key in (p.get("name"), p.get("id"))), None)
 
 
 def _plugins_install_remote(spec, plugins, data, dry_run=False):
@@ -1590,123 +1681,213 @@ def _plugins_install_remote(spec, plugins, data, dry_run=False):
                 if len(parts) == 2 and parts[1]:
                     member.name = parts[1]
                     tar.extract(member, dest)
-    manifest = dest / "plugin.json"
-    meta = {}
-    if manifest.exists():
-        try:
-            meta = json.loads(manifest.read_text(encoding="utf-8"))
-        except Exception:
-            meta = {}
-    pname = meta.get("name") or name
-    plugins[:] = [p for p in plugins if p["name"] != pname]
-    plugins.append({"name": pname, "version": meta.get("version", ""),
-                    "path": str(dest), "enabled": True})
-    _save_data("plugins.json", data)
-    print("插件已安装：%s（%s）" % (pname, dest))
+    from ..core import ecosystem
+    meta = ecosystem.load_plugin_manifest(dest) or {"name": name, "id": name}
+    entry = ecosystem.register_plugin(meta, dest)
+    print("插件已安装：%s（%s）" % (entry["name"], dest))
     return 0
 
 
+_PLUGIN_PY_TEMPLATE = '''# -*- coding: utf-8 -*-
+"""%s 插件（Python 入口）。改这里加你的工具。"""
+TOOLS = [{
+    "name": "%s_hello",
+    "description": "示例工具：打个招呼",
+    "parameters": {"type": "object",
+                   "properties": {"name": {"type": "string"}},
+                   "required": []},
+}]
+
+
+def call_tool(name, args, ctx):
+    if name == "%s_hello":
+        return "你好，%%s！这是 %s 插件。" %% (args.get("name") or "朋友")
+    return "未知工具：%%s" %% name
+'''
+
+_PLUGIN_JS_TEMPLATE = '''"use strict";
+// %s 插件（Node 入口）。改这里加你的工具。
+const TOOLS = [{
+  name: "%s_hello",
+  description: "示例工具：打个招呼",
+  parameters: { type: "object",
+    properties: { name: { type: "string" } }, required: [] },
+}];
+async function callTool(name, args, ctx) {
+  if (name === "%s_hello") {
+    return "你好，" + ((args && args.name) || "朋友") + "！这是 %s 插件。";
+  }
+  return "未知工具：" + name;
+}
+module.exports = { tools: TOOLS, callTool };
+'''
+
+
 def cmd_plugins(args):
+    from ..core import ecosystem
     sub = args[0] if args else "list"
     rest = args[1:]
+    ensure_dirs()
     data = _plugins_data()
     plugins = data.setdefault("plugins", [])
     if sub == "list":
         if not plugins:
-            print("还没有插件。新建：olaagent plugins init <名字>；"
-                  "安装：olaagent plugins install <目录或文件>")
+            print("还没有安装插件。")
         for p in plugins:
-            print("  %s  %s（%s）" % (p["name"], p.get("version", ""),
-                  "开启" if p.get("enabled", True) else "关闭"))
+            print("  %s [%s] %s（%s）%s" % (
+                p["name"], p.get("id", ""), p.get("version", ""),
+                "开启" if p.get("enabled", True) else "关闭",
+                p.get("description", "")))
+        total = len(ecosystem.load_registry("plugins"))
+        print("插件市场共 %d 个插件：olaagent plugins search 看全部，"
+              "olaagent plugins install <名字> 安装。" % total)
         return 0
     if sub == "search":
         keyword = " ".join(rest).strip()
-        print("插件搜索：%s" % (keyword or "（全部）"))
+        print("搜索插件：%s" % (keyword or "（全部，插件市场）"))
+        installed_ids = {p.get("id") for p in plugins}
+        found = False
+        for entry in ecosystem.search_registry("plugins", keyword):
+            mark = "（已安装）" if entry.get("id") in installed_ids else ""
+            print("  %s [%s] v%s %s%s" % (
+                entry.get("name"), entry.get("id"), entry.get("version", ""),
+                entry.get("description", ""), mark))
+            if entry.get("tools"):
+                print("      工具：%s" % "、".join(entry["tools"]))
+            found = True
         for p in plugins:
-            if not keyword or keyword in p["name"]:
-                print("  %s" % p["name"])
-        print("安装：olaagent plugins install npm:<包名> 或 github:用户/仓库 或本地目录")
+            if (not keyword or keyword in p["name"]) and \
+                    p.get("id") not in {e.get("id") for e in
+                                        ecosystem.load_registry("plugins")}:
+                print("  %s（已安装，本地插件）" % p["name"])
+                found = True
+        if not found:
+            print("  没找到。也可以装本地目录：olaagent plugins install <目录>，"
+                  "或 npm:<包名> / github:用户/仓库。")
         return 0
     if sub == "init":
         if not rest:
             print("用法：olaagent plugins init <名字>")
             return 1
         name = rest[0]
-        dest = WORKSPACE / "plugins" / name
+        pid = "".join(c if c.isalnum() or c in "-_" else "-" for c in name.lower())
+        dest = WORKSPACE / "plugins" / pid
         dest.mkdir(parents=True, exist_ok=True)
-        (dest / "plugin.json").write_text(json.dumps(
-            {"name": name, "version": "0.1.0", "description": "我的插件"},
-            ensure_ascii=False, indent=2), encoding="utf-8")
+        meta = {"id": pid, "name": name, "version": "0.1.0",
+                "description": "我的插件", "author": "",
+                "tags": [], "entry": {"python": "plugin.py", "node": "plugin.js"},
+                "tools": [{"name": pid.replace("-", "_") + "_hello",
+                           "description": "示例工具：打个招呼",
+                           "parameters": {"type": "object",
+                                          "properties": {"name": {"type": "string"}},
+                                          "required": []}}]}
+        (dest / "manifest.json").write_text(
+            json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        tool_prefix = pid.replace("-", "_")
+        (dest / "plugin.py").write_text(
+            _PLUGIN_PY_TEMPLATE % (name, tool_prefix, tool_prefix, name),
+            encoding="utf-8")
+        (dest / "plugin.js").write_text(
+            _PLUGIN_JS_TEMPLATE % (name, tool_prefix, tool_prefix, name),
+            encoding="utf-8")
         (dest / "README.md").write_text(
-            "# %s\n\n插件说明写在这里。\n" % name, encoding="utf-8")
-        if not any(p["name"] == name for p in plugins):
-            plugins.append({"name": name, "version": "0.1.0",
-                            "path": str(dest), "enabled": True})
-            _save_data("plugins.json", data)
-        print("插件已创建：%s" % dest)
+            "# %s\n\n插件说明写在这里。开发指南见仓库 docs/skills-and-plugins.md。\n"
+            % name, encoding="utf-8")
+        ecosystem.register_plugin(meta, dest)
+        print("插件已创建并开启：%s" % dest)
+        print("改 plugin.py / plugin.js 加你的工具，下次对话大脑就能调用。")
         return 0
     if sub == "install":
         if not rest:
-            print("用法：olaagent plugins install <目录|npm:包名|github:用户/仓库>")
+            print("用法：olaagent plugins install <插件名|插件id|目录|npm:包名|github:用户/仓库>")
             return 1
+        dry_run = "--dry-run" in rest
         if rest[0].startswith(("npm:", "github:")):
-            return _plugins_install_remote(rest[0], plugins, data,
-                                           dry_run="--dry-run" in rest)
+            return _plugins_install_remote(rest[0], plugins, data, dry_run=dry_run)
+        entry = ecosystem.find_registry_entry("plugins", rest[0])
+        if entry:
+            if dry_run:
+                print("将从插件市场安装：%s [%s]（%s）" % (
+                    entry.get("name"), entry.get("id"), entry.get("path")))
+                return 0
+            try:
+                installed_entry = ecosystem.install_plugin_entry(entry)
+            except Exception as e:
+                print("插件安装失败：%s" % e)
+                return 1
+            print("插件已安装并开启：%s [%s]，工具：%s" % (
+                installed_entry["name"], installed_entry["id"],
+                "、".join(installed_entry.get("tools") or []) or "无"))
+            print("下次对话大脑就能调用这些工具。")
+            return 0
         src = Path(rest[0]).expanduser()
-        manifest = src / "plugin.json" if src.is_dir() else src
-        if not manifest.exists():
-            print("没找到 plugin.json：%s" % src)
-            return 1
-        try:
-            meta = json.loads(manifest.read_text(encoding="utf-8"))
-        except Exception as e:
-            print("plugin.json 看不懂：%s" % e)
-            return 1
-        name = meta.get("name") or src.name
-        plugins[:] = [p for p in plugins if p["name"] != name]
-        plugins.append({"name": name, "version": meta.get("version", ""),
-                        "path": str(manifest.parent), "enabled": True})
-        _save_data("plugins.json", data)
-        print("插件已安装：%s" % name)
+        if src.is_dir() and ecosystem.load_plugin_manifest(src):
+            try:
+                installed_entry = ecosystem.install_plugin_dir(src)
+            except Exception as e:
+                print("插件安装失败：%s" % e)
+                return 1
+            print("插件已安装并开启：%s [%s]" % (
+                installed_entry["name"], installed_entry["id"]))
+            return 0
+        print("没找到这个插件：%s（olaagent plugins search 看市场）" % rest[0])
+        return 1
+    if sub == "tools":
+        definitions, dispatch, errors = ecosystem.enabled_plugin_tools()
+        if not definitions:
+            print("没有已开启插件的工具。olaagent plugins search 看市场，"
+                  "install <名字> 安装。")
+        for d in definitions:
+            f = d["function"]
+            print("  %s：%s" % (f["name"], f["description"]))
+        for err in errors:
+            print("  [注意] %s" % err)
         return 0
     if sub in ("inspect", "uninstall", "update", "enable", "disable"):
         if not rest:
             print("用法：olaagent plugins %s <名字>" % sub)
             return 1
-        plugin = next((p for p in plugins if p["name"] == rest[0]), None)
+        plugin = _find_plugin(plugins, rest[0])
         if not plugin:
             print("没有这个插件：%s" % rest[0])
             return 1
         if sub == "inspect":
-            _print_json(plugin)
-        elif sub == "uninstall":
-            data["plugins"] = [p for p in plugins if p["name"] != rest[0]]
-            print("插件已卸载：%s（文件保留在原处）" % rest[0])
-        elif sub == "update":
-            manifest = Path(plugin.get("path", "")) / "plugin.json"
-            if manifest.exists():
-                meta = json.loads(manifest.read_text(encoding="utf-8"))
+            meta = ecosystem.load_plugin_manifest(plugin.get("path", "")) or {}
+            _print_json({**plugin, "manifest": meta})
+            return 0
+        if sub == "uninstall":
+            data["plugins"] = [p for p in plugins if p is not plugin]
+            ecosystem.save_plugins_registry(data)
+            print("插件已卸载：%s（文件保留在 %s）" % (plugin["name"], plugin.get("path")))
+            return 0
+        if sub == "update":
+            entry = ecosystem.find_registry_entry(
+                "plugins", plugin.get("id") or plugin["name"])
+            if entry:
+                try:
+                    updated = ecosystem.install_plugin_entry(entry)
+                    print("插件已从市场更新：%s %s" % (updated["name"], updated["version"]))
+                    return 0
+                except Exception as e:
+                    print("插件更新失败：%s" % e)
+                    return 1
+            meta = ecosystem.load_plugin_manifest(plugin.get("path", ""))
+            if meta:
                 plugin["version"] = meta.get("version", plugin.get("version", ""))
+                ecosystem.save_plugins_registry(data)
             print("插件已更新：%s %s" % (plugin["name"], plugin.get("version", "")))
-        elif sub == "enable":
-            plugin["enabled"] = True
-            print("插件已开启：%s" % rest[0])
-        elif sub == "disable":
-            plugin["enabled"] = False
-            print("插件已关闭：%s" % rest[0])
-        _save_data("plugins.json", data)
+            return 0
+        plugin["enabled"] = (sub == "enable")
+        ecosystem.save_plugins_registry(data)
+        print("插件已%s：%s" % ("开启" if sub == "enable" else "关闭", plugin["name"]))
         return 0
     if sub == "doctor":
-        bad = 0
-        for p in plugins:
-            ok = Path(p.get("path", "")).exists()
-            print("  %s %s" % ("[好]" if ok else "[注意] 路径不存在", p["name"]))
-            bad += 0 if ok else 1
-        if not plugins:
-            print("没有插件，无需检查。")
+        lines, bad = ecosystem.plugin_doctor()
+        for line in lines:
+            print("  " + line)
         return 1 if bad else 0
     print("plugins 用法：olaagent plugins list|search|inspect|install|uninstall|"
-          "update|enable|disable|doctor|init")
+          "update|enable|disable|doctor|init|tools")
     return 1
 
 

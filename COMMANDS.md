@@ -91,8 +91,8 @@ Python 版与 Node 版命令完全一致，中文帮助：`olaagent help`。
 ### 技能、插件与 MCP
 | 命令 | 说明 |
 |---|---|
-| `skills search\|install\|update\|list\|info\|check\|verify\|library` | 本事（abilities/*.md）管理，含内置库 |
-| `plugins list\|search\|inspect\|install\|uninstall\|update\|enable\|disable\|doctor\|init` | 插件管理（plugin.json） |
+| `skills search\|install\|update\|list\|info\|check\|verify\|library\|remove` | 技能市场（24 个内置技能，registry/skills.json 索引）：搜索/安装到 abilities/离线优先/更新/卸载 |
+| `plugins list\|search\|inspect\|install\|uninstall\|update\|enable\|disable\|doctor\|init\|tools` | 插件市场（6 个内置插件，registry/plugins.json 索引）：安装/启停/工具注册进大脑/doctor 加载检查 |
 | `mcp add <名字> <命令...>` / `mcp add <名字> --url <地址>` | 添加 MCP 服务器（stdio/HTTP） |
 | `mcp list\|show\|probe\|tools\|call\|login\|remove` | MCP 管理与手动调用 |
 | `mcp serve` | 把 olaagent 自己的工具以 MCP stdio 协议暴露给外部客户端 |
@@ -132,7 +132,7 @@ Python 版与 Node 版命令完全一致，中文帮助：`olaagent help`。
 | 5 | 模型 | models 全子命令 + agents 管理全部对齐；scan 为本地清单+当前接口连通性测试 |
 | 6 | 记忆会话 | memory/sessions 全子命令对齐；记忆是可直接编辑的 memory.md |
 | 7 | 自动化 | cron/automations/hooks/webhooks 全部对齐；cron 支持间隔/每日定时/命令/消息四种任务，服务运行时自动触发 |
-| 8 | 技能插件 | skills/plugins 全子命令对齐；skills 管理 abilities 本事文件并带内置库，plugins 用 plugin.json 清单（暂无在线市场，本地安装） |
+| 8 | 技能插件 | skills/plugins 全子命令对齐；内置市场：24 个技能（skills-library/）+ 6 个双语言代码插件（plugins/，工具注册进大脑），registry 索引搜索/安装，离线优先、GitHub raw 兜底 |
 | 9 | MCP | 客户端（stdio+HTTP，工具注册进大脑工具表）与服务端（mcp serve）双向对齐，mock 服务器端到端测试通过 |
 | 10 | 安全与其它 | security/approvals/exec-policy/sandbox/secrets/browser/docs/completion/connect/storage/transcripts/users 全部对齐 |
 
@@ -153,6 +153,6 @@ Python 与 Node 双版一致。诚实标注的等价/限制：qr 为 ASCII 配�
 | 7 | 看图 | 网页发图 + agent --image；多模态模型传图，非多模态中文提示 |
 | 8 | 多智能体 | agents add 建隔离目录（各自记忆/配置），--agent 指定聊天，bind 绑通道 |
 | 9 | 主动心跳 | system heartbeat 定时检查提醒/通道/HEARTBEAT.md 并通知 |
-| 10 | 技能/插件市场 | skills install github:用户/仓库/路径；plugins install npm:包名 / github:用户/仓库 |
+| 10 | 技能/插件市场 | 内置市场 24 技能 + 6 插件（registry 索引、搜索/安装/更新/启停/doctor）；另可 skills install github:用户/仓库/路径、plugins install npm:包名 / github:用户/仓库 |
 | 11 | 发布渠道 | packaging/ 下 winget/Scoop/Homebrew 清单 + Dockerfile/docker-compose（哈希占位，发布时替换） |
 | 12 | 桌面端 exe | electron-builder NSIS+portable 配置完整，猫头鹰图标，打包步骤见 README（需 Windows 真机打包） |

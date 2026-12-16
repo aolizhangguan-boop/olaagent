@@ -110,6 +110,21 @@ if ($NodeSrc) {
 } elseif ($UseRuntime -eq "node") {
     Write-Host "注意：没找到 node/agent.js，Node 版可能不完整，请确认下载包完整。"
 }
+# 技能与插件生态：技能库/市场索引/内置插件/文档（在仓库根或应用目录下找）
+foreach ($eco in @("skills-library", "registry", "plugins", "docs")) {
+    $ecoSrc = $null
+    foreach ($cand in @((Join-Path (Split-Path $SrcDir -Parent) $eco), (Join-Path $SrcDir $eco))) {
+        if (Test-Path $cand) { $ecoSrc = $cand; break }
+    }
+    if ($ecoSrc) {
+        $ecoDest = Join-Path $DestDir $eco
+        if ((Resolve-Path $ecoSrc).Path -ne $ecoDest) {
+            if (Test-Path $ecoDest) { Remove-Item $ecoDest -Recurse -Force }
+            Copy-Item $ecoSrc $ecoDest -Recurse -Force
+        }
+    }
+}
+Write-Host "技能库与插件市场已装好（olaagent skills library / plugins search 查看）。"
 # 个性文件：只在不存在时复制，绝不覆盖 ola 已有的性格/记忆/资料
 foreach ($name in @("identity.md", "owner.md", "memory.md")) {
     $from = Join-Path $SrcDir $name

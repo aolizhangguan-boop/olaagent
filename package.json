@@ -19,7 +19,11 @@
     "SECURITY.md",
     "packaging",
     "Dockerfile",
-    "docker-compose.yml"
+    "docker-compose.yml",
+    "skills-library",
+    "registry",
+    "plugins",
+    "docs"
   ],
   "engines": {
     "node": ">=16"

@@ -50,6 +50,13 @@ for f in identity.md owner.md memory.md; do
 done
 [ -d "$DEST/abilities" ] || cp -R "$SRC/abilities" "$DEST/"
 [ -d "$DEST/workspace" ] || cp -R "$SRC/workspace" "$DEST/"
+# 技能与插件生态：技能库/市场索引/内置插件/文档，升级时覆盖为最新版
+for d in skills-library registry plugins docs; do
+  if [ -d "$TMP/olaagent-main/$d" ]; then
+    rm -rf "$DEST/$d"
+    cp -R "$TMP/olaagent-main/$d" "$DEST/$d"
+  fi
+done
 
 # 命令垫片：运行时自适应（以后装了 Python 会自动切 Python 版，也可 OLA_RUNTIME 强制）
 cat > "$HOME/.local/bin/olaagent" <<EOF
