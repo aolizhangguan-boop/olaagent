@@ -1,12 +1,14 @@
 # olaagent
 
-属于你自己的智能体：能聊天、能记事、能读写文件、能抓网页、能运行电脑命令干活
-（危险动作先请你确认）、能到点提醒、能接 MCP 工具。浅蓝色猫头鹰是它的样子。
+属于你自己的智能体：能聊天、能记事、能操作你的电脑（文件全盘、运行命令、
+截图、鼠标键盘、打开程序）、能抓网页和浏览器自动化、能到点提醒、能接 MCP
+工具、能自己查新版自己更新。白底黑图小女孩面对笔记本是它的样子。
 
 - **双运行时**：Python 3.8+ 或 Node.js 16+，有哪个用哪个；两个版本共用同一份
   配置和记忆，随时互换不丢数据。零第三方依赖。
-- **三个窗口**：终端聊天、网页仪表盘、Windows 桌面端。
-- **完整命令体系**：62 个顶层命令 + 160 个子命令，见 [COMMANDS.md](COMMANDS.md)。
+- **三个窗口**：终端聊天、网页仪表盘、正式桌面客户端（对话列表/流式输出/
+  Markdown/代码复制/模型切换/任务目标/市场/学习/电脑记录/设置/深浅色）。
+- **完整命令体系**：62 个顶层命令 + 177 个子命令，见 [COMMANDS.md](COMMANDS.md)。
 
 ### 和同类智能体比，olaagent 强在哪
 
@@ -17,11 +19,20 @@
   整理记忆提炼画像、检查升级；全部可见可撤销。
 - **模型接得多**：51 家服务商预设，国内 16 家 + 国际 25 家 + 本地 6 家 +
   云平台，Claude/Gemini 原生协议，向导输关键词就能搜。
-- **国内通道开箱**：飞书、企业微信、钉钉、Telegram 中文向导一步步开通。
+- **通道深度**：飞书双向原生（事件/话题/卡片按钮/图片文件）、Telegram
+  按钮与图片文件、Discord Bot 网关接收、企业微信/钉钉 webhook；中文向导开通。
 - **看得见的浏览器自动化**：Agent 小鼠标在页面上移动点击，你能全程盯着、
   随时暂停，敏感按钮先问你。
 - **内置生态**：106 个技能 + 30 个插件开箱即用，不用先去市场淘。
-- **日期版本号**：月.日.0.当天第几版（如 12.16.0.1），一眼知道新旧。
+- **真能操作电脑、可靠接管**：默认高自由——桌面建文件夹、整理全盘文件、
+  运行命令；打开文件夹/程序按路径直达不点图标，必须点击时截图视觉定位、
+  平滑移动悬停、点后验证重试；仪表盘实时截图+鼠标/目标位置，可随时暂停接管。
+  危险操作永远先问你，全部操作留痕可查。
+  详见 [docs/computer-control.md](docs/computer-control.md)。
+- **重型版能力**：子代理编排/看板/collect、cron 时区与 stream 触发、
+  Secrets 保险箱、exec 审批、出网 allowlist、语义记忆、模型路由与
+  thinking 档位、联网搜索、图像/TTS、docx/xlsx。见 [docs/heavy.md](docs/heavy.md)。
+- **日期版本号**：月.日.0.当天第几版（如 12.16.0.2），一眼知道新旧。
 逐项对比审计见 [docs/AUDIT.md](docs/AUDIT.md)。
 
 ## 安装（选一种就行）
@@ -70,14 +81,17 @@ Kimi / 智谱 / 硅基流动 / 火山 / 百度 / 腾讯混元 / 讯飞星火 / M
 外加任意 OpenAI 兼容自定义；向导里输入关键词即可搜索，完整名单和
 申请 Key 地址见 [docs/providers.md](docs/providers.md)）→ 模型 → API Key
 （掩码输入，只存本机；本地模型可免 Key）→
-通道（网页窗口 / 终端聊天 / 飞书 / Telegram / Discord / 企业微信 / 钉钉）→
-稳定版或尝鲜版 → 名字。主模型出问题时自动切备用模型：
+通道（网页窗口 / 终端聊天 / 飞书 / Telegram / Discord / 企业微信 / 钉钉，
+逐项引导填凭证）→ 稳定版或尝鲜版 → 名字 → 自由度（高/中/低，默认高：
+全盘文件、普通操作直接做、危险才问）→ 备用模型 → 语音 → 主题/快捷键/
+开机自启。装完不是空配置。主模型出问题时自动切备用模型：
 `olaagent models fallbacks add qwen:qwen-plus`（支持跨服务商备用，
 自动用对应环境变量里的 Key）。Claude 与 Gemini 走各自原生协议，
 其余走 OpenAI 兼容协议。
 
-**版本号按日期命名**：月.日.0.当天第几版（如 `12.16.0.1` 是 12 月 16 日
-当天第 1 版）；更新检查兼容旧 3.x 版本号。
+**版本号按日期命名**：月.日.0.当天第几版（如 `12.16.0.2` 是 12 月 16 日
+当天第 2 版）；更新检查兼容旧 3.x 版本号。它知道自己的版本号和仓库，
+问它「你可以更新吗」它会自己去查最新版并回答，说「更新吧」它就自己更新。
 
 **自主学习**：它会自己记经验（任务后自动复盘）、自己总结技能（重复流程
 沉淀成新技能，待你批准才生效）、记住你的纠正、定期整理记忆提炼画像、
@@ -102,14 +116,17 @@ olaagent dashboard   # 确保服务在运行并打开仪表盘（--no-open 只�
 olaagent start       # 前台启动服务并打开仪表盘
 ```
 
-仪表盘地址 http://127.0.0.1:8765 —— 不只是聊天，还有状态概览：当前模型/
-服务商/通道/版本、记忆条数、本事列表、提醒列表、会话数、健康状态。
+仪表盘地址 http://127.0.0.1:8765 —— 左侧对话列表可新建/搜索/重命名/删除，
+聊天真流式输出、Markdown 与代码高亮复制、顶部模型切换；还有状态、任务
+（子代理/目标/自动化）、市场、学习、电脑记录与完整设置页。
 后台服务管理：`olaagent gateway start|stop|status|restart`，看日志 `olaagent logs`。
 
 ### 3. Windows 桌面端
 
-`desktop/` 里是 Electron 桌面应用：猫头鹰图标、托盘菜单、关窗最小化到托盘，
-启动时自动拉起本地服务并打开仪表盘，自动找 Python/Node 运行时。
+`desktop/` 里是 Electron 正式客户端：新版 logo、托盘菜单、Alt+Space 全局
+快捷键（可改）、开机自启、窗口记忆、单实例、关窗最小化到托盘、深浅色；
+启动时自动拉起本地服务，自动找 Python/Node，无运行时中文引导，首次打开
+走配置向导，客户端内可检查并一键更新程序文件。
 
 ```bash
 cd desktop
@@ -118,8 +135,10 @@ npm start            # 直接运行桌面端
 npm run dist:win     # 打包 Windows 安装包（NSIS + portable exe）
 ```
 
-发布后也可以直接下载打包好的 exe 安装（见仓库 Releases）。
-说明：桌面端打包需在 Windows 上执行 electron-builder，本仓库未预打包 exe。
+两种装法：终端一行命令安装（上表），或下载/打包客户端安装包。
+Windows 打包命令：`cd desktop && npm install && npm run dist:win`
+（生成 NSIS 安装包 + portable 免安装版，含图标/卸载/快捷方式）。
+说明：exe 需在 Windows 上打包并真机验证，本仓库未预打包 exe。
 
 ## 常用命令
 
@@ -174,9 +193,12 @@ olaagent channels pair telegram <配对码>  # 批准 Telegram 配对（白名�
 olaagent message send "你好" --channel dingtalk  # 往群里发一条
 ```
 
-支持：飞书群 webhook 发送、飞书机器人事件回调接收+回复、Telegram 长轮询
-收发（/start 配对码+白名单）、Discord webhook 发送、企业微信/钉钉群 webhook
-发送（钉钉支持加签）。每个通道怎么开通（分步说明）见
+支持：飞书双向原生（事件回调含加密事件、群聊话题回复、卡片按钮、
+发图片/文件）、Telegram 长轮询收发（按钮/图片/文件/命令/配对白名单）、
+Discord Bot 网关长连接接收 + webhook 发送、企业微信/钉钉群 webhook 发送
+（钉钉支持加签；接收需企业应用回调资质）。WhatsApp 需 Business 账号与
+模板审核、个人微信无官方机器人接口，替代方案是飞书/企业微信/Telegram。
+每个通道怎么开通（分步说明）见
 [docs/channels.md](docs/channels.md)。
 
 ## 更新
@@ -202,9 +224,12 @@ olaagent mcp serve
 
 ## 数据与安全
 
-- API Key 只存在你自己电脑的 `config.json` 里，界面和日志只显示掩码，不上传。
-- 本地服务只监听 `127.0.0.1`；文件工具被沙箱限制在 `workspace/`；
-  运行命令默认要你确认（`olaagent exec-policy` / `olaagent approvals` 可调）。
+- API Key 等凭证只存在你自己电脑的 `config.json` 里，并用本机密钥派生
+  加密保存；界面和日志只显示掩码，不上传。`olaagent secrets status|encrypt`
+  可查/迁移，`olaagent security audit` 做真检查。
+- 本地服务只监听 `127.0.0.1`；默认高自由可全盘操作电脑，系统关键目录
+  写入拦截、危险命令永远确认、删除进回收站、全部操作留痕。工具可按
+  allow/ask/deny 单独审批：`olaagent approvals tools set <工具> deny`。
 - 长期记忆在 `memory.md`，性格在 `identity.md`，你的资料在 `owner.md`，
   本事在 `abilities/` 文件夹——放一个 .md 说明文件进去就多一个本事
   （或用 `olaagent skills install` 从内置库装）。
@@ -212,13 +237,15 @@ olaagent mcp serve
 
 ## 通道、语音、看图与浏览器自动化
 
-- **飞书**：群 webhook 发消息；机器人事件回调接收+回复
-  （`olaagent channels login feishu_bot` 存凭证，事件订阅地址
-  `/channels/feishu/event`，需公网可达或内网穿透）。
-- **Telegram**：`olaagent channels login telegram` 存 Bot Token，
-  服务运行时自动长轮询收发（不需要公网）。
-- **Discord / WhatsApp / 微信**：插件式通道预留，配置入口已就绪，
-  接收链路需各平台资质/审核，状态会在 `channels capabilities` 里诚实标注。
+- **飞书**：群 webhook 发消息；机器人双向原生——事件回调接收（含加密
+  事件）、群聊话题回复、卡片按钮、发图片/文件（事件订阅地址
+  `/channels/feishu/event`，需公网可达或内网穿透；零依赖版不内置 SDK 长连接）。
+- **Telegram**：长轮询收发、按钮回调、图片/文件、命令菜单、配对白名单，
+  不需要公网。
+- **Discord**：Bot 网关长连接接收（需开启 Message Content Intent）+
+  webhook 发送，频道/用户白名单。
+- **WhatsApp / 微信**：资质限制——WhatsApp 需 Business 账号/号码/模板
+  审核，个人微信无官方机器人接口；替代方案飞书/企业微信/Telegram。
 - **语音**：仪表盘有「语音」输入与「朗读」按钮（浏览器自带识别/合成）；
   也可配置 Whisper 兼容 STT 服务（config 里 `stt_base_url`/`stt_api_key`）。
 - **看图**：仪表盘点「图片」发图，或 `olaagent agent -m "看这张图" --image 图.png`；
@@ -229,8 +256,13 @@ olaagent mcp serve
   可暂停/继续/停止。敏感按钮（提交/支付/删除）先请你确认。
   自检：`olaagent browser doctor`。
 - **用量**：`olaagent usage` 看 token/模型/估算费用，仪表盘也有。
-- **多智能体**：`olaagent agents add 名字` 建隔离智能体，
-  `olaagent --agent <id> chat` 和它聊，各自记忆互不干扰。
+- **多会话/子代理/目标/多智能体**：会话新建/搜索/重命名/删除；
+  `olaagent agents spawn <任务>` 派子代理后台并行（进度/取消），
+  `agents goals` 跟踪目标，通道绑定或 @名字 路由到不同智能体。
+- **自动化**：cron 表达式（如 `0 9 * * 1-5`）、文件/网页 watcher、
+  webhook 接收触发、hooks、失败告警，不只是提醒轮询。
+- **记忆检索**：本地 TF-IDF+关键词混合搜索长期记忆/每日笔记/会话/经验/
+  教训/本事，`olaagent memory search|daily|organize`。
 - **心跳**：`olaagent system heartbeat run` 立即检查提醒/通道/清单，
   服务运行时每 30 分钟自动检查并通知（清单写在 `HEARTBEAT.md`）。
 - **市场**：内置技能/插件市场见上文「技能与插件」；也能从外部装：

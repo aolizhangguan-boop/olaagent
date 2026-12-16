@@ -107,22 +107,22 @@ async function main() {
   try {
     // version / help
     let r = await runNode(["version"], { env });
-    check("Node version", r.status === 0 && r.stdout.includes("olaagent v12.16.0.1"), r.stdout + r.stderr);
+    check("Node version", r.status === 0 && r.stdout.includes("olaagent v12.16.0.2"), r.stdout + r.stderr);
     r = await runNode(["--help"], { env });
     check("Node help 分组含 gateway/onboard/dashboard",
       r.stdout.includes("gateway start") && r.stdout.includes("onboard") &&
       r.stdout.includes("dashboard") && r.stdout.includes("logs"), r.stdout);
 
     // setup 向导（自定义服务商指向 mock，含测连接）
-    const setupInput = ["12", mockBase, "mock-model", "sk-test-fake-key", "y", "", "", ""].join("\n") + "\n";
+    const setupInput = ["12", mockBase, "mock-model", "sk-test-fake-key", "y", "", "", "", "3", "", "", "", "", ""].join("\n") + "\n";
     r = await runNode(["onboard"], { env, input: setupInput });
     check("Node onboard 向导完成", r.status === 0 && r.stdout.includes("配置好了"), r.stdout + r.stderr);
     check("Node onboard 测连接成功", r.stdout.includes("连接成功"), r.stdout);
     const cfg = JSON.parse(fs.readFileSync(path.join(home, "config.json"), "utf8"));
     check("Node 配置落盘与 Python 同格式",
       cfg.provider === "custom" && cfg.model === "mock-model" &&
-      cfg.base_url === mockBase && cfg.api_key === "sk-test-fake-key" &&
-      cfg.name === "ola" && cfg.version_channel === "stable", JSON.stringify(cfg));
+      cfg.base_url === mockBase && String(cfg.api_key).startsWith("enc:v1:") && !JSON.stringify(cfg).includes("sk-test-fake-key") &&
+      cfg.name === "ola" && cfg.version_channel === "stable" && cfg.freedom === "low", JSON.stringify(cfg));
     check("Node 向导输出不露 Key", !r.stdout.includes("sk-test-fake-key"));
 
     // doctor / models / channels / config
@@ -195,7 +195,7 @@ async function main() {
       encoding: "utf8", timeout: 30000,
       env: Object.assign({}, process.env, env, { PATH: emptyBin }),
     });
-    check("bin 无 Python 走 Node 版", r.status === 0 && r.stdout.includes("olaagent v12.16.0.1"),
+    check("bin 无 Python 走 Node 版", r.status === 0 && r.stdout.includes("olaagent v12.16.0.2"),
       r.stdout + r.stderr);
     r = spawnSync(process.execPath, [BIN_JS, "doctor"], {
       encoding: "utf8", timeout: 30000,
@@ -206,7 +206,7 @@ async function main() {
       encoding: "utf8", timeout: 30000,
       env: Object.assign({}, process.env, env, { OLA_RUNTIME: "python" }),
     });
-    check("bin OLA_RUNTIME=python 走 Python 版", r.status === 0 && r.stdout.includes("olaagent v12.16.0.1"),
+    check("bin OLA_RUNTIME=python 走 Python 版", r.status === 0 && r.stdout.includes("olaagent v12.16.0.2"),
       r.stdout + r.stderr);
 
     // 桌面端文件在位与语法
@@ -218,7 +218,7 @@ async function main() {
          desktopPkg.build.win && desktopPkg.scripts["dist:win"]));
     r = spawnSync(process.execPath, ["--check", desktopMain], { encoding: "utf8" });
     check("桌面端 main.js 语法", r.status === 0, r.stderr);
-    check("桌面端猫头鹰图标在位",
+    check("桌面端新版 logo 图标在位",
       fs.existsSync(path.join(ROOT, "desktop", "assets", "icon.ico")) &&
       fs.existsSync(path.join(ROOT, "desktop", "assets", "icon.png")));
   } finally {

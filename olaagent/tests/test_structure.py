@@ -40,12 +40,12 @@ for mod in MODULES:
         check("模块可导入 " + mod, False, e)
 
 from olaagent.core.config import VERSION  # noqa: E402
-check("版本号 12.16.0.1", VERSION == "12.16.0.1", VERSION)
-check("VERSION 文件", (APP / "VERSION").read_text(encoding="utf-8").strip() == "12.16.0.1")
+check("版本号 12.16.0.2", VERSION == "12.16.0.2", VERSION)
+check("VERSION 文件", (APP / "VERSION").read_text(encoding="utf-8").strip() == "12.16.0.2")
 check("ARCHITECTURE.md 在位", (APP / "ARCHITECTURE.md").exists())
 check("CHANGELOG.md 在位", (APP / "CHANGELOG.md").exists())
 check("ui/index.html 在位", (APP / "olaagent/ui/index.html").exists())
-check("猫头鹰 logo 文件在位", (APP / "olaagent/ui/logo.png").exists() and (APP / "olaagent/ui/logo-256.png").exists() and (APP / "logo.ico").exists())
+check("新版 logo 文件在位", (APP / "olaagent/ui/logo.png").exists() and (APP / "olaagent/ui/logo-256.png").exists() and (APP / "logo.ico").exists())
 check("网页内嵌 logo", "data:image/png;base64" in (APP / "olaagent/ui/index.html").read_text(encoding="utf-8"))
 check("用户数据文件位置不变",
       all((APP / n).exists() for n in ("identity.md", "owner.md", "memory.md"))
@@ -54,8 +54,17 @@ check("用户数据文件位置不变",
 from olaagent.tools.registry import tool_definitions  # noqa: E402
 names = [t["function"]["name"] for t in tool_definitions({"feishu_webhook": "x"})]
 check("工具注册表齐全", names == ["list_files", "read_file", "write_file",
-      "remember", "fetch_url", "get_current_time", "create_reminder",
-      "list_reminders", "run_command", "browser_open", "browser_click",
+      "make_folder", "move_file", "copy_file", "delete_file", "search_files",
+      "open_file", "open_target", "remember", "search_memory", "spawn_subagent",
+      "collect_subagents", "search_sessions", "list_subagents", "create_goal", "list_goals", "update_goal", "fetch_url", "web_search", "web_fetch",
+      "generate_image", "text_to_speech", "send_voice_message",
+      "read_document", "write_document", "get_current_time",
+      "create_reminder", "list_reminders", "run_command", "list_processes",
+      "kill_process", "screenshot_screen", "mouse_move", "visual_click", "mouse_click",
+      "mouse_drag", "keyboard_type", "keyboard_hotkey", "open_app",
+      "list_windows", "focus_window", "wait_window", "takeover_status", "clipboard_get", "clipboard_set",
+      "system_info", "set_volume", "set_brightness", "check_update",
+      "self_update", "browser_open", "browser_click",
       "browser_type", "browser_scroll", "browser_screenshot",
       "browser_extract", "browser_wait", "browser_close",
       "send_feishu", "send_channel"], names)

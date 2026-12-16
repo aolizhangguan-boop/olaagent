@@ -13,9 +13,13 @@
         "filter": [
           "**/*",
           "!tests/**",
+          "!workspace/**",
+          "!profiles/**",
           "!**/__pycache__/**",
-          "!config.json",
-          "!data/**"
+          "!**/*.pyc",
+          "!**/config.json",
+          "!data/**",
+          "!**/.env*"
         ],
         "from": "../olaagent",
         "to": "olaagent"
@@ -23,15 +27,57 @@
       {
         "filter": [
           "**/*",
-          "!**/__pycache__/**"
+          "!**/__pycache__/**",
+          "!**/*.pyc",
+          "!**/config.json",
+          "!data/**",
+          "!**/.env*"
         ],
         "from": "../node",
         "to": "node"
+      },
+      {
+        "filter": [
+          "**/*",
+          "!**/__pycache__/**",
+          "!**/*.pyc",
+          "!**/config.json",
+          "!data/**",
+          "!**/.env*"
+        ],
+        "from": "../skills-library",
+        "to": "skills-library"
+      },
+      {
+        "filter": [
+          "**/*",
+          "!**/__pycache__/**",
+          "!**/*.pyc",
+          "!**/config.json",
+          "!data/**",
+          "!**/.env*"
+        ],
+        "from": "../plugins",
+        "to": "plugins"
+      },
+      {
+        "filter": [
+          "**/*",
+          "!**/__pycache__/**",
+          "!**/*.pyc",
+          "!**/config.json",
+          "!data/**",
+          "!**/.env*"
+        ],
+        "from": "../registry",
+        "to": "registry"
       }
     ],
     "files": [
       "main.js",
-      "assets/**"
+      "preload.js",
+      "assets/**",
+      "!assets/*.b64"
     ],
     "linux": {
       "artifactName": "olaagent-${version}.${ext}",
@@ -50,30 +96,46 @@
       ]
     },
     "nsis": {
+      "allowElevation": true,
       "allowToChangeInstallationDirectory": true,
-      "artifactName": "olaagent-${version}-setup.${ext}",
+      "artifactName": "olaagent-${version}-windows-x64-setup.${ext}",
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "deleteAppDataOnUninstall": false,
       "installerHeaderIcon": "assets/icon.ico",
       "installerIcon": "assets/icon.ico",
+      "menuCategory": "olaagent",
       "oneClick": false,
+      "perMachine": false,
+      "runAfterFinish": true,
       "shortcutName": "olaagent",
+      "uninstallDisplayName": "olaagent ${version}",
       "uninstallerIcon": "assets/icon.ico"
     },
     "portable": {
-      "artifactName": "olaagent-${version}-portable.${ext}"
+      "artifactName": "olaagent-${version}-windows-x64-portable.${ext}"
     },
     "productName": "olaagent",
     "win": {
       "icon": "assets/icon.ico",
+      "requestedExecutionLevel": "asInvoker",
       "target": [
-        "nsis",
-        "portable"
+        {
+          "arch": [
+            "x64"
+          ],
+          "target": "nsis"
+        },
+        {
+          "arch": [
+            "x64"
+          ],
+          "target": "portable"
+        }
       ]
     }
   },
-  "description": "olaagent 桌面端：猫头鹰图标，打开就是仪表盘窗口",
+  "description": "olaagent 桌面端：新版 logo（白底黑图小女孩面对笔记本），打开就是仪表盘；托盘、全局快捷键、开机自启、主题与窗口记忆",
   "devDependencies": {
     "electron": "^31.0.0",
     "electron-builder": "^24.13.3"
@@ -83,12 +145,15 @@
   "main": "main.js",
   "name": "olaagent-desktop",
   "scripts": {
+    "check": "node --check main.js && node --check preload.js",
     "dist": "electron-builder",
     "dist:linux": "electron-builder --linux AppImage",
     "dist:mac": "electron-builder --mac dmg",
     "dist:win": "electron-builder --win nsis portable",
+    "dist:win:nsis": "electron-builder --win nsis",
+    "dist:win:portable": "electron-builder --win portable",
     "pack": "electron-builder --dir",
     "start": "electron ."
   },
-  "version": "12.16.0.1"
+  "version": "12.16.0.2"
 }

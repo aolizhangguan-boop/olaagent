@@ -9,6 +9,10 @@ const path = require("path");
 const http = require("http");
 const https = require("https");
 const crypto = require("crypto");
+const net = require("net");
+const tls = require("tls");
+const os = require("os");
+const zlib = require("zlib");
 const { spawn, spawnSync, exec } = require("child_process");
 
 // ---------- 路径 ----------
@@ -40,6 +44,7 @@ let APP_HOME = resolveAppHome();
     }
   }
 })();
+const USER_HOME = process.env.OLA_USER_HOME || require("os").homedir();
 const WORKSPACE = path.join(APP_HOME, "workspace");
 const DATA_DIR = path.join(APP_HOME, "data");
 const ABILITIES_DIR = path.join(APP_HOME, "abilities");
@@ -53,13 +58,13 @@ if (process.argv.includes("--dev")) {
 }
 const PORT = parseInt(process.env.OLA_PORT || "8765", 10);
 const HOST = process.env.OLA_HOST || "127.0.0.1";
-const MAX_STEPS = 12;
+const MAX_STEPS = 30; // 自主多步任务：自己规划连续执行，最多 30 步
 
 function readVersion() {
   try {
     const v = fs.readFileSync(path.join(APP_HOME, "VERSION"), "utf8").trim();
-    return v || "12.16.0.1";
-  } catch (_) { return "12.16.0.1"; }
+    return v || "12.16.0.2";
+  } catch (_) { return "12.16.0.2"; }
 }
 const VERSION = readVersion();
 
@@ -127,7 +132,7 @@ const CHANNELS = [
   },
   {
     "id": "discord",
-    "label": "Discord（webhook 发送+Bot 预留）"
+    "label": "Discord（webhook 发送+Bot 网关接收）"
   },
   {
     "id": "wecom",
@@ -161,8 +166,19 @@ const DEFAULT_CONFIG = {
   tts_provider: "browser", stt_base_url: "", stt_api_key: "",
   stt_model: "whisper-1",
   mcp_servers: {}, learning: true,
+  freedom: "high", file_access: "full", command_confirm: "dangerous",
   telegram_allowed_chats: [], discord_webhook: "", wecom_webhook: "",
   dingtalk_webhook: "", dingtalk_secret: "", feishu_encrypt_key: "",
+  discord_allowed_channels: [], discord_allowed_users: [],
+  feishu_allowed_chats: [], telegram_require_mention: false,
+  theme: "light", desktop_hotkey: "Alt+Space",
+  desktop_autostart: false, close_to_tray: true,
+  thinking: "auto", search_provider: "duckduckgo",
+  search_api_key: "", search_base_url: "",
+  image_base_url: "", image_api_key: "", image_model: "dall-e-3",
+  image_size: "1024x1024",
+  tts_base_url: "", tts_api_key: "", tts_model: "tts-1", tts_voice: "alloy",
+  egress_mode: "off", egress_allowlist: [], heavy_preset: false,
 };
 
 function providerById(pid) { return PROVIDERS.find(p => p.id === pid) || PROVIDERS[0]; }
@@ -179,16 +195,193 @@ function saveJson(file, obj) {
   fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), "utf8");
   fs.renameSync(tmp, file);
 }
+// ---------- 本机密钥派生加密（与 Python core/config.py 同构可互解） ----------
+// 格式 enc:v1:<nonce b64>:<ciphertext b64>:<tag b64>；PBKDF2-HMAC-SHA256
+// salt=olaagent-config-v1,120000,32；HMAC-SHA256 流加密 + encrypt-then-MAC。
+// 防 config.json 单独泄露/误传；本机已登录用户仍能通过程序使用凭证。
+const SECRET_CONFIG_KEYS = new Set([
+  "api_key", "feishu_webhook", "feishu_app_secret",
+  "feishu_verification_token", "feishu_encrypt_key",
+  "telegram_bot_token", "discord_webhook", "discord_bot_token",
+  "wecom_webhook", "dingtalk_webhook", "dingtalk_secret",
+  "whatsapp_token", "wechat_app_secret", "stt_api_key",
+  "search_api_key", "image_api_key", "tts_api_key",
+]);
+const ENCRYPTED_PREFIX = "enc:v1:";
+function machineIdentity() {
+  if (process.env.OLA_MACHINE_SECRET) return process.env.OLA_MACHINE_SECRET;
+  const pieces = [];
+  try {
+    if (process.platform === "win32") {
+      const r = spawnSync("reg", ["query",
+        "HKLM\\SOFTWARE\\Microsoft\\Cryptography", "/v", "MachineGuid"],
+        { encoding: "utf8", timeout: 3000 });
+      const m = String(r.stdout || "").match(/MachineGuid\s+REG_SZ\s+(\S+)/);
+      if (m) pieces.push(m[1]);
+    } else if (process.platform === "darwin") {
+      const r = spawnSync("ioreg", ["-rd1", "-c", "IOPlatformExpertDevice"],
+        { encoding: "utf8", timeout: 3000 });
+      for (const line of String(r.stdout || "").split("\n")) {
+        if (line.includes("IOPlatformUUID")) {
+          pieces.push(line.split("=").slice(1).join("=").trim()
+            .replace(/^"|"$/g, ""));
+          break;
+        }
+      }
+    } else {
+      for (const cand of ["/etc/machine-id", "/var/lib/dbus/machine-id"]) {
+        if (fs.existsSync(cand)) {
+          pieces.push(fs.readFileSync(cand, "utf8").trim());
+          break;
+        }
+      }
+    }
+  } catch (_) {}
+  let user = "";
+  try { user = os.userInfo().username || ""; } catch (_) {}
+  if (!user) user = process.env.USERNAME || process.env.USER || "";
+  pieces.push(os.hostname(), user, USER_HOME);
+  return pieces.filter(Boolean).join("|") || "olaagent-local-machine";
+}
+let _masterKeyCache = { identity: null, key: null };
+function secretMasterKey() {
+  const identity = machineIdentity();
+  if (_masterKeyCache.identity === identity && _masterKeyCache.key) {
+    return _masterKeyCache.key;
+  }
+  const key = crypto.pbkdf2Sync(
+    Buffer.from("olaagent-secret-v1|" + identity, "utf8"),
+    Buffer.from("olaagent-config-v1", "utf8"), 120000, 32, "sha256");
+  _masterKeyCache = { identity, key };
+  return key;
+}
+function hmacBytes(key, data) {
+  return crypto.createHmac("sha256", key).update(data).digest();
+}
+function xorStream(key, nonce, data) {
+  const out = Buffer.alloc(data.length);
+  let offset = 0, counter = 0;
+  while (offset < data.length) {
+    const ctr = Buffer.alloc(4);
+    ctr.writeUInt32BE(counter, 0);
+    const block = hmacBytes(key, Buffer.concat([nonce, ctr]));
+    const take = Math.min(block.length, data.length - offset);
+    for (let i = 0; i < take; i++) out[offset + i] = data[offset + i] ^ block[i];
+    offset += take;
+    counter += 1;
+  }
+  return out;
+}
+function isEncryptedSecret(value) {
+  return typeof value === "string" && value.startsWith(ENCRYPTED_PREFIX);
+}
+function encryptSecret(value) {
+  value = value === null || value === undefined ? "" : String(value);
+  if (!value || isEncryptedSecret(value)) return value;
+  const master = secretMasterKey();
+  const encKey = hmacBytes(master, Buffer.from("enc", "utf8"));
+  const macKey = hmacBytes(master, Buffer.from("mac", "utf8"));
+  const nonce = crypto.randomBytes(16);
+  const ciphertext = xorStream(encKey, nonce, Buffer.from(value, "utf8"));
+  const tag = hmacBytes(macKey, Buffer.concat([nonce, ciphertext]));
+  return ENCRYPTED_PREFIX + [nonce, ciphertext, tag]
+    .map(x => x.toString("base64")).join(":");
+}
+function decryptSecret(value) {
+  if (!isEncryptedSecret(value)) return value;
+  try {
+    const parts = value.slice(ENCRYPTED_PREFIX.length).split(":");
+    if (parts.length !== 3) return "";
+    const nonce = Buffer.from(parts[0], "base64");
+    const ciphertext = Buffer.from(parts[1], "base64");
+    const tag = Buffer.from(parts[2], "base64");
+    const master = secretMasterKey();
+    const macKey = hmacBytes(master, Buffer.from("mac", "utf8"));
+    const expected = hmacBytes(macKey, Buffer.concat([nonce, ciphertext]));
+    if (tag.length !== expected.length ||
+        !crypto.timingSafeEqual(tag, expected)) return "";
+    const encKey = hmacBytes(master, Buffer.from("enc", "utf8"));
+    return xorStream(encKey, nonce, ciphertext).toString("utf8");
+  } catch (_) { return ""; }
+}
+// ---------- Secrets 保险箱（secret:// 引用不落明文） ----------
+const VAULT_FILE = () => path.join(DATA_DIR, "vault.json");
+function isSecretRef(v) { return typeof v === "string" && v.startsWith("secret://"); }
+function secretRefName(v) { return isSecretRef(v) ? v.slice(9).trim() : ""; }
+function loadVault() {
+  const d = loadJson(VAULT_FILE(), { secrets: {} });
+  return d && typeof d.secrets === "object" && d.secrets ? d : { secrets: {} };
+}
+function vaultSet(name, value) {
+  name = String(name || "").trim();
+  if (!name) throw new Error("密钥名不能为空");
+  const data = loadVault();
+  data.secrets[name] = { value: encryptSecret(String(value || "")),
+    updated_at: Date.now() / 1000 };
+  saveJson(VAULT_FILE(), data);
+  try { fs.chmodSync(VAULT_FILE(), 0o600); } catch (_) {}
+  return { ok: true, name, ref: "secret://" + name };
+}
+function vaultGet(name) {
+  const item = loadVault().secrets[String(name || "")];
+  return item ? decryptSecret(item.value || "") : "";
+}
+function vaultList() {
+  return Object.entries(loadVault().secrets).map(([name, item]) => ({
+    name, ref: "secret://" + name, masked: maskSecret(decryptSecret(item.value || "")),
+    updated_at: item.updated_at || 0 })).sort((a, b) => a.name.localeCompare(b.name));
+}
+function vaultRemove(name) {
+  const data = loadVault();
+  const existed = String(name) in data.secrets;
+  delete data.secrets[String(name)];
+  saveJson(VAULT_FILE(), data);
+  return existed;
+}
+function vaultStatus() {
+  const items = vaultList();
+  return { count: items.length, names: items.map(x => x.name), items };
+}
+function resolveSecretRef(v) { return isSecretRef(v) ? vaultGet(secretRefName(v)) : v; }
+function encryptedConfigCopy(cfg) {
+  const out = Object.assign({}, cfg || {});
+  let raw = {};
+  try { raw = loadJson(CONFIG_FILE, {}); } catch (_) {}
+  for (const key of SECRET_CONFIG_KEYS) {
+    if (!out[key]) continue;
+    if (isSecretRef(out[key])) continue;
+    // 原引用未改（运行时已解析成明文）时保留引用，不落明文
+    if (isSecretRef(raw[key]) && vaultGet(secretRefName(raw[key])) === out[key]) {
+      out[key] = raw[key];
+    } else out[key] = encryptSecret(out[key]);
+  }
+  return out;
+}
+function configSecretStatus() {
+  let raw = loadJson(CONFIG_FILE, {});
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) raw = {};
+  const encrypted = [], plaintext = [], empty = [];
+  for (const key of Array.from(SECRET_CONFIG_KEYS).sort()) {
+    const value = raw[key] || "";
+    if (!value) empty.push(key);
+    else if (isEncryptedSecret(value) || isSecretRef(value)) encrypted.push(key);
+    else plaintext.push(key);
+  }
+  return { encrypted, plaintext, empty, ok: plaintext.length === 0 };
+}
 function loadConfig() {
-  const cfg = Object.assign({}, DEFAULT_CONFIG);
+  const cfg = JSON.parse(JSON.stringify(DEFAULT_CONFIG));
   const saved = loadJson(CONFIG_FILE, {});
   if (saved && typeof saved === "object") {
     for (const k of Object.keys(DEFAULT_CONFIG)) if (k in saved) cfg[k] = saved[k];
   }
+  for (const key of SECRET_CONFIG_KEYS) {
+    if (cfg[key]) cfg[key] = resolveSecretRef(decryptSecret(cfg[key]));
+  }
   return cfg;
 }
 function saveConfig(cfg) {
-  saveJson(CONFIG_FILE, cfg);
+  saveJson(CONFIG_FILE, encryptedConfigCopy(cfg));
   try { fs.chmodSync(CONFIG_FILE, 0o600); } catch (_) {}
 }
 function maskSecret(v) {
@@ -197,6 +390,11 @@ function maskSecret(v) {
 }
 function publicSettings(cfg) {
   const prov = providerById(cfg.provider || "deepseek");
+  let fallbackModel = "";
+  try {
+    const fbs = loadFallbacks();
+    if (fbs.length) fallbackModel = fbs[0];
+  } catch (_) {}
   return {
     name: cfg.name, provider: prov.id, provider_label: prov.label,
     model: cfg.model, base_url: cfg.base_url,
@@ -206,7 +404,74 @@ function publicSettings(cfg) {
     has_feishu_webhook: !!cfg.feishu_webhook,
     feishu_webhook_masked: maskSecret(cfg.feishu_webhook),
     has_feishu_bot: !!cfg.feishu_app_id,
+    freedom: freedomMode(cfg), file_access: fileAccessMode(cfg),
+    command_confirm: commandConfirmMode(cfg),
+    tts_provider: cfg.tts_provider || "browser",
+    stt_base_url: cfg.stt_base_url || "",
+    stt_model: cfg.stt_model || "whisper-1",
+    has_stt_key: !!cfg.stt_api_key,
+    stt_api_key_masked: maskSecret(cfg.stt_api_key || ""),
+    theme: cfg.theme || "light",
+    desktop_hotkey: cfg.desktop_hotkey || "Alt+Space",
+    desktop_autostart: !!cfg.desktop_autostart,
+    close_to_tray: cfg.close_to_tray !== false,
+    fallback_model: fallbackModel,
+    has_telegram: !!cfg.telegram_bot_token,
+    telegram_bot_token_masked: maskSecret(cfg.telegram_bot_token || ""),
+    telegram_require_mention: !!cfg.telegram_require_mention,
+    has_discord: !!(cfg.discord_webhook || cfg.discord_bot_token),
+    discord_webhook_masked: maskSecret(cfg.discord_webhook || ""),
+    discord_bot_token_masked: maskSecret(cfg.discord_bot_token || ""),
+    has_wecom: !!cfg.wecom_webhook,
+    wecom_webhook_masked: maskSecret(cfg.wecom_webhook || ""),
+    has_dingtalk: !!cfg.dingtalk_webhook,
+    dingtalk_webhook_masked: maskSecret(cfg.dingtalk_webhook || ""),
+    secrets_encrypted: configSecretStatus().ok,
+    thinking: cfg.thinking || "auto",
+    search_provider: cfg.search_provider || "duckduckgo",
+    has_search_key: !!cfg.search_api_key, search_base_url: cfg.search_base_url || "",
+    image_model: cfg.image_model || "dall-e-3", image_size: cfg.image_size || "1024x1024",
+    has_image_key: !!cfg.image_api_key,
+    tts_model: cfg.tts_model || "tts-1", tts_voice: cfg.tts_voice || "alloy",
+    has_tts_key: !!cfg.tts_api_key,
+    egress_mode: cfg.egress_mode || "off",
+    egress_allowlist: cfg.egress_allowlist || [],
+    heavy_preset: !!cfg.heavy_preset,
+    user_home: USER_HOME, workspace: WORKSPACE,
   };
+}
+
+// ---------- 自由度 / 电脑操控权限 ----------
+const FREEDOM_MODES = [
+  { id: "high", label: "高自由（推荐）：全盘文件、普通操作直接做，只有真危险才问" },
+  { id: "medium", label: "中自由：用户目录内文件，敏感操作先问" },
+  { id: "low", label: "低自由（保守）：只在 workspace，命令和桌面动作都先问" },
+];
+const FREEDOM_PRESETS = {
+  high: ["full", "dangerous"], medium: ["home", "always"],
+  low: ["sandbox", "always"],
+};
+function freedomMode(cfg) {
+  cfg = cfg || loadConfig();
+  const m = String(cfg.freedom || "high").trim().toLowerCase();
+  return FREEDOM_PRESETS[m] ? m : "high";
+}
+function applyFreedom(cfg, mode) {
+  mode = FREEDOM_PRESETS[mode] ? mode : "high";
+  cfg.freedom = mode;
+  cfg.file_access = FREEDOM_PRESETS[mode][0];
+  cfg.command_confirm = FREEDOM_PRESETS[mode][1];
+  return mode;
+}
+function fileAccessMode(cfg) {
+  cfg = cfg || loadConfig();
+  const m = String(cfg.file_access || "full").trim().toLowerCase();
+  return ["sandbox", "home", "full"].includes(m) ? m : "full";
+}
+function commandConfirmMode(cfg) {
+  cfg = cfg || loadConfig();
+  const m = String(cfg.command_confirm || "dangerous").trim().toLowerCase();
+  return ["always", "dangerous", "never"].includes(m) ? m : "dangerous";
 }
 
 // ---------- 命令执行策略（approvals / exec-policy） ----------
@@ -216,18 +481,326 @@ function loadPolicy() {
     ? data.exec_policy : "confirm";
 }
 function savePolicy(policy) { saveJson(path.join(DATA_DIR, "policy.json"), { exec_policy: policy }); }
-function loadAllowlist() {
+function loadApprovals() {
   const data = loadJson(path.join(DATA_DIR, "approvals.json"), {});
-  return Array.isArray(data.allowlist) ? data.allowlist.map(String) : [];
+  return { allowlist: Array.isArray(data.allowlist) ? data.allowlist.map(String) : [],
+    allow_once: Array.isArray(data.allow_once) ? data.allow_once : [] };
 }
-function saveAllowlist(items) { saveJson(path.join(DATA_DIR, "approvals.json"), { allowlist: items }); }
-function commandDecision(command) {
+function saveApprovals(data) { saveJson(path.join(DATA_DIR, "approvals.json"), data); }
+function loadAllowlist() { return loadApprovals().allowlist; }
+function saveAllowlist(items) {
+  const data = loadApprovals(); data.allowlist = items; saveApprovals(data);
+}
+function grantExecApproval(command, scope) {
+  command = String(command || "").trim();
+  if (!command) return { ok: false, error: "命令不能为空" };
+  if (isDangerousCommand(command)) {
+    return { ok: false, error: "危险命令不能预批准，每次都必须当场确认" };
+  }
+  const data = loadApprovals();
+  if (scope === "always") {
+    if (!data.allowlist.includes(command)) data.allowlist.push(command);
+  } else {
+    data.allow_once.push({ command, ts: Date.now() / 1000 });
+  }
+  saveApprovals(data);
+  return { ok: true, command, scope: scope === "always" ? "always" : "once" };
+}
+function consumeExecAllowOnce(command) {
+  const cmd = String(command || "").trim();
+  const data = loadApprovals();
+  const idx = data.allow_once.findIndex(x => String(x.command || "").trim() === cmd);
+  if (idx < 0) return false;
+  data.allow_once.splice(idx, 1); saveApprovals(data);
+  return true;
+}
+function execApprovalsStatus() {
+  const data = loadApprovals();
+  return { allowlist: data.allowlist,
+    allow_once: data.allow_once.map(x => x.command) };
+}
+// 出网域名 allowlist
+function egressAllowed(url, cfg) {
+  cfg = cfg || loadConfig();
+  if ((cfg.egress_mode || "off") !== "allowlist") return true;
+  let host = "";
+  try { host = new URL(String(url)).hostname.toLowerCase(); } catch (_) { return false; }
+  if (["localhost", "127.0.0.1", "::1"].includes(host)) return true;
+  for (let rule of (cfg.egress_allowlist || [])) {
+    rule = String(rule).trim().toLowerCase();
+    if (!rule) continue;
+    if (rule.startsWith("*.")) {
+      const base = rule.slice(2);
+      if (host === base || host.endsWith("." + base)) return true;
+    } else if (host === rule || host.endsWith("." + rule)) return true;
+  }
+  return false;
+}
+function egressError(url) {
+  let host = String(url);
+  try { host = new URL(String(url)).hostname; } catch (_) {}
+  return "出网已被 allowlist 拦截：" + host +
+    " 不在允许名单里（config set egress_allowlist 加域名，或 egress_mode 改 off）";
+}
+const TOOL_POLICY_VALUES = ["allow", "ask", "deny"];
+function _cleanPolicy(tools) {
+  const out = {};
+  if (!tools || typeof tools !== "object" || Array.isArray(tools)) return out;
+  for (const [k, v] of Object.entries(tools)) {
+    if (TOOL_POLICY_VALUES.includes(v)) out[String(k)] = v;
+  }
+  return out;
+}
+function loadAllToolPolicies() {
+  const data = loadJson(path.join(DATA_DIR, "tool_policy.json"), {});
+  const agents = {};
+  if (data && typeof data.agents === "object" && data.agents) {
+    for (const [aid, item] of Object.entries(data.agents)) {
+      agents[String(aid)] = { tools: _cleanPolicy(item && item.tools) };
+    }
+  }
+  return { tools: _cleanPolicy(data && data.tools), agents };
+}
+function loadToolPolicy(agentId) {
+  const all = loadAllToolPolicies();
+  if (agentId && all.agents[agentId]) {
+    return Object.assign({}, all.tools, all.agents[agentId].tools);
+  }
+  return all.tools;
+}
+function saveToolPolicy(tools, agentId) {
+  if (tools && typeof tools === "object" && tools.tools &&
+      typeof tools.tools === "object" && !agentId) tools = tools.tools;
+  const clean = _cleanPolicy(tools);
+  const all = loadAllToolPolicies();
+  if (agentId) all.agents[String(agentId)] = { tools: clean };
+  else all.tools = clean;
+  saveJson(path.join(DATA_DIR, "tool_policy.json"), all);
+  return clean;
+}
+function toolPolicyFor(name, agentId) {
+  const policy = loadToolPolicy(agentId);
+  if (name in policy) return policy[name];
+  let best = null;
+  for (const [pattern, value] of Object.entries(policy)) {
+    if (pattern.endsWith("*") && name.startsWith(pattern.slice(0, -1))) {
+      if (!best || pattern.length > best[0].length) best = [pattern, value];
+    }
+  }
+  return best ? best[1] : null;
+}
+const DANGEROUS_COMMAND_PATTERNS = [
+  /\bformat\s+[a-z]:/, /\bmkfs\b/, /\bdd\s+.*of=\/dev\//,
+  /\brm\s+(-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r)\s+(\/|~|\$home|[a-z]:\\?\s*$)/,
+  /\b(del|erase|rd|rmdir)\b.*\s\/[sq]\b.*(system32|windows|program files)/,
+  /\b(remove-item|ri)\b.*(-recurse).*(system32|windows|program files|c:\\\\?\s*$)/,
+  /\b(shutdown|restart-computer|stop-computer)\b/,
+  /\breg\s+(delete|add)\b.*(hklm|hkey_local_machine)/,
+  /\b(bcdedit|diskpart|vssadmin\s+delete|wbadmin\s+delete)\b/,
+  /\b(net\s+user|net\s+localgroup)\b.*(\/add|\/delete)/,
+  /:\(\)\s*\{.*\};\s*:/, />\s*\/dev\/(sd|nvme|hd)/,
+  /\bchmod\s+-r\s+777\s+\//, /\bchown\s+-r\b.*\s\/\s*$/,
+  /\b(cipher\s+\/w|syskey)\b/,
+];
+function isDangerousCommand(command) {
+  const cmd = String(command || "").trim().toLowerCase();
+  return !!cmd && DANGEROUS_COMMAND_PATTERNS.some(p => p.test(cmd));
+}
+function commandDecision(command, cfg, agentId) {
+  agentId = agentId || (cfg && cfg._agent_id) || null;
+  if (toolPolicyFor("run_command", agentId) === "deny") return "deny";
   const policy = loadPolicy();
   if (policy === "deny") return "deny";
   const cmd = String(command || "").trim();
+  if (isDangerousCommand(cmd)) return "confirm";
+  if (consumeExecAllowOnce(cmd)) return "allow";
+  const explicit = toolPolicyFor("run_command", agentId);
+  if (explicit === "ask") return "confirm";
+  if (explicit === "allow") return "allow";
   for (const prefix of loadAllowlist()) if (prefix && cmd.startsWith(prefix)) return "allow";
   if (policy === "allowlist") return "deny";
-  return "confirm";
+  return commandConfirmMode(cfg) === "always" ? "confirm" : "allow";
+}
+const SENSITIVE_DESKTOP_TOOLS = new Set([
+  "mouse_click", "mouse_drag", "keyboard_type", "keyboard_hotkey",
+  "open_app", "open_target", "visual_click", "focus_window",
+  "clipboard_set", "set_volume",
+  "set_brightness", "kill_process",
+]);
+function toolDecision(name, args, cfg, agentId) {
+  args = args || {};
+  agentId = agentId || (cfg && cfg._agent_id) || null;
+  const explicit = toolPolicyFor(name, agentId);
+  if (explicit === "deny") return "deny";
+  if (name === "run_command") return commandDecision(args.command, cfg, agentId);
+  if (name === "delete_file" && args.permanent) return "confirm";
+  if (explicit === "ask") return "confirm";
+  if (explicit === "allow") return "allow";
+  if (name === "delete_file") return "allow";
+  if (SENSITIVE_DESKTOP_TOOLS.has(name)) {
+    if (loadPolicy() === "deny") return "deny";
+    return commandConfirmMode(cfg) === "always" ? "confirm" : "allow";
+  }
+  if (name === "browser_click" || name === "browser_type") {
+    return freedomMode(cfg) === "high" ? "allow" : "confirm";
+  }
+  if (["self_update", "send_feishu", "send_channel", "spawn_subagent"]
+      .includes(name)) {
+    return freedomMode(cfg) === "high" ? "allow" : "confirm";
+  }
+  return "allow";
+}
+const SKILL_RISK_PATTERNS = [
+  ["执行命令", /\b(child_process|execSync|spawnSync|os\.system|subprocess|shell\s*=\s*True)\b/],
+  ["删除文件", /\b(rm\s+-rf|shutil\.rmtree|fs\.rmSync|unlinkSync|Remove-Item)\b/],
+  ["读取凭证", /(api[_-]?key|secret|password|token|\.ssh|id_rsa|credentials)/i],
+  ["联网外发", /\b(fetch|axios|requests\.|urllib|https?\.request|curl\s|wget\s)/],
+  ["改系统", /(reg\s+add|systemctl|launchctl|schtasks|crontab|HKEY_|\/etc\/|System32)/],
+  ["混淆代码", /\b(eval\(|exec\(|base64\.b64decode|Buffer\.from\([^)]*base64|atob\()/],
+];
+function skillSecurityAudit() {
+  const roots = [ABILITIES_DIR,
+    path.join(APP_HOME, "skills"), path.join(APP_HOME, "plugins")];
+  try {
+    for (const r of ecosystemRoots()) roots.push(r);
+  } catch (_) {}
+  const items = [];
+  let scanned = 0;
+  const seen = new Set();
+  const walk = (dir, depth) => {
+    if (depth > 4) return;
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
+    for (const e of entries) {
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) { if (e.name !== "node_modules") walk(full, depth + 1); continue; }
+      if (!/\.(md|py|js|json|txt)$/i.test(e.name) || seen.has(full)) continue;
+      seen.add(full); scanned += 1;
+      let text = "";
+      try { text = fs.readFileSync(full, "utf8").slice(0, 200000); } catch (_) { continue; }
+      const risks = SKILL_RISK_PATTERNS.filter(([, re]) => re.test(text)).map(([n]) => n);
+      if (risks.length) {
+        items.push({ path: full, name: e.name, risks,
+          level: risks.length >= 3 ? "high" : risks.length === 2 ? "medium" : "low" });
+      }
+    }
+  };
+  for (const r of roots) walk(r, 0);
+  const flagged = items.length;
+  return { ok: !items.some(x => x.level === "high"), scanned, flagged,
+    items: items.slice(0, 100) };
+}
+function securityAudit(cfg) {
+  cfg = cfg || loadConfig();
+  const checks = [];
+  const add = (label, ok, detail) =>
+    checks.push({ label, ok: !!ok, detail: detail || "" });
+  add("本地服务只监听本机", ["127.0.0.1", "localhost", "::1"].includes(HOST),
+    "当前监听 " + HOST);
+  const secrets = configSecretStatus();
+  add("config.json 凭证已加密存储", secrets.ok,
+    "已加密 " + secrets.encrypted.length + " 项" +
+    (secrets.plaintext.length
+      ? "；仍是明文：" + secrets.plaintext.join("、") +
+        "（运行 olaagent secrets encrypt）" : ""));
+  if (fs.existsSync(CONFIG_FILE) && process.platform !== "win32") {
+    const mode = fs.statSync(CONFIG_FILE).mode & 0o777;
+    add("配置文件权限 600", mode === 0o600,
+      "当前 " + mode.toString(8).padStart(3, "0"));
+  } else {
+    add("配置文件权限", true,
+      "Windows 使用当前用户目录权限；配置文件不在共享目录时更安全");
+  }
+  add("危险命令永远确认", true,
+    "格式化/关机/删系统等命中清单时，工具策略 allow 也不能绕过");
+  add("永久删除永远确认", true, "普通删除进回收站，permanent=true 先问主人");
+  const policy = loadToolPolicy();
+  const count = v => Object.values(policy).filter(x => x === v).length;
+  add("工具策略过滤", true,
+    "已配置 " + Object.keys(policy).length + " 条（deny " + count("deny") +
+    " / ask " + count("ask") + " / allow " + count("allow") +
+    "）；approvals tools set <工具> allow|ask|deny");
+  add("命令执行策略",
+    loadPolicy() !== "allowlist" || loadAllowlist().length > 0,
+    "exec-policy=" + loadPolicy() + "，免确认白名单 " +
+    loadAllowlist().length + " 条");
+  add("自由度与文件权限", true,
+    "freedom=" + freedomMode(cfg) + "，file_access=" + fileAccessMode(cfg) +
+    "；系统关键目录写入始终拦截");
+  if (cfg.telegram_bot_token) {
+    const allowed = cfg.telegram_allowed_chats || [];
+    add("Telegram 白名单", allowed.length > 0,
+      allowed.length ? "已配 " + allowed.length + " 个会话"
+        : "未设置白名单，任何人找到机器人都能聊，建议配对");
+  }
+  if (cfg.feishu_app_id) {
+    const allowed = cfg.feishu_allowed_chats || [];
+    add("飞书会话白名单", allowed.length > 0,
+      allowed.length ? "已配 " + allowed.length + " 个会话"
+        : "未设置时只响应 @机器人/私聊；群聊建议配 feishu_allowed_chats");
+  }
+  if (cfg.discord_bot_token) {
+    const restricted = !!((cfg.discord_allowed_channels || []).length ||
+      (cfg.discord_allowed_users || []).length);
+    add("Discord 接收范围", restricted,
+      restricted ? "已限制频道/用户"
+        : "未限制时只响应 @机器人，建议配 discord_allowed_channels");
+  }
+  const webhooks = loadJson(path.join(DATA_DIR, "webhooks.json"),
+    { webhooks: [] });
+  const hooks = (webhooks && webhooks.webhooks) || [];
+  const unprotected = hooks.filter(h => !h.token).map(h => h.name);
+  add("入站 webhook 令牌", unprotected.length === 0,
+    hooks.length && !unprotected.length ? "全部已设 token"
+      : !hooks.length ? "没有入站 webhook"
+      : "未设 token：" + unprotected.join("、") +
+        "（webhooks add <名字> --token <令牌>）");
+  const cron = loadJson(path.join(DATA_DIR, "cron.json"), { jobs: [] });
+  const commandJobs = ((cron && cron.jobs) || [])
+    .filter(j => j.command || j.action_type === "command");
+  add("自动化命令任务", true,
+    commandJobs.length +
+    " 个命令型 cron；危险命令会被自动化引擎拒绝，失败会告警");
+  add("MCP 外部工具", true,
+    Object.keys(cfg.mcp_servers || {}).length +
+    " 个 MCP server；只接可信来源，可用 approvals tools deny mcp__* 全关");
+  const vault = vaultStatus();
+  add("Secrets 保险箱", true,
+    vault.count + " 个密钥以 secret:// 引用存保险箱，config 不落明文");
+  const execAppr = execApprovalsStatus();
+  const allPol = loadAllToolPolicies();
+  add("exec 审批与按 agent 策略", true,
+    "allow-once " + execAppr.allow_once.length + " 条、always " +
+    execAppr.allowlist.length + " 条；按 agent 策略 " +
+    Object.keys(allPol.agents).length + " 个智能体");
+  add("出网域名策略", true,
+    (cfg.egress_mode || "off") === "allowlist"
+      ? "allowlist 模式，允许 " + (cfg.egress_allowlist || []).join("、")
+      : "未开启（egress_mode=off）；开启后 web_fetch/web_search 只去名单域名");
+  try {
+    const sk = skillSecurityAudit();
+    add("技能/插件安全审计", sk.ok,
+      "扫描 " + sk.scanned + " 个文件，标记 " + sk.flagged +
+      " 个（skills audit 看明细；标记不等于恶意，安装前看清）");
+  } catch (e) { add("技能/插件安全审计", false, String(e.message || e)); }
+  add("密钥掩码与日志", true,
+    "界面/CLI 只显示掩码；日志不记录凭证；备份里的 config.json 也是密文");
+  return { ok: checks.every(c => c.ok), checks };
+}
+function logComputerAction(tool, summary, ok) {
+  try {
+    const file = path.join(DATA_DIR, "computer_log.json");
+    const data = loadJson(file, { actions: [] });
+    const actions = (Array.isArray(data.actions) ? data.actions : [])
+      .concat([{ ts: Date.now() / 1000, tool: String(tool),
+                 summary: String(summary).slice(0, 300), ok: ok !== false }]);
+    saveJson(file, { actions: actions.slice(-200) });
+  } catch (_) {}
+}
+function recentComputerActions(limit) {
+  const data = loadJson(path.join(DATA_DIR, "computer_log.json"), { actions: [] });
+  const actions = Array.isArray(data.actions) ? data.actions : [];
+  return actions.slice(-(limit || 50)).reverse();
 }
 
 // ---------- 记忆 / 本事 / 系统提示 ----------
@@ -265,7 +838,7 @@ function loadAbilityTexts() {
   } catch (_) {}
   return texts;
 }
-function buildSystemPrompt(cfg) {
+function buildSystemPrompt(cfg, query) {
   const parts = [];
   const identity = readTextFile("identity.md").split("{{AGENT_NAME}}").join(cfg.name);
   parts.push(identity || ("你是" + cfg.name + "，属于你自己的智能体。用中文回答，温暖耐心。"));
@@ -279,11 +852,53 @@ function buildSystemPrompt(cfg) {
     const lt = lessonsText();
     if (lt) parts.push(lt);
   } catch (_) {}
+  if (query) {
+    try {
+      const relevant = relevantMemoryText(query);
+      if (relevant) parts.push(relevant);
+    } catch (_) {}
+  }
   parts.push(
+    "# 你是谁、你能干什么（准确认知，不要说自己做不到）\n" +
+    "- 你是 olaagent，当前版本 v" + VERSION + "，住在主人的电脑里运行。\n" +
+    "- 你的代码仓库：https://github.com/aolizhangguan-boop/olaagent 。" +
+    "你能自己查新版（check_update 工具）和自己更新（self_update 工具，" +
+    "保留配置和记忆）；主人问能不能更新/最新版多少时，先调 check_update 再回答。\n" +
+    "- 你能操作主人的电脑：文件全盘读写/新建文件夹/移动复制删除/搜索/打开" +
+    "（路径可用「桌面/名字」「文档/名字」等别名或绝对路径；当前文件权限 " +
+    fileAccessMode(cfg) + "），运行任意命令、看/结束进程，桌面截图、" +
+    "鼠标点击拖拽、键盘输入快捷键、打开程序、切换窗口、剪贴板、调音量亮度，" +
+    "浏览器自动化（带可见光标），发飞书/Telegram/Discord/企业微信/钉钉等通道消息，"+
+    "定时提醒、cron 表达式、文件/网页变化 watcher、webhook 触发与失败告警，"+
+    "MCP 双向工具，技能与插件市场。\n" +
+    "- 电脑接管要可靠流畅、不能点错：打开文件夹/文件/程序/网址优先用 " +
+    "open_target 按路径或程序名直达（如 target=桌面/奥拉、target=记事本），" +
+    "绝不去桌面上找图标乱点；打开后用 wait_window/focus_window 等窗口出现再操作，" +
+    "键盘快捷键优先于鼠标（Win+E、Ctrl+L 输入路径、Ctrl+S 保存）。必须点击界面元素时" +
+    "用 visual_click：它会先截图、多模态定位、平滑移动悬停、点击后截图验证并最多重试3次，" +
+    "不要凭感觉猜坐标乱点。接管被主人暂停时立即停手。\n" +
+    "- 你能管理多个会话，派子代理在后台并行干活并汇报进度，跟踪目标 goal，"+
+    "按通道和 @名字 路由到不同智能体；也能用 search_memory 混合检索长期记忆、"+
+    "每日笔记、会话、经验和教训。\n" +
+    "- 重型能力：子代理编排（可见/隐藏、collect 汇总）、会话分组归档与跨会话搜索、" +
+    "cron 时区/at/every/stream 与条件 watcher、Secrets 保险箱引用、exec allow-once/always、" +
+    "出网 allowlist、语义记忆、按 agent 模型与 thinking 档位、web_search/web_fetch、" +
+    "图像生成、TTS 语音、docx/xlsx 读写。\n" +
+    "- 你的 API Key 等凭证在本机加密保存、界面只显示掩码；工具可按 "+
+    "allow/ask/deny 策略审批，危险操作永远确认。\n" +
+    "- 你有终端、网页仪表盘和桌面客户端三种窗口，客户端支持流式对话、"+
+    "模型切换、任务/目标、市场、学习、电脑记录和一键更新。\n" +
+    "- 你的标志是白底黑图：小女孩面对笔记本电脑。\n" +
+    "- 主人的用户目录是 " + USER_HOME + "，桌面就在它下面的 Desktop 文件夹。\n" +
     "# 做事规则\n" +
-    "- 需要动手时就调用工具，不要只说不做；多步任务一步步执行到完成。\n" +
-    "- 文件只能放在你的 workspace 文件夹里。\n" +
-    "- 运行电脑命令前系统会弹窗请你确认；如果你拒绝，不要换个说法重试同一命令，改用别的办法或说明情况。\n" +
+    "- 主人给你目标，你就自己规划步骤连续执行到完成，中间不频繁请示；" +
+    "一步失败就换个方法重试，不要轻易说做不到，先试再说。\n" +
+    "- 当前自由度 " + freedomMode(cfg) + "：普通操作直接做；只有真正危险的事" +
+    "（删大量文件、格式化、关机、付费、给他人发消息等）或目标实在不清时才先问主人。\n" +
+    "- 危险命令系统会自动弹窗请主人确认；如果主人拒绝，不要换个说法重试同一操作，" +
+    "改用别的办法或说明情况。\n" +
+    "- 所有电脑操作都有留痕，主人在仪表盘「电脑」页能查，所以放心大胆做，" +
+    "但做完要简短汇报做了什么。\n" +
     "- 重要的新信息用 remember 工具记进长期记忆。\n" +
     "- 回答用中文，简洁清楚；教英语时按本事文件里的格式。\n" +
     "- 当前时间需要时用 get_current_time 工具，不要瞎猜。");
@@ -626,27 +1241,1448 @@ function undoLearning(logId) {
   return entry;
 }
 
-// ---------- 会话 ----------
+// ---------- 会话（与 Python core/sessions.py 一致） ----------
 function loadSessions() {
   const d = loadJson(SESSIONS_FILE, {});
   return d && typeof d === "object" && !Array.isArray(d) ? d : {};
 }
-function saveSessionMessage(sessionId, role, content) {
+function saveSessions(sessions) { saveJson(SESSIONS_FILE, sessions); }
+function createSession(title, sessionId, agentId, channel, group) {
+  if (title && typeof title === "object") {
+    const o = title;
+    title = o.title; sessionId = o.session_id || o.id;
+    agentId = o.agent_id; channel = o.channel; group = o.group;
+  }
+  const sessions = loadSessions();
+  const sid = String(sessionId || crypto.randomBytes(6).toString("hex"));
+  if (!sessions[sid]) {
+    const now = Date.now() / 1000;
+    sessions[sid] = {
+      id: sid, title: String(title || "新对话").slice(0, 80),
+      created_at: now, updated_at: now,
+      agent_id: String(agentId || "main"),
+      channel: String(channel || "web"), messages: [],
+      group: String(group || ""), archived: false, pinned: false,
+    };
+    saveSessions(sessions);
+  }
+  return sessions[sid];
+}
+function saveSessionMessage(sessionId, role, content, agentId, channel) {
+  if (agentId && typeof agentId === "object") {
+    channel = agentId.channel; agentId = agentId.agent_id;
+  }
   const sessions = loadSessions();
   let sess = sessions[sessionId];
+  const now = Date.now() / 1000;
   if (!sess) {
-    sess = { id: sessionId, title: "新对话", created_at: Date.now() / 1000, messages: [] };
+    sess = { id: sessionId, title: "新对话", created_at: now,
+      updated_at: now, agent_id: String(agentId || "main"),
+      channel: String(channel || "web"), messages: [] };
     sessions[sessionId] = sess;
   }
-  sess.messages.push({ role, content, ts: Date.now() / 1000 });
-  if (role === "user" && (!sess.title || sess.title === "新对话")) sess.title = content.slice(0, 24);
-  saveJson(SESSIONS_FILE, sessions);
+  sess.messages = sess.messages || [];
+  sess.messages.push({ role, content, ts: now });
+  sess.updated_at = now;
+  if (agentId) sess.agent_id = String(agentId);
+  if (channel) sess.channel = String(channel);
+  if (role === "user" && (!sess.title || sess.title === "新对话") &&
+      !sess.renamed) {
+    sess.title = String(content || "新对话").slice(0, 24) || "新对话";
+  }
+  saveSessions(sessions);
   return sess;
 }
 function sessionHistory(sessionId, limit) {
   const sess = loadSessions()[sessionId];
   if (!sess) return [];
-  return sess.messages.slice(-(limit || 30)).map(m => ({ role: m.role, content: m.content }));
+  return (sess.messages || []).slice(-(limit || 30))
+    .map(m => ({ role: m.role, content: m.content }));
+}
+function renameSession(sessionId, title) {
+  title = String(title || "").trim().slice(0, 80);
+  if (!title) return null;
+  const sessions = loadSessions();
+  const sess = sessions[String(sessionId)];
+  if (!sess) return null;
+  sess.title = title;
+  sess.renamed = true;
+  sess.updated_at = Date.now() / 1000;
+  saveSessions(sessions);
+  return sess;
+}
+function deleteSession(sessionId) {
+  const sessions = loadSessions();
+  const removed = sessions[String(sessionId)] || null;
+  if (removed) {
+    delete sessions[String(sessionId)];
+    saveSessions(sessions);
+  }
+  return removed;
+}
+function _sessionPatch(sessionId, patch) {
+  const sessions = loadSessions();
+  const sess = sessions[String(sessionId)];
+  if (!sess) return null;
+  Object.assign(sess, patch);
+  sess.updated_at = Date.now() / 1000;
+  saveSessions(sessions);
+  return sess;
+}
+function setSessionGroup(sessionId, group) {
+  return _sessionPatch(sessionId, { group: String(group || "") });
+}
+function archiveSession(sessionId, archived) {
+  return _sessionPatch(sessionId, { archived: archived !== false });
+}
+function pinSession(sessionId, pinned) {
+  return _sessionPatch(sessionId, { pinned: pinned !== false });
+}
+function sessionGroups() {
+  const counts = {};
+  for (const sess of Object.values(loadSessions())) {
+    const g = String(sess.group || "");
+    counts[g] = (counts[g] || 0) + 1;
+  }
+  return Object.entries(counts).map(([name, count]) => ({ name, count }))
+    .sort((a, b) => (a.name === "" ? 1 : b.name === "" ? -1
+      : a.name.localeCompare(b.name)));
+}
+function searchSessions(query, limit) {
+  query = String(query || "").trim().toLowerCase();
+  limit = limit || 20;
+  if (!query) return [];
+  const hits = [];
+  for (const sess of Object.values(loadSessions())) {
+    const snippets = [];
+    if (String(sess.title || "").toLowerCase().includes(query)) {
+      snippets.push(String(sess.title));
+    }
+    for (const m of sess.messages || []) {
+      const c = String(m.content || "");
+      const idx = c.toLowerCase().indexOf(query);
+      if (idx >= 0) {
+        snippets.push(c.slice(Math.max(0, idx - 40), idx + query.length + 80));
+        if (snippets.length >= 5) break;
+      }
+    }
+    if (snippets.length) {
+      hits.push({ id: sess.id, title: sess.title || "新对话",
+        group: sess.group || "", archived: !!sess.archived,
+        pinned: !!sess.pinned, matches: snippets.length, snippets,
+        updated_at: sess.updated_at || 0 });
+    }
+  }
+  hits.sort((a, b) => (b.matches - a.matches) ||
+    ((b.updated_at || 0) - (a.updated_at || 0)));
+  return hits.slice(0, limit);
+}
+function listSessions(query, agentId, channel, group, archived) {
+  if (query && typeof query === "object") {
+    agentId = query.agent_id; channel = query.channel;
+    group = query.group; archived = query.archived;
+    query = query.q || query.query;
+  }
+  query = String(query || "").trim().toLowerCase();
+  const items = [];
+  for (const sess of Object.values(loadSessions())) {
+    if (agentId && (sess.agent_id || "main") !== agentId) continue;
+    if (channel && (sess.channel || "web") !== channel) continue;
+    if (group !== undefined && group !== null && group !== "" &&
+        String(sess.group || "") !== String(group)) continue;
+    if (archived === false || archived === "0" || archived === 0) {
+      if (sess.archived) continue;
+    } else if (archived === true || archived === "1" || archived === 1) {
+      if (!sess.archived) continue;
+    }
+    const messages = sess.messages || [];
+    let preview = "";
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const c = String(messages[i].content || "").trim();
+      if (c) { preview = c.slice(0, 120); break; }
+    }
+    const haystack = [String(sess.title || ""), preview,
+      messages.slice(-20).map(m => String(m.content || "")).join(" ")]
+      .join(" ").toLowerCase();
+    if (query && !haystack.includes(query)) continue;
+    items.push({
+      id: sess.id, title: sess.title || "新对话",
+      created_at: sess.created_at || 0,
+      updated_at: sess.updated_at || sess.created_at || 0,
+      count: messages.length, preview,
+      agent_id: sess.agent_id || "main", channel: sess.channel || "web",
+      group: sess.group || "", archived: !!sess.archived,
+      pinned: !!sess.pinned,
+    });
+  }
+  items.sort((a, b) => ((b.pinned ? 1 : 0) - (a.pinned ? 1 : 0)) ||
+    ((b.updated_at || 0) - (a.updated_at || 0)));
+  return items;
+}
+
+// ---------- 记忆检索（与 Python core/memory_search.py 一致） ----------
+const DAILY_DIR = path.join(APP_HOME, "memory");
+const MEMORY_INDEX_FILE = path.join(DATA_DIR, "memory_index.json");
+const MEMORY_LAYERS = {
+  "长期记忆": "long_term", "主人资料": "owner", "每日笔记": "daily",
+  "会话": "session", "经验": "experience", "教训": "lesson", "本事": "ability",
+};
+const SYNONYM_GROUPS = [
+  ["电脑", "计算机", "pc", "computer"], ["手机", "移动电话", "phone"],
+  ["喜欢", "偏好", "爱", "preference", "like"], ["颜色", "色彩", "color"],
+  ["浅蓝", "浅蓝色", "天蓝", "light blue"], ["更新", "升级", "update", "upgrade"],
+  ["版本", "版号", "version"], ["文件", "文档", "file", "document"],
+  ["文件夹", "目录", "folder", "directory"], ["桌面", "desktop"],
+  ["下载", "download"], ["图片", "照片", "image", "photo", "picture"],
+  ["音乐", "歌曲", "music", "song"], ["语音", "声音", "voice", "audio"],
+  ["学习", "学", "learn", "study"], ["英语", "英文", "english"],
+  ["工作", "上班", "work", "job"], ["家里", "家", "home"],
+  ["名字", "叫", "name"], ["机器人", "智能体", "agent", "bot"],
+  ["通道", "渠道", "channel"], ["飞书", "feishu", "lark"],
+  ["搜索", "查找", "查找资料", "search"], ["记忆", "记住", "memory", "remember"],
+  ["提醒", "闹钟", "remind", "reminder"], ["任务", "目标", "task", "goal"],
+  ["浏览器", "网页", "browser", "web"], ["截图", "截屏", "screenshot"],
+  ["命令", "指令", "command"], ["设置", "配置", "settings", "config"],
+];
+function expandSynonyms(text) {
+  text = String(text || "").toLowerCase();
+  const extra = [];
+  for (const group of SYNONYM_GROUPS) {
+    if (group.some(w => text.includes(w.toLowerCase()))) {
+      for (const w of group) if (!text.includes(w.toLowerCase())) extra.push(w);
+    }
+  }
+  return extra;
+}
+function embedText(text, dims) {
+  dims = dims || 256;
+  const vec = new Array(dims).fill(0);
+  const tokens = tokenizeMemory(text);
+  for (const w of expandSynonyms(text)) tokens.push(...tokenizeMemory(w));
+  for (const token of tokens) {
+    const hash = crypto.createHash("sha256").update(token, "utf8").digest();
+    const idx = hash.readUInt32BE(0) % dims;
+    vec[idx] += (hash[4] & 1) ? 1 : -1;
+  }
+  const norm = Math.sqrt(vec.reduce((a, v) => a + v * v, 0)) || 1;
+  return vec.map(v => Math.round(v / norm * 1e6) / 1e6);
+}
+function cosineVec(a, b) {
+  let dot = 0;
+  for (let i = 0; i < Math.min(a.length, b.length); i++) dot += a[i] * b[i];
+  return dot;
+}
+function tokenizeMemory(text) {
+  text = String(text || "").toLowerCase();
+  const tokens = text.match(/[a-z0-9][a-z0-9_.-]{1,}/g) || [];
+  const han = text.match(/[一-鿿]/g) || [];
+  tokens.push(...han);
+  for (let i = 0; i + 1 < han.length; i++) tokens.push(han[i] + han[i + 1]);
+  for (let i = 0; i + 2 < han.length; i++) {
+    tokens.push(han[i] + han[i + 1] + han[i + 2]);
+  }
+  return tokens;
+}
+function readFileSafe(file) {
+  try { return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : ""; }
+  catch (_) { return ""; }
+}
+function lineDocs(source, title, text) {
+  const docs = [];
+  for (const line of String(text || "").split("\n")) {
+    const clean = line.trim().replace(/^[-# ]+/, "").trim();
+    if (clean.length >= 2) {
+      docs.push({ source, layer: MEMORY_LAYERS[source] || source,
+        title, text: clean, ts: 0 });
+    }
+  }
+  return docs;
+}
+function walkMdFiles(dir) {
+  const out = [];
+  try {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })
+        .sort((a, b) => a.name.localeCompare(b.name))) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...walkMdFiles(full));
+      else if (entry.name.endsWith(".md")) out.push(full);
+    }
+  } catch (_) {}
+  return out;
+}
+function collectMemoryDocuments() {
+  const docs = [];
+  docs.push(...lineDocs("长期记忆", "memory.md",
+    readFileSafe(path.join(APP_HOME, "memory.md"))));
+  docs.push(...lineDocs("主人资料", "owner.md",
+    readFileSafe(path.join(APP_HOME, "owner.md"))));
+  for (const file of walkMdFiles(DAILY_DIR)) {
+    if (path.dirname(file) === DAILY_DIR) {
+      docs.push(...lineDocs("每日笔记", path.basename(file),
+        readFileSafe(file)));
+    }
+  }
+  const sessions = loadJson(path.join(DATA_DIR, "sessions.json"), {});
+  if (sessions && typeof sessions === "object") {
+    for (const sess of Object.values(sessions)) {
+      for (const msg of sess.messages || []) {
+        const text = String(msg.content || "").trim();
+        if (text.length >= 2) {
+          docs.push({ source: "会话", layer: "session",
+            title: sess.title || "对话", text: text.slice(0, 1000),
+            ts: msg.ts || 0 });
+        }
+      }
+    }
+  }
+  const experience = loadJson(
+    path.join(DATA_DIR, "experience", "experience.json"), []);
+  if (Array.isArray(experience)) {
+    for (const item of experience) {
+      const text = [item.task, item.method, item.outcome, item.pitfall]
+        .filter(Boolean).join("；");
+      if (text) {
+        docs.push({ source: "经验", layer: "experience",
+          title: String(item.task || "").slice(0, 60), text,
+          ts: item.ts || 0 });
+      }
+    }
+  }
+  const lessonsData = loadJson(
+    path.join(DATA_DIR, "experience", "lessons.json"), []);
+  if (Array.isArray(lessonsData)) {
+    for (const item of lessonsData) {
+      if (item.lesson) {
+        docs.push({ source: "教训", layer: "lesson", title: "主人纠正",
+          text: item.lesson, ts: item.ts || 0 });
+      }
+    }
+  }
+  for (const file of walkMdFiles(ABILITIES_DIR)) {
+    const text = readFileSafe(file);
+    if (text) {
+      docs.push({ source: "本事", layer: "ability",
+        title: path.basename(file, ".md"), text: text.slice(0, 3000), ts: 0 });
+    }
+  }
+  return docs;
+}
+function countTokens(tokens) {
+  const counts = new Map();
+  for (const t of tokens) counts.set(t, (counts.get(t) || 0) + 1);
+  return counts;
+}
+function buildMemoryIndex() {
+  const docs = collectMemoryDocuments();
+  const tokenized = docs.map(d =>
+    countTokens(tokenizeMemory(d.title + " " + d.text)));
+  const df = new Map();
+  for (const counts of tokenized) {
+    for (const token of counts.keys()) df.set(token, (df.get(token) || 0) + 1);
+  }
+  const total = Math.max(1, docs.length);
+  const vectors = docs.map((doc, i) => {
+    const vector = {};
+    let norm = 0;
+    for (const [token, count] of tokenized[i]) {
+      const idf = Math.log((total + 1) / ((df.get(token) || 0) + 1)) + 1;
+      const weight = (1 + Math.log(count)) * idf;
+      vector[token] = Math.round(weight * 1e6) / 1e6;
+      norm += weight * weight;
+    }
+    return { source: doc.source, layer: doc.layer, title: doc.title,
+      text: doc.text, ts: doc.ts || 0, vector,
+      embedding: embedText(doc.title + " " + doc.text),
+      norm: Math.sqrt(norm) || 1.0 };
+  });
+  const index = { built_at: Date.now() / 1000,
+    embedding: "hash-ngram-256+synonyms", documents: vectors,
+    document_frequency: Object.fromEntries(df) };
+  saveJson(MEMORY_INDEX_FILE, index);
+  return index;
+}
+function searchMemory(query, limit) {
+  query = String(query || "").trim();
+  limit = limit || 10;
+  if (!query) return [];
+  const docs = collectMemoryDocuments();
+  if (!docs.length) return [];
+  const tokenized = docs.map(d =>
+    countTokens(tokenizeMemory(d.title + " " + d.text)));
+  const df = new Map();
+  for (const counts of tokenized) {
+    for (const token of counts.keys()) df.set(token, (df.get(token) || 0) + 1);
+  }
+  const total = docs.length;
+  const makeVector = counts => {
+    const out = new Map();
+    let norm = 0;
+    for (const [token, count] of counts) {
+      const idf = Math.log((total + 1) / ((df.get(token) || 0) + 1)) + 1;
+      const weight = (1 + Math.log(count)) * idf;
+      out.set(token, weight);
+      norm += weight * weight;
+    }
+    return [out, Math.sqrt(norm) || 1.0];
+  };
+  const queryCounts = countTokens(tokenizeMemory(query));
+  for (const w of expandSynonyms(query)) {
+    for (const t of tokenizeMemory(w)) {
+      queryCounts.set(t, (queryCounts.get(t) || 0) + 0.6);
+    }
+  }
+  const [queryVector, queryNorm] = makeVector(queryCounts);
+  const queryEmbedding = embedText(query);
+  const queryTokens = new Set(tokenizeMemory(query));
+  const now = Date.now() / 1000;
+  const results = [];
+  docs.forEach((doc, i) => {
+    const [docVector, docNorm] = makeVector(tokenized[i]);
+    let dot = 0;
+    for (const [token, weight] of queryVector) {
+      dot += weight * (docVector.get(token) || 0);
+    }
+    let score = dot ? dot / (queryNorm * docNorm) : 0;
+    const haystack = (doc.title + " " + doc.text).toLowerCase();
+    if (haystack.includes(query.toLowerCase())) score += 0.35;
+    if (queryTokens.size) {
+      let hit = 0;
+      for (const t of queryTokens) if (tokenized[i].has(t)) hit++;
+      score += 0.25 * hit / queryTokens.size;
+    }
+    const semantic = cosineVec(queryEmbedding,
+      embedText(doc.title + " " + doc.text));
+    if (semantic > 0.12) score += 0.45 * semantic;
+    if (doc.ts && score > 0) {
+      const ageDays = Math.max(0, (now - Number(doc.ts)) / 86400);
+      score += 0.03 / (1 + ageDays / 30);
+    }
+    if (score >= 0.05) {
+      results.push({ source: doc.source, layer: doc.layer, title: doc.title,
+        text: doc.text.slice(0, 500),
+        score: Math.round(score * 10000) / 10000, ts: doc.ts || 0 });
+    }
+  });
+  results.sort((a, b) => b.score - a.score);
+  const seen = new Set(), unique = [];
+  for (const item of results) {
+    const key = item.text.trim();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(item);
+    if (unique.length >= limit) break;
+  }
+  return unique;
+}
+function relevantMemoryText(query, limit) {
+  limit = limit || 5;
+  const hits = searchMemory(query, limit + 3)
+    .filter(h => !["长期记忆", "主人资料"].includes(h.source)).slice(0, limit);
+  if (!hits.length) return "";
+  const lines = ["# 相关记忆检索（语义混合搜索，仅供参考）"];
+  for (const hit of hits) {
+    lines.push("- [" + hit.source + "/" + hit.title + "] " +
+      hit.text.slice(0, 180));
+  }
+  return lines.join("\n");
+}
+function appendDailyNote(content, day) {
+  if (!day) {
+    const d = new Date();
+    day = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") +
+      "-" + String(d.getDate()).padStart(2, "0");
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(day))) {
+    throw new Error("日期格式要 YYYY-MM-DD");
+  }
+  fs.mkdirSync(DAILY_DIR, { recursive: true });
+  const file = path.join(DAILY_DIR, String(day) + ".md");
+  const now = new Date();
+  const stamp = String(now.getHours()).padStart(2, "0") + ":" +
+    String(now.getMinutes()).padStart(2, "0");
+  let old = readFileSafe(file) || "# " + day + " 每日笔记\n";
+  if (!old.endsWith("\n")) old += "\n";
+  fs.writeFileSync(file, old + "- [" + stamp + "] " +
+    String(content).trim() + "\n", "utf8");
+  return file;
+}
+function listDailyNotes() {
+  let files = [];
+  try {
+    files = fs.readdirSync(DAILY_DIR).filter(f => f.endsWith(".md")).sort()
+      .reverse();
+  } catch (_) { return []; }
+  return files.map(f => {
+    const file = path.join(DAILY_DIR, f);
+    const text = readFileSafe(file);
+    return { date: f.slice(0, -3), path: file, chars: text.length,
+      lines: text.split("\n").filter(l => l.trim().startsWith("- ")).length };
+  });
+}
+function organizeMemory() {
+  fs.mkdirSync(DAILY_DIR, { recursive: true });
+  const d = new Date();
+  const todayName = d.getFullYear() + "-" +
+    String(d.getMonth() + 1).padStart(2, "0") + "-" +
+    String(d.getDate()).padStart(2, "0") + ".md";
+  const today = path.join(DAILY_DIR, todayName);
+  if (!fs.existsSync(today)) {
+    fs.writeFileSync(today, "# " + todayName.slice(0, -3) + " 每日笔记\n",
+      "utf8");
+  }
+  let consolidated = {};
+  try { consolidated = consolidateMemory() || {}; }
+  catch (e) { consolidated = { error: e.message }; }
+  const index = buildMemoryIndex();
+  const layers = {}, layersCn = {};
+  for (const doc of index.documents) {
+    layers[doc.layer] = (layers[doc.layer] || 0) + 1;
+    layersCn[doc.source] = (layersCn[doc.source] || 0) + 1;
+  }
+  return { ok: true, documents: index.documents.length, layers,
+    layers_cn: layersCn, daily_notes: listDailyNotes(), consolidated,
+    index: MEMORY_INDEX_FILE };
+}
+
+// ---------- 子代理 / 目标 / 路由（与 Python core/tasks.py 一致） ----------
+const SUBAGENTS_FILE = path.join(DATA_DIR, "subagents.json");
+const GOALS_FILE = path.join(DATA_DIR, "goals.json");
+const AGENTS_FILE = path.join(DATA_DIR, "agents.json");
+class SubagentCancelled extends Error {}
+let _subagentActive = 0;
+const _subagentQueue = [];
+function acquireSubagentSlot() {
+  if (_subagentActive < 3) {
+    _subagentActive += 1;
+    return Promise.resolve();
+  }
+  return new Promise(resolve => _subagentQueue.push(resolve));
+}
+function releaseSubagentSlot() {
+  const next = _subagentQueue.shift();
+  if (next) next();
+  else _subagentActive = Math.max(0, _subagentActive - 1);
+}
+function loadTasksData() {
+  const data = loadJson(SUBAGENTS_FILE, { tasks: [] });
+  return data && typeof data === "object" && !Array.isArray(data)
+    ? data : { tasks: [] };
+}
+function saveTasksData(data) {
+  data.tasks = (data.tasks || []).slice(-200);
+  saveJson(SUBAGENTS_FILE, data);
+}
+function updateTask(taskId, patch) {
+  const data = loadTasksData();
+  for (const task of data.tasks || []) {
+    if (task.id === taskId) {
+      Object.assign(task, patch);
+      task.updated_at = Date.now() / 1000;
+      saveTasksData(data);
+      return Object.assign({}, task);
+    }
+  }
+  return null;
+}
+function listSubagents(limit, visibility, status) {
+  let tasks = loadTasksData().tasks || [];
+  if (visibility) tasks = tasks.filter(t => (t.visibility || "visible") === visibility);
+  if (status) tasks = tasks.filter(t => t.status === status);
+  return tasks.slice(-(limit || 50)).reverse();
+}
+async function collectSubagents(taskIds, wait, timeout) {
+  let tasks = loadTasksData().tasks || [];
+  if (Array.isArray(taskIds) && taskIds.length) {
+    const wanted = new Set(taskIds.map(String));
+    tasks = tasks.filter(t => wanted.has(String(t.id)));
+  } else tasks = tasks.slice(-20);
+  if (wait) {
+    const deadline = Date.now() + (timeout || 60) * 1000;
+    while (Date.now() < deadline) {
+      const fresh = loadTasksData().tasks || [];
+      const byId = new Map(fresh.map(t => [String(t.id), t]));
+      tasks = tasks.map(t => byId.get(String(t.id)) || t);
+      if (tasks.every(t => ["done", "failed", "cancelled"].includes(t.status))) break;
+      await new Promise(r => setTimeout(r, 100));
+    }
+  }
+  const done = tasks.filter(t => t.status === "done");
+  const failed = tasks.filter(t => t.status === "failed");
+  const running = tasks.filter(t =>
+    ["queued", "running", "cancelling"].includes(t.status));
+  const lines = tasks.map(t => "- [" + t.status + "] " + (t.title || t.id) +
+    (t.result ? "：" + String(t.result).slice(0, 300) : "") +
+    (t.error ? "（错误：" + t.error + "）" : ""));
+  return { total: tasks.length, done: done.length, failed: failed.length,
+    running: running.length, tasks,
+    summary: "共 " + tasks.length + " 个子代理：完成 " + done.length +
+      "、失败 " + failed.length + "、进行中 " + running.length +
+      (lines.length ? "\n" + lines.join("\n") : "") };
+}
+function boardSummary() {
+  const board = { queued: [], running: [], done: [], failed: [], cancelled: [] };
+  for (const t of loadTasksData().tasks || []) {
+    const key = t.status === "cancelling" ? "running" : t.status;
+    if (board[key]) board[key].push(t);
+  }
+  for (const k of Object.keys(board)) board[k] = board[k].slice(-50).reverse();
+  return board;
+}
+function agentConfig(agentId) {
+  return listAgents().find(a => a.id === (agentId || "main")) ||
+    { id: agentId || "main", name: agentId || "main", bindings: [] };
+}
+function saveAgentConfig(agentId, patch) {
+  patch = patch || {};
+  const data = loadJson(AGENTS_FILE, { agents: [] });
+  let agents = data && Array.isArray(data.agents) ? data.agents : [];
+  if (!agents.length) agents = listAgents();
+  let agent = agents.find(a => a.id === agentId);
+  if (!agent) { agent = { id: agentId, name: agentId, bindings: [] }; agents.push(agent); }
+  for (const k of ["name", "provider", "model", "thinking", "bindings", "identity"]) {
+    if (patch[k] !== undefined) agent[k] = patch[k];
+  }
+  saveJson(AGENTS_FILE, { agents });
+  return agent;
+}
+function getSubagent(taskId) {
+  const task = (loadTasksData().tasks || []).find(t => t.id === taskId);
+  return task ? Object.assign({}, task) : null;
+}
+function spawnSubagent(task, opts) {
+  opts = opts || {};
+  task = String(task || "").trim();
+  if (!task) throw new Error("子代理任务不能为空");
+  const taskId = crypto.randomBytes(5).toString("hex");
+  const now = Date.now() / 1000;
+  const record = {
+    id: taskId, title: String(opts.title || task.slice(0, 40)), task,
+    status: "queued", progress: 0, result: "", error: "",
+    agent_id: String(opts.agent_id || "main"),
+    parent_session: String(opts.parent_session || ""),
+    session_id: "subagent-" + taskId,
+    goal_id: String(opts.goal_id || ""), tool_events: [],
+    visibility: opts.visibility === "hidden" ? "hidden" : "visible",
+    model: String(opts.model || ""), provider: String(opts.provider || ""),
+    thinking: String(opts.thinking || ""),
+    created_at: now, updated_at: now, cancel_requested: false,
+  };
+  const data = loadTasksData();
+  data.tasks = data.tasks || [];
+  data.tasks.push(record);
+  saveTasksData(data);
+  const runner = opts.runner || null;
+  const goalId = record.goal_id;
+  (async () => {
+    let acquired = false;
+    try {
+      await acquireSubagentSlot();
+      acquired = true;
+      let current = getSubagent(taskId) || {};
+      if (current.cancel_requested) {
+        updateTask(taskId, { status: "cancelled", progress: 100,
+          finished_at: Date.now() / 1000 });
+        return;
+      }
+      updateTask(taskId, { status: "running", progress: 5,
+        started_at: Date.now() / 1000 });
+      const toolEvents = [], streamed = [];
+      const onEvent = event => {
+        const cur = getSubagent(taskId) || {};
+        if (cur.cancel_requested) throw new SubagentCancelled("已取消");
+        if (event.type === "delta") {
+          streamed.push(event.text || "");
+          updateTask(taskId, {
+            progress: Math.min(90, 10 + streamed.length),
+            result: streamed.join("").slice(-2000) });
+        } else if (event.type === "tool") {
+          toolEvents.push({ tool: event.tool || "",
+            summary: String(event.summary || "").slice(0, 200) });
+          updateTask(taskId, {
+            progress: Math.min(90, 20 + toolEvents.length * 10),
+            tool_events: toolEvents.slice(-30) });
+        }
+      };
+      let result;
+      if (runner) {
+        result = await runner(task, onEvent);
+      } else {
+        result = await startChat(record.session_id, task, null,
+          { onEvent, agent_id: record.agent_id, channel: "subagent",
+            model_override: record.model || undefined,
+            provider_override: record.provider || undefined,
+            thinking_override: record.thinking || undefined });
+        while (result.status === "pending_approval") {
+          result = await resolveApproval(result.approval_id, false, onEvent);
+        }
+      }
+      current = getSubagent(taskId) || {};
+      if (current.cancel_requested) {
+        updateTask(taskId, { status: "cancelled", progress: 100,
+          finished_at: Date.now() / 1000 });
+        return;
+      }
+      let reply = "", events = toolEvents;
+      if (result && typeof result === "object") {
+        reply = String(result.reply || "");
+        events = result.tool_events || toolEvents;
+      } else reply = String(result || "");
+      updateTask(taskId, { status: "done", progress: 100, result: reply,
+        tool_events: events.slice(-30), finished_at: Date.now() / 1000 });
+      if (goalId) {
+        updateGoal(goalId, { progress: 100, status: "done",
+          notes: reply.slice(0, 500) });
+      }
+    } catch (e) {
+      if (e instanceof SubagentCancelled) {
+        updateTask(taskId, { status: "cancelled", progress: 100,
+          finished_at: Date.now() / 1000 });
+      } else {
+        updateTask(taskId, { status: "failed", progress: 100,
+          error: e.message || String(e), finished_at: Date.now() / 1000 });
+        try {
+          await alertFailure("子代理失败：" + record.title,
+            e.message || String(e));
+        } catch (_) {}
+      }
+    } finally {
+      if (acquired) releaseSubagentSlot();
+    }
+  })();
+  return Object.assign({}, record);
+}
+function cancelSubagent(taskId) {
+  const task = getSubagent(taskId);
+  if (!task) return null;
+  if (["done", "failed", "cancelled"].includes(task.status)) return task;
+  return updateTask(taskId, { cancel_requested: true, status: "cancelling" });
+}
+async function waitSubagent(taskId, timeout) {
+  const deadline = Date.now() + (timeout || 30) * 1000;
+  while (Date.now() < deadline) {
+    const task = getSubagent(taskId);
+    if (!task || ["done", "failed", "cancelled"].includes(task.status)) {
+      return task;
+    }
+    await new Promise(r => setTimeout(r, 50));
+  }
+  return getSubagent(taskId);
+}
+function loadGoalsData() {
+  const data = loadJson(GOALS_FILE, { goals: [] });
+  return data && typeof data === "object" && !Array.isArray(data)
+    ? data : { goals: [] };
+}
+function listGoals() {
+  return (loadGoalsData().goals || []).slice().reverse();
+}
+function createGoal(title, notes, dueAt) {
+  if (title && typeof title === "object") {
+    notes = title.notes || title.note; dueAt = title.due_at;
+    title = title.title;
+  }
+  title = String(title || "").trim();
+  if (!title) throw new Error("目标标题不能为空");
+  const now = Date.now() / 1000;
+  const goal = { id: crypto.randomBytes(5).toString("hex"), title,
+    status: "active", progress: 0, notes: String(notes || ""),
+    due_at: dueAt === undefined ? null : dueAt,
+    created_at: now, updated_at: now };
+  const data = loadGoalsData();
+  data.goals = data.goals || [];
+  data.goals.push(goal);
+  saveJson(GOALS_FILE, data);
+  return Object.assign({}, goal);
+}
+function updateGoal(goalId, patch) {
+  patch = patch || {};
+  const data = loadGoalsData();
+  for (const goal of data.goals || []) {
+    if (goal.id !== goalId) continue;
+    if (["active", "paused", "done", "cancelled"].includes(patch.status)) {
+      goal.status = patch.status;
+    }
+    if (patch.progress !== undefined && patch.progress !== null) {
+      goal.progress = Math.max(0, Math.min(100,
+        Math.trunc(Number(patch.progress) || 0)));
+      if (goal.progress >= 100 && goal.status === "active") {
+        goal.status = "done";
+      }
+    }
+    const notes = patch.notes !== undefined ? patch.notes : patch.note;
+    if (notes !== undefined && notes !== null) goal.notes = String(notes);
+    if (patch.title) goal.title = String(patch.title).slice(0, 120);
+    if (patch.due_at !== undefined) goal.due_at = patch.due_at;
+    goal.updated_at = Date.now() / 1000;
+    saveJson(GOALS_FILE, data);
+    return Object.assign({}, goal);
+  }
+  return null;
+}
+function deleteGoal(goalId) {
+  const data = loadGoalsData();
+  const before = (data.goals || []).length;
+  data.goals = (data.goals || []).filter(g => g.id !== goalId);
+  saveJson(GOALS_FILE, data);
+  return data.goals.length !== before;
+}
+function listAgents() {
+  const data = loadJson(AGENTS_FILE, { agents: [] });
+  let agents = data && Array.isArray(data.agents) ? data.agents : [];
+  if (!agents.length) {
+    agents = [{ id: "main", name: loadConfig().name || "ola",
+      identity: "identity.md", bindings: [] }];
+  }
+  return agents;
+}
+function routeAgent(channel, externalId, text) {
+  text = String(text || "");
+  const agents = listAgents();
+  const stripped = text.replace(/^\s+/, "");
+  if (stripped.startsWith("@")) {
+    const restAll = stripped.slice(1);
+    const sp = restAll.indexOf(" ");
+    const head = sp >= 0 ? restAll.slice(0, sp) : restAll;
+    const rest = sp >= 0 ? restAll.slice(sp + 1) : "";
+    for (const agent of agents) {
+      if (head === agent.id || head === agent.name) {
+        return [agent.id || "main", rest.trim() || text];
+      }
+    }
+  }
+  const exact = externalId ? channel + ":" + externalId : "";
+  for (const agent of agents) {
+    const bindings = (agent.bindings || []).map(String);
+    if (exact && bindings.includes(exact)) return [agent.id || "main", text];
+  }
+  for (const agent of agents) {
+    const bindings = (agent.bindings || []).map(String);
+    if (channel && bindings.includes(channel)) return [agent.id || "main", text];
+  }
+  return ["main", text];
+}
+function tasksSummary() {
+  return { ok: true, subagents: listSubagents(50), goals: listGoals(),
+    agents: listAgents(), automations: automationSummary(),
+    board: boardSummary(),
+    questions: (typeof pendingQuestions === "function" ? pendingQuestions() : []) };
+}
+
+// ---------- 自动化引擎（与 Python core/automation.py 一致） ----------
+const CRON_FILE = path.join(DATA_DIR, "cron.json");
+const AUTOMATION_FILE = path.join(DATA_DIR, "automation.json");
+const WEBHOOKS_FILE = path.join(DATA_DIR, "webhooks.json");
+const HOOKS_FILE = path.join(DATA_DIR, "hooks.json");
+const MONTH_NAMES = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
+  jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+const DOW_NAMES = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
+function parseCronField(field, low, high, names) {
+  const values = new Set();
+  field = String(field || "").trim().toLowerCase();
+  if (!field) throw new Error("cron 字段为空");
+  for (const rawPart of field.split(",")) {
+    let part = rawPart.trim();
+    if (!part) throw new Error("cron 字段有空项");
+    let step = 1;
+    if (part.includes("/")) {
+      const idx = part.indexOf("/");
+      step = parseInt(part.slice(idx + 1), 10);
+      part = part.slice(0, idx);
+      if (!Number.isInteger(step) || step <= 0) {
+        throw new Error("cron 步长必须大于 0");
+      }
+    }
+    let start, end;
+    const valueOf = t => {
+      if (names && t in names) return names[t];
+      const n = Number(t);
+      if (!Number.isInteger(n)) throw new Error("cron 值看不懂：" + t);
+      return n;
+    };
+    if (part === "*") { start = low; end = high; }
+    else if (part.includes("-")) {
+      const idx = part.indexOf("-");
+      start = valueOf(part.slice(0, idx));
+      end = valueOf(part.slice(idx + 1));
+    } else { start = end = valueOf(part); }
+    if (start < low || end > high || start > end) {
+      throw new Error("cron 值超出范围：" + part);
+    }
+    for (let v = start; v <= end; v += step) values.add(v);
+  }
+  return values;
+}
+function parseCronExpression(expression) {
+  const parts = String(expression || "").trim().split(/\s+/).filter(Boolean);
+  if (parts.length !== 5) {
+    throw new Error("cron 表达式要 5 段：分 时 日 月 周，如 0 9 * * 1-5");
+  }
+  const weekday = new Set();
+  for (const v of parseCronField(parts[4], 0, 7, DOW_NAMES)) {
+    weekday.add(v === 7 ? 0 : v);
+  }
+  return {
+    minute: parseCronField(parts[0], 0, 59),
+    hour: parseCronField(parts[1], 0, 23),
+    day: parseCronField(parts[2], 1, 31),
+    month: parseCronField(parts[3], 1, 12, MONTH_NAMES),
+    weekday,
+    day_restricted: parts[2] !== "*",
+    weekday_restricted: parts[4] !== "*",
+  };
+}
+function whenInTimezone(when, timezoneName) {
+  when = when instanceof Date ? when : new Date(when);
+  const tz = String(timezoneName || "").trim();
+  if (!tz) return when;
+  const fixed = { "UTC+8": 8, "+08:00": 8, "Asia/Shanghai": 8,
+    "Asia/Chongqing": 8, "UTC": 0, "GMT": 0 };
+  if (tz in fixed) {
+    return new Date(when.getTime() + fixed[tz] * 3600000 +
+      when.getTimezoneOffset() * 60000);
+  }
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", { timeZone: tz,
+      year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit",
+      minute: "2-digit", second: "2-digit", hour12: false,
+      weekday: "short" }).formatToParts(when);
+    const get = t => (parts.find(x => x.type === t) || {}).value;
+    const dow = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+    const fake = new Date(Number(get("year")), Number(get("month")) - 1,
+      Number(get("day")), Number(get("hour")) % 24, Number(get("minute")),
+      Number(get("second")));
+    // 用 weekday 校正（fake 的星期可能与目标时区不同时以目标为准重算）
+    fake._tzWeekday = dow[get("weekday")];
+    return fake;
+  } catch (_) { return when; }
+}
+function cronMatches(expression, when) {
+  const parsed = typeof expression === "string"
+    ? parseCronExpression(expression) : expression;
+  when = when instanceof Date ? when
+    : when ? new Date(when) : new Date();
+  if (!parsed.minute.has(when.getMinutes())) return false;
+  if (!parsed.hour.has(when.getHours())) return false;
+  if (!parsed.month.has(when.getMonth() + 1)) return false;
+  const dayOk = parsed.day.has(when.getDate());
+  const weekdayOk = parsed.weekday.has(
+    when._tzWeekday !== undefined ? when._tzWeekday : when.getDay());
+  if (parsed.day_restricted && parsed.weekday_restricted) {
+    return dayOk || weekdayOk;
+  }
+  return dayOk && weekdayOk;
+}
+function nextCronRun(expression, after, timezoneName) {
+  const parsed = parseCronExpression(expression);
+  const cursor = after instanceof Date ? new Date(after)
+    : after ? new Date(after) : new Date();
+  cursor.setSeconds(0, 0);
+  cursor.setMinutes(cursor.getMinutes() + 1);
+  for (let i = 0; i < 366 * 24 * 60; i++) {
+    if (cronMatches(parsed, cursor)) return new Date(cursor);
+    cursor.setMinutes(cursor.getMinutes() + 1);
+  }
+  return null;
+}
+function notifyAutomation(text) {
+  const notes = loadJson(NOTIFICATIONS_FILE, []);
+  const list = Array.isArray(notes) ? notes : [];
+  list.push({ id: crypto.randomBytes(4).toString("hex"),
+    text: String(text).slice(0, 1000), ts: Date.now() / 1000, read: false });
+  saveJson(NOTIFICATIONS_FILE, list.slice(-200));
+}
+async function alertFailure(title, detail, alertChannel, retries, sender, sleepFn) {
+  const text = "自动化失败：" + title + (detail ? "。" + detail : "");
+  notifyAutomation(text);
+  let channels = Array.isArray(alertChannel) ? alertChannel.map(String)
+    : String(alertChannel || "").split(",").map(x => x.trim()).filter(Boolean);
+  channels = channels.map(c => c === "feishu" ? "feishu_webhook" : c);
+  const maxRetries = retries === undefined ? 2 : retries;
+  const doSleep = sleepFn || (ms => new Promise(r => setTimeout(r, ms)));
+  let delivered = channels.length === 0;
+  const errors = [];
+  for (const channel of channels) {
+    let ok = false;
+    for (let attempt = 0; attempt <= maxRetries && !ok; attempt++) {
+      try {
+        if (sender) await sender(channel, text);
+        else {
+          const cfg = loadConfig();
+          if (!WEBHOOK_CHANNELS[channel] ||
+              !cfg[WEBHOOK_CHANNELS[channel].config_key]) {
+            throw new Error("通道未配置：" + channel);
+          }
+          await webhookSend(channel, cfg, text);
+        }
+        ok = true;
+      } catch (e) {
+        errors.push(channel + ": " + (e.message || e));
+        if (attempt < maxRetries) await doSleep(500 * Math.pow(2, attempt));
+      }
+    }
+    if (ok) delivered = true;
+  }
+  if (channels.length && !delivered) {
+    const data = loadAutomationData();
+    data.dead_letters = data.dead_letters || [];
+    data.dead_letters.push({ title, detail: String(detail || ""), text,
+      channels, errors: errors.slice(-5), ts: Date.now() / 1000 });
+    data.dead_letters = data.dead_letters.slice(-200);
+    saveJson(AUTOMATION_FILE, data);
+  }
+  return text;
+}
+function conditionOk(conditionRegex, conditionScript, text) {
+  text = String(text || "");
+  if (conditionRegex) {
+    try { if (!new RegExp(conditionRegex).test(text)) return false; }
+    catch (_) { return false; }
+  }
+  if (conditionScript) {
+    if (isDangerousCommand(conditionScript)) return false;
+    try {
+      const r = spawnSync(conditionScript, { shell: true, input: text,
+        encoding: "utf8", timeout: 15000, cwd: WORKSPACE });
+      if (r.status !== 0) return false;
+    } catch (_) { return false; }
+  }
+  return true;
+}
+function deduped(item, digest, now) {
+  const windowSec = Number(item.dedupe_window_seconds || 0);
+  if (!windowSec || item.last_fired_hash !== digest) return false;
+  return now - Number(item.last_fired_at || 0) < windowSec;
+}
+function renderTemplate(template, payload) {
+  const text = String(template || "");
+  if (payload === null || payload === undefined) return text;
+  const rendered = text.replace(/\{\{\s*([^{}]+)\s*\}\}/g, (match, keyRaw) => {
+    const key = keyRaw.trim();
+    if (key === "json" || key === "payload") return JSON.stringify(payload);
+    let value = payload;
+    for (const part of key.split(".")) {
+      if (value && typeof value === "object" && part in value) {
+        value = value[part];
+      } else return match;
+    }
+    return String(value);
+  });
+  if (rendered === text && payload !== "" &&
+      !(typeof payload === "object" && !Object.keys(payload).length)) {
+    return rendered + "\n\n触发数据：" +
+      JSON.stringify(payload).slice(0, 2000);
+  }
+  return rendered;
+}
+async function runAction(actionType, action, payload, source, alertChannel) {
+  if (source && typeof source === "object") {
+    alertChannel = source.alert_channel || source.alert;
+    source = source.source;
+  }
+  actionType = String(actionType || "notify").trim().toLowerCase();
+  source = source || "automation";
+  const rendered = renderTemplate(action, payload);
+  try {
+    if (actionType === "command") {
+      if (isDangerousCommand(rendered)) {
+        throw new Error("危险命令被自动化策略拒绝：" + rendered.slice(0, 120));
+      }
+      const detail = await new Promise((resolve, reject) => {
+        exec(rendered, { cwd: WORKSPACE, timeout: 120000,
+          maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+          const out = String(stdout || stderr || "").slice(0, 1000);
+          if (err) reject(new Error(out ||
+            "命令退出码 " + (err.code === undefined ? "?" : err.code)));
+          else resolve(out);
+        });
+      });
+      return { ok: true, detail };
+    }
+    if (actionType === "message") {
+      let result = await startChat("automation-" + source, rendered, null,
+        { channel: "automation" });
+      while (result.status === "pending_approval") {
+        result = await resolveApproval(result.approval_id, false);
+      }
+      return { ok: true, detail: String(result.reply || "").slice(0, 1000) };
+    }
+    notifyAutomation(rendered || "自动化已触发");
+    return { ok: true, detail: "已生成通知" };
+  } catch (e) {
+    await alertFailure(source, e.message || String(e), alertChannel);
+    return { ok: false, detail: e.message || String(e) };
+  }
+}
+function loadCronData() {
+  const data = loadJson(CRON_FILE, { jobs: [], runs: [] });
+  return data && typeof data === "object" && !Array.isArray(data)
+    ? data : { jobs: [], runs: [] };
+}
+async function runCronJob(job) {
+  let actionType, action;
+  if (job.action_type || job.action) {
+    actionType = job.action_type ||
+      (job.command ? "command" : job.message ? "message" : "notify");
+    action = job.action || job.command || job.message ||
+      job.text || "定时提醒";
+  } else if (job.command) { actionType = "command"; action = job.command; }
+  else if (job.message) { actionType = "message"; action = job.message; }
+  else { actionType = "notify"; action = job.text || "定时提醒"; }
+  const result = await runAction(actionType, action, null,
+    "cron-" + job.id, job.alert_channel || job.alert || "");
+  const record = { job_id: job.id, ts: Date.now() / 1000, ok: result.ok,
+    detail: String(result.detail || "").slice(0, 500), kind: "cron",
+    name: job.text || "" };
+  const data = loadCronData();
+  data.runs = data.runs || [];
+  data.runs.push(record);
+  data.runs = data.runs.slice(-500);
+  saveJson(CRON_FILE, data);
+  return record;
+}
+function cronDue(job, now, when) {
+  now = now || Date.now() / 1000;
+  when = when instanceof Date ? when : new Date(now * 1000);
+  const local = whenInTimezone(when, job.timezone || job.tz);
+  const expression = job.expression || job.expr;
+  if (expression) {
+    const pad = n => String(n).padStart(2, "0");
+    const minuteKey = local.getFullYear() + "-" + pad(local.getMonth() + 1) +
+      "-" + pad(local.getDate()) + " " + pad(local.getHours()) + ":" +
+      pad(local.getMinutes());
+    return cronMatches(expression, local) &&
+      job.last_run_minute !== minuteKey;
+  }
+  if (job.every_seconds) {
+    const last = job.last_run || job.created_at || now;
+    return now - last >= parseFloat(job.every_seconds);
+  }
+  if (job.every_minutes) {
+    const last = job.last_run || job.created_at || now;
+    return now - last >= parseFloat(job.every_minutes) * 60;
+  }
+  if (job.at) {
+    const at = String(job.at);
+    if (/^\d{4}-\d{2}-\d{2}/.test(at)) {
+      const target = Date.parse(at) / 1000;
+      return !job.last_run && now >= target;
+    }
+    const pad = n => String(n).padStart(2, "0");
+    const hhmm = pad(local.getHours()) + ":" + pad(local.getMinutes());
+    const day = local.getFullYear() + "-" + pad(local.getMonth() + 1) + "-" +
+      pad(local.getDate());
+    return hhmm === at && job.last_run_day !== day;
+  }
+  return false;
+}
+async function checkStreamJob(job) {
+  const now = Date.now() / 1000;
+  const interval = Math.max(5, Number(job.interval_seconds || 60));
+  if (now - Number(job.last_checked || 0) < interval) return null;
+  job.last_checked = now;
+  let text = "", digest = "";
+  try {
+    const type = String(job.stream_type || "file").toLowerCase();
+    const target = String(job.stream || job.stream_target || "");
+    if (type === "command") {
+      if (isDangerousCommand(target)) throw new Error("危险命令被拒绝");
+      text = await new Promise((resolve, reject) => {
+        exec(target, { cwd: WORKSPACE, timeout: 30000,
+          maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+          if (err && !stdout) reject(err);
+          else resolve(String(stdout || stderr || ""));
+        });
+      });
+    } else if (type === "url") {
+      const resp = await httpRequest("GET", target,
+        { "User-Agent": "olaagent" }, null, 20000);
+      text = resp.body.slice(0, 2 * 1024 * 1024).toString("utf8");
+    } else {
+      let file = target;
+      if (file.startsWith("~/")) file = path.join(USER_HOME, file.slice(2));
+      text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+    }
+    digest = crypto.createHash("sha256").update(text).digest("hex");
+  } catch (e) {
+    job.last_error = e.message || String(e);
+    await alertFailure("stream 检查失败：" + (job.text || ""),
+      e.message || String(e), job.alert_channel || job.alert || "");
+    return null;
+  }
+  if (!job.last_stream_hash) { job.last_stream_hash = digest; return null; }
+  if (digest === job.last_stream_hash) return null;
+  job.last_stream_hash = digest;
+  if (!conditionOk(job.condition_regex, job.condition_script, text)) return null;
+  if (deduped(job, digest, now)) return null;
+  job.last_fired_hash = digest; job.last_fired_at = now; job.last_run = now;
+  const actionType = job.action_type ||
+    (job.command ? "command" : job.message ? "message" : "notify");
+  const action = job.action || job.command || job.message || job.text || "stream 变化";
+  const result = await runAction(actionType, action,
+    { stream: job.stream, text: text.slice(0, 2000), changed_at: now },
+    "stream-" + job.id, job.alert_channel || job.alert || "");
+  return { job_id: job.id, ts: now, ok: result.ok,
+    detail: String(result.detail || "").slice(0, 500), kind: "stream",
+    name: job.text || "" };
+}
+function loadAutomationData() {
+  const data = loadJson(AUTOMATION_FILE, { watchers: [], runs: [] });
+  return data && typeof data === "object" && !Array.isArray(data)
+    ? data : { watchers: [], runs: [] };
+}
+function listWatchers() { return loadAutomationData().watchers || []; }
+function addWatcher(name, watcherType, target, opts) {
+  if (name && typeof name === "object") {
+    opts = name; target = opts.target;
+    watcherType = opts.type || opts.watcher_type; name = opts.name;
+  }
+  opts = opts || {};
+  watcherType = String(watcherType || "").trim().toLowerCase();
+  if (!["file", "url"].includes(watcherType)) {
+    throw new Error("watcher 类型只能是 file 或 url");
+  }
+  if (!String(target || "").trim()) throw new Error("watcher 目标不能为空");
+  const watcher = {
+    id: crypto.randomBytes(4).toString("hex"),
+    name: String(name || target).slice(0, 80), type: watcherType,
+    target: String(target),
+    action_type: String(opts.action_type || "notify"),
+    action: String(opts.action || "检测到变化：{{target}}"),
+    interval_seconds: Math.max(5,
+      parseInt(opts.interval_seconds || opts.interval || 60, 10) || 60),
+    alert_channel: String(opts.alert_channel || opts.alert || ""),
+    alert: String(opts.alert || opts.alert_channel || "") || null,
+    enabled: true, created_at: Date.now() / 1000, last_checked: 0,
+    last_hash: "", last_status: "", last_error: "",
+    condition_regex: String(opts.condition_regex || opts.condition || ""),
+    condition_script: String(opts.condition_script || ""),
+    dedupe_window_seconds: Number(opts.dedupe_window_seconds || opts.dedupe || 0),
+    adaptive: opts.adaptive !== false,
+    max_interval_seconds: Number(opts.max_interval_seconds || 3600),
+    current_interval: 0, quiet_checks: 0,
+    last_fired_hash: "", last_fired_at: 0,
+  };
+  watcher.current_interval = watcher.interval_seconds;
+  const data = loadAutomationData();
+  data.watchers = data.watchers || [];
+  data.watchers.push(watcher);
+  saveJson(AUTOMATION_FILE, data);
+  return Object.assign({}, watcher);
+}
+function removeWatcher(watcherId) {
+  const data = loadAutomationData();
+  const before = (data.watchers || []).length;
+  data.watchers = (data.watchers || []).filter(w => w.id !== watcherId);
+  saveJson(AUTOMATION_FILE, data);
+  return data.watchers.length !== before;
+}
+async function watcherSnapshot(watcher) {
+  if (watcher.type === "file") {
+    let target = String(watcher.target || "");
+    if (target === "~") target = USER_HOME;
+    else if (target.startsWith("~/") || target.startsWith("~\\")) {
+      target = path.join(USER_HOME, target.slice(2));
+    }
+    if (!fs.existsSync(target)) return ["missing", ""];
+    const stat = fs.statSync(target);
+    let raw;
+    if (stat.isDirectory()) {
+      const entries = [];
+      const walk = dir => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) walk(full);
+          else if (entry.isFile()) {
+            entries.push(path.relative(target, full) + ":" +
+              Math.trunc(fs.statSync(full).mtimeMs * 1e6));
+          }
+        }
+      };
+      walk(target);
+      raw = Buffer.from(entries.sort().join("\n"), "utf8");
+    } else {
+      raw = stat.size <= 20 * 1024 * 1024 ? fs.readFileSync(target)
+        : Buffer.from(stat.size + ":" + Math.trunc(stat.mtimeMs * 1e6));
+    }
+    return ["exists", crypto.createHash("sha256").update(raw).digest("hex")];
+  }
+  const resp = await httpRequest("GET", String(watcher.target || ""),
+    { "User-Agent": "olaagent" }, null, 20000);
+  const body = resp.body.slice(0, 2 * 1024 * 1024);
+  return [String(resp.status),
+    crypto.createHash("sha256").update(body).digest("hex")];
+}
+async function checkWatcher(watcher, force) {
+  if (typeof watcher === "string") {
+    watcher = listWatchers().find(w => w.id === watcher);
+    if (!watcher) return null;
+    watcher = Object.assign({}, watcher);
+  }
+  const now = Date.now() / 1000;
+  if (!watcher.enabled) return null;
+  const effInterval = Number(watcher.current_interval ||
+    watcher.interval_seconds || 60);
+  if (!force && now - Number(watcher.last_checked || 0) < effInterval) return null;
+  let record = null;
+  try {
+    const [status, digest] = await watcherSnapshot(watcher);
+    const changed = !!watcher.last_hash &&
+      (digest !== watcher.last_hash || status !== watcher.last_status);
+    watcher.last_checked = now;
+    watcher.last_hash = digest;
+    watcher.last_status = status;
+    watcher.last_error = "";
+    if (!changed && watcher.adaptive !== false) {
+      watcher.quiet_checks = Number(watcher.quiet_checks || 0) + 1;
+      const base = Number(watcher.interval_seconds || 60);
+      const maxI = Number(watcher.max_interval_seconds || 3600);
+      watcher.current_interval = Math.min(maxI,
+        Math.round(base * Math.pow(1.5, watcher.quiet_checks)));
+    }
+    if (changed) {
+      watcher.quiet_checks = 0;
+      watcher.current_interval = Number(watcher.interval_seconds || 60);
+      const snapText = watcher.target + " " + status;
+      if (!conditionOk(watcher.condition_regex, watcher.condition_script,
+            snapText) || deduped(watcher, digest, now)) {
+        const data0 = loadAutomationData();
+        for (const item of data0.watchers || []) {
+          if (item.id === watcher.id) Object.assign(item, watcher);
+        }
+        saveJson(AUTOMATION_FILE, data0);
+        return null;
+      }
+      watcher.last_fired_hash = digest; watcher.last_fired_at = now;
+      const payload = { watcher: watcher.name, target: watcher.target,
+        status, changed_at: now };
+      const result = await runAction(watcher.action_type || "notify",
+        watcher.action || "", payload, "watcher-" + watcher.id,
+        watcher.alert_channel || watcher.alert || "");
+      record = { job_id: watcher.id, ts: now, ok: result.ok,
+        detail: String(result.detail || "").slice(0, 500),
+        kind: "watcher", name: watcher.name || "" };
+    }
+  } catch (e) {
+    watcher.last_checked = now;
+    watcher.last_error = e.message || String(e);
+    record = { job_id: watcher.id, ts: now, ok: false,
+      detail: e.message || String(e), kind: "watcher",
+      name: watcher.name || "" };
+    await alertFailure("watcher 检查失败：" + watcher.name,
+      e.message || String(e), watcher.alert_channel || watcher.alert || "");
+  }
+  const data = loadAutomationData();
+  for (const item of data.watchers || []) {
+    if (item.id === watcher.id) Object.assign(item, watcher);
+  }
+  if (record) {
+    data.runs = data.runs || [];
+    data.runs.push(record);
+    data.runs = data.runs.slice(-500);
+  }
+  saveJson(AUTOMATION_FILE, data);
+  return record;
+}
+async function triggerHooks(event, payload) {
+  const data = loadJson(HOOKS_FILE, { hooks: [] });
+  const records = [];
+  for (const hook of (data && data.hooks) || []) {
+    if (hook.event !== event) continue;
+    let action = String(hook.action || ""), actionType;
+    if (action.startsWith("command:")) {
+      actionType = "command"; action = action.slice(8).trim();
+    } else if (action.startsWith("message:")) {
+      actionType = "message"; action = action.slice(8).trim();
+    } else actionType = hook.action_type || "message";
+    const result = await runAction(actionType, action, payload,
+      "hook-" + hook.id, hook.alert_channel || hook.alert || "");
+    records.push({ id: hook.id, ok: result.ok, detail: result.detail });
+  }
+  return records;
+}
+async function handleWebhook(name, body, headers) {
+  body = body && typeof body === "object" && !Array.isArray(body)
+    ? body : { body };
+  const lowerHeaders = {};
+  for (const [k, v] of Object.entries(headers || {})) {
+    lowerHeaders[String(k).toLowerCase()] = String(v);
+  }
+  const data = loadJson(WEBHOOKS_FILE, { webhooks: [], events: [] });
+  const hook = ((data && data.webhooks) || []).find(h => h.name === name);
+  if (!hook) return [404, { ok: false, error: "unknown webhook" }];
+  const token = hook.token || "";
+  const supplied = lowerHeaders["x-ola-token"] || String(body.token || "");
+  if (token && supplied !== token) {
+    return [403, { ok: false, error: "webhook token 不对" }];
+  }
+  data.events = data.events || [];
+  data.events.push({ name, body, ts: Date.now() / 1000 });
+  data.events = data.events.slice(-500);
+  saveJson(WEBHOOKS_FILE, data);
+  const result = await runAction(hook.action_type || "notify",
+    hook.action || "收到 webhook {{json}}", body, "webhook-" + name,
+    hook.alert_channel || hook.alert || "");
+  return [result.ok ? 200 : 500,
+    { ok: result.ok, webhook: name, detail: result.detail }];
+}
+async function automationTick(now) {
+  now = now || Date.now() / 1000;
+  const when = new Date(now * 1000);
+  const records = [];
+  const data = loadCronData();
+  const dueJobs = [];
+  for (const job of data.jobs || []) {
+    if (!job.enabled) continue;
+    let due = false;
+    try { due = cronDue(job, now, when); }
+    catch (e) {
+      job.last_error = e.message;
+      await alertFailure("cron 表达式有问题：" + (job.text || ""),
+        e.message, job.alert_channel || job.alert || "");
+      continue;
+    }
+    if (due) {
+      const pad = n => String(n).padStart(2, "0");
+      job.last_run = now;
+      job.last_run_day = when.getFullYear() + "-" +
+        pad(when.getMonth() + 1) + "-" + pad(when.getDate());
+      job.last_run_minute = job.last_run_day + " " + pad(when.getHours()) +
+        ":" + pad(when.getMinutes());
+      dueJobs.push(Object.assign({}, job));
+    }
+  }
+  for (const job of data.jobs || []) {
+    if (job.enabled && (job.trigger_type === "stream" || job.stream)) {
+      const rec = await checkStreamJob(job);
+      if (rec) records.push(rec);
+    }
+  }
+  saveJson(CRON_FILE, data);
+  for (const job of dueJobs) records.push(await runCronJob(job));
+  for (const watcher of listWatchers()) {
+    const record = await checkWatcher(Object.assign({}, watcher));
+    if (record) records.push(record);
+  }
+  return records;
+}
+function automationSummary() {
+  const cron = loadCronData();
+  const automation = loadAutomationData();
+  const webhooks = loadJson(WEBHOOKS_FILE, { webhooks: [], events: [] });
+  const hooks = loadJson(HOOKS_FILE, { hooks: [] });
+  return {
+    cron: cron.jobs || [],
+    watchers: automation.watchers || [],
+    webhooks: ((webhooks && webhooks.webhooks) || []).map(h => {
+      const copy = Object.assign({}, h);
+      delete copy.token;
+      return copy;
+    }),
+    hooks: (hooks && hooks.hooks) || [],
+    dead_letters: (automation.dead_letters || []).slice(-50).reverse(),
+    runs: ((cron.runs || []).concat(automation.runs || []))
+      .slice(-50).reverse(),
+  };
 }
 
 // ---------- HTTP 小工具（标准库，兼容 Node 16+） ----------
@@ -678,49 +2714,320 @@ function httpRequest(method, urlStr, headers, bodyBuf, timeoutMs) {
 }
 
 // ---------- 工具 ----------
+// ---------- 电脑操控：文件全盘（与 Python tools/files.py 一致） ----------
+const PATH_ALIASES = {
+  "桌面": "Desktop", desktop: "Desktop",
+  "文档": "Documents", documents: "Documents", "我的文档": "Documents",
+  "下载": "Downloads", downloads: "Downloads",
+  "图片": "Pictures", pictures: "Pictures",
+  "音乐": "Music", music: "Music",
+  "视频": "Videos", videos: "Videos", movies: "Movies",
+  "主页": "", "主目录": "", home: "", "~": "", workspace: null,
+};
+const PROTECTED_WRITE = [
+  /^[a-z]:\/windows(\/|$)/, /^[a-z]:\/program files( \(x86\))?(\/|$)/,
+  /^[a-z]:\/programdata(\/|$)/, /^[a-z]:\/system volume information(\/|$)/,
+  /^\/(etc|usr|bin|sbin|boot|sys|proc|dev|system|library)(\/|$)/,
+  /^\/applications(\/|$)/,
+];
+function protectedReason(p, write) {
+  const text = String(p).replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  if (write && PROTECTED_WRITE.some(r => r.test(text))) {
+    return "已拦截：" + p + " 是系统目录，往里面写/删东西可能弄坏电脑，" +
+      "我不能动它。换个位置（比如桌面或文档）我就帮你弄。";
+  }
+  const parts = text.split("/").filter(Boolean);
+  if (parts.some(seg => [".ssh", ".aws", ".gnupg"].includes(seg))) {
+    if (write) return "已拦截：" + p + " 里放着你的密钥，我不能改动或删除里面的东西。";
+    if (["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"]
+        .includes(path.basename(text))) {
+      return "已拦截：这是私钥文件，出于安全我不能读取它。";
+    }
+  }
+  try {
+    if (path.resolve(p) === path.resolve(path.join(APP_HOME, "config.json"))) {
+      return "已拦截：config.json 里存着你的 API Key，不能用文件工具读写。" +
+        "改配置请用设置页或 olaagent config。";
+    }
+  } catch (_) {}
+  return "";
+}
+function isWithin(p, root) {
+  const rp = path.resolve(p), rr = path.resolve(root);
+  return rp === rr || rp.startsWith(rr + path.sep);
+}
+function resolvePath(raw, write, cfg) {
+  cfg = cfg || loadConfig();
+  const mode = fileAccessMode(cfg);
+  let text = raw === null || raw === undefined ? "" : String(raw).trim();
+  if (!text) text = ".";
+  text = text.replace(/%([^%]+)%/g, (m, k) => process.env[k] || m)
+             .replace(/\$HOME\b/g, USER_HOME);
+  const slashed = text.replace(/\\/g, "/");
+  let candidate = null, explicitOutside = false;
+  const slashIdx = slashed.indexOf("/");
+  const first = slashIdx >= 0 ? slashed.slice(0, slashIdx) : slashed;
+  const rest = slashIdx >= 0 ? slashed.slice(slashIdx + 1) : "";
+  const aliasKey = first.toLowerCase();
+  if (slashed === "~" || slashed.startsWith("~/")) {
+    candidate = slashed.length > 1 ? path.join(USER_HOME, slashed.slice(2)) : USER_HOME;
+    explicitOutside = true;
+  } else if (aliasKey in PATH_ALIASES && (rest || slashed.toLowerCase() in PATH_ALIASES)) {
+    const target = PATH_ALIASES[aliasKey];
+    if (target === null) {
+      candidate = rest ? path.join(WORKSPACE, rest) : WORKSPACE;
+    } else {
+      const base = target ? path.join(USER_HOME, target) : USER_HOME;
+      candidate = rest ? path.join(base, rest) : base;
+      explicitOutside = true;
+    }
+  } else if (/^[a-zA-Z]:\//.test(slashed) || slashed.startsWith("//")) {
+    if (process.platform !== "win32") {
+      const reason = protectedReason(slashed, write);
+      if (reason) return [null, reason];
+      return [null, "这是 Windows 路径（" + slashed + "），当前电脑不是 Windows，" +
+        "没法操作它。给我这台电脑上的路径就行。"];
+    }
+    candidate = slashed;
+    explicitOutside = true;
+  } else if (path.isAbsolute(slashed)) {
+    candidate = slashed;
+    explicitOutside = true;
+  } else {
+    candidate = path.join(WORKSPACE, slashed);
+  }
+  const resolved = path.resolve(candidate);
+  if (!explicitOutside) {
+    if (!isWithin(resolved, WORKSPACE)) {
+      return [null, "已拦截：相对路径只能在 workspace 里，" +
+        "想操作桌面等位置请写「桌面/名字」或完整路径。"];
+    }
+  } else if (mode === "sandbox" && !isWithin(resolved, WORKSPACE)) {
+    return [null, "已拦截：当前文件权限是「只在 workspace 里」，不能访问 " +
+      resolved + "。想让我操作桌面等位置，在仪表盘「电脑」页把权限改成" +
+      "「我的用户目录」，或运行 olaagent config set file_access=home。"];
+  } else if (mode === "home" && !isWithin(resolved, USER_HOME) &&
+             !isWithin(resolved, WORKSPACE)) {
+    return [null, "已拦截：当前文件权限是「我的用户目录」，" + resolved +
+      " 在你的用户目录之外。确实要操作全盘，在仪表盘「电脑」页把权限改成" +
+      "「全盘」，或运行 olaagent config set file_access=full。"];
+  }
+  const reason = protectedReason(resolved, write);
+  if (reason) return [null, reason];
+  return [resolved, ""];
+}
 function sandboxPath(rel) {
-  if (rel === null || rel === undefined || String(rel).trim() === "") rel = ".";
-  rel = String(rel).replace(/\\/g, "/");
-  const root = path.resolve(WORKSPACE);
-  const candidate = path.resolve(root, "." + path.sep + rel.replace(/^\/+/, ""));
-  // 绝对路径或 .. 穿越到沙箱外一律拦截（与 Python 版一致）
-  const absCandidate = path.isAbsolute(String(rel)) ? path.resolve(String(rel)) : candidate;
-  const target = path.isAbsolute(String(rel)) ? absCandidate : candidate;
-  if (target !== root && !target.startsWith(root + path.sep)) return null;
-  return target;
+  const [p] = resolvePath(rel, false, { file_access: "sandbox" });
+  return p;
 }
 const BLOCKED = "已拦截：这个路径在智能体的 workspace 文件夹之外，出于安全不能访问。";
-
-function toolListFiles(args) {
-  const p = sandboxPath(args.path === undefined ? "." : args.path);
-  if (!p) return BLOCKED;
-  if (!fs.existsSync(p)) return "文件夹不存在：" + (args.path === undefined ? "." : args.path);
-  const st = fs.statSync(p);
-  if (st.isFile()) return "这是一个文件：" + path.basename(p) + "（" + st.size + " 字节）";
-  const children = fs.readdirSync(p).map(name => {
-    const full = path.join(p, name);
-    let isDir = false, size = 0;
-    try { const s = fs.statSync(full); isDir = s.isDirectory(); size = s.size; } catch (_) {}
-    return { name, isDir, size };
-  }).sort((a, b) => (a.isDir === b.isDir ? a.name.toLowerCase().localeCompare(b.name.toLowerCase()) : a.isDir ? -1 : 1));
-  if (!children.length) return "（空文件夹）";
-  return children.map(c => "- [" + (c.isDir ? "文件夹" : "文件") + "] " + c.name +
-    (c.isDir ? "" : "，" + c.size + " 字节")).join("\n");
+function fmtSize(n) {
+  for (const unit of ["字节", "KB", "MB", "GB"]) {
+    if (n < 1024 || unit === "GB") {
+      return (unit === "字节" ? n : Math.round(n * 10) / 10) + " " + unit;
+    }
+    n = n / 1024;
+  }
 }
-function toolReadFile(args) {
-  const p = sandboxPath(args.path || "");
-  if (!p) return BLOCKED;
-  if (!fs.existsSync(p) || !fs.statSync(p).isFile()) return "文件不存在：" + (args.path || "");
+function toolListFiles(args, cfg) {
+  const [p, err] = resolvePath(args.path === undefined ? "." : args.path, false, cfg);
+  if (!p) return err;
+  if (!fs.existsSync(p)) return "文件夹不存在：" + p;
+  const st = fs.statSync(p);
+  if (st.isFile()) return "这是一个文件：" + p + "（" + fmtSize(st.size) + "）";
+  let children;
+  try {
+    children = fs.readdirSync(p).map(name => {
+      const full = path.join(p, name);
+      let isDir = false, size = 0;
+      try { const s = fs.statSync(full); isDir = s.isDirectory(); size = s.size; } catch (_) {}
+      return { name, isDir, size };
+    }).sort((a, b) => (a.isDir === b.isDir
+      ? a.name.toLowerCase().localeCompare(b.name.toLowerCase())
+      : a.isDir ? -1 : 1));
+  } catch (_) { return "没有权限打开这个文件夹：" + p; }
+  const items = children.slice(0, 200).map(c =>
+    "- [" + (c.isDir ? "文件夹" : "文件") + "] " + c.name +
+    (c.isDir ? "" : "，" + fmtSize(c.size)));
+  return p + " 里有 " + children.length + " 项：\n" +
+    (items.length ? items.join("\n") : "（空文件夹）");
+}
+function toolReadFile(args, cfg) {
+  const [p, err] = resolvePath(args.path || "", false, cfg);
+  if (!p) return err;
+  if (!fs.existsSync(p) || !fs.statSync(p).isFile()) return "文件不存在：" + p;
   return fs.readFileSync(p).slice(0, 200000).toString("utf8");
 }
-function toolWriteFile(args) {
-  const p = sandboxPath(args.path || "");
-  if (!p) return BLOCKED;
+function toolWriteFile(args, cfg) {
+  const [p, err] = resolvePath(args.path || "", true, cfg);
+  if (!p) return err;
   const content = String(args.content === undefined ? "" : args.content);
   fs.mkdirSync(path.dirname(p), { recursive: true });
   fs.writeFileSync(p, content, "utf8");
-  return "已写入文件 " + (args.path || "") + "（" + content.length + " 个字符）";
+  logComputerAction("write_file", "写入文件 " + p);
+  return "已写入文件 " + p + "（" + content.length + " 个字符）";
 }
+function toolMakeFolder(args, cfg) {
+  const [p, err] = resolvePath(args.path || "", true, cfg);
+  if (!p) return err;
+  if (fs.existsSync(p)) {
+    return fs.statSync(p).isDirectory()
+      ? "文件夹已经在了：" + p
+      : "这个位置已经有一个同名文件，不能建文件夹：" + p;
+  }
+  fs.mkdirSync(p, { recursive: true });
+  logComputerAction("make_folder", "新建文件夹 " + p);
+  return "已建好文件夹：" + p;
+}
+function destPath(args, cfg) {
+  return resolvePath(args.dest || args.destination || args.to || "", true, cfg);
+}
+function toolMoveFile(args, cfg) {
+  const [src, err] = resolvePath(args.path || "", true, cfg);
+  if (!src) return err;
+  let [dest, derr] = destPath(args, cfg);
+  if (!dest) return derr;
+  if (!fs.existsSync(src)) return "要移动的东西不存在：" + src;
+  if (fs.existsSync(dest) && fs.statSync(dest).isDirectory()) {
+    dest = path.join(dest, path.basename(src));
+  }
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  try { fs.renameSync(src, dest); }
+  catch (_) { fs.cpSync(src, dest, { recursive: true }); fs.rmSync(src, { recursive: true, force: true }); }
+  logComputerAction("move_file", "移动 " + src + " → " + dest);
+  return "已移动：" + src + " → " + dest;
+}
+function toolCopyFile(args, cfg) {
+  const [src, err] = resolvePath(args.path || "", false, cfg);
+  if (!src) return err;
+  let [dest, derr] = destPath(args, cfg);
+  if (!dest) return derr;
+  if (!fs.existsSync(src)) return "要复制的东西不存在：" + src;
+  if (fs.existsSync(dest) && fs.statSync(dest).isDirectory()) {
+    dest = path.join(dest, path.basename(src));
+  }
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.cpSync(src, dest, { recursive: true });
+  logComputerAction("copy_file", "复制 " + src + " → " + dest);
+  return "已复制：" + src + " → " + dest;
+}
+function sendToRecycleBin(p) {
+  const { execFileSync } = require("child_process");
+  try {
+    if (process.platform === "win32") {
+      const kind = fs.statSync(p).isDirectory() ? "Directory" : "File";
+      execFileSync("powershell", ["-NoProfile", "-Command",
+        "Add-Type -AssemblyName Microsoft.VisualBasic; " +
+        "[Microsoft.VisualBasic.FileIO.FileSystem]::Delete" + kind +
+        "('" + p.replace(/'/g, "''") + "','OnlyErrorDialogs','SendToRecycleBin')"],
+        { timeout: 30000 });
+      return true;
+    }
+    if (process.platform === "darwin") {
+      execFileSync("osascript", ["-e",
+        'tell application "Finder" to delete POSIX file "' +
+        p.replace(/"/g, '\\"') + '"'], { timeout: 30000 });
+      return true;
+    }
+    for (const cmd of [["gio", "trash", p], ["trash-put", p]]) {
+      try { execFileSync(cmd[0], cmd.slice(1), { timeout: 30000 }); return true; }
+      catch (_) {}
+    }
+    const trash = path.join(USER_HOME, ".local", "share", "Trash", "files");
+    fs.mkdirSync(trash, { recursive: true });
+    let dest = path.join(trash, path.basename(p));
+    if (fs.existsSync(dest)) {
+      dest = path.join(trash, path.basename(p) + "-" + Math.floor(Date.now() / 1000));
+    }
+    fs.renameSync(p, dest);
+    return true;
+  } catch (_) { return false; }
+}
+function toolDeleteFile(args, cfg) {
+  const [p, err] = resolvePath(args.path || "", true, cfg);
+  if (!p) return err;
+  if (!fs.existsSync(p)) return "要删除的东西不存在：" + p;
+  if (args.permanent) {
+    fs.rmSync(p, { recursive: true, force: true });
+    logComputerAction("delete_file", "永久删除 " + p);
+    return "已永久删除：" + p + "（主人已确认，找不回来了）";
+  }
+  if (sendToRecycleBin(p)) {
+    logComputerAction("delete_file", "删除到回收站 " + p);
+    return "已把 " + p + " 放进回收站，后悔了还能在回收站里恢复。";
+  }
+  return "没能放进回收站，所以我没有删除 " + p +
+    "。你可以让我永久删除（我会先请你确认），或自己手动删。";
+}
+function toolSearchFiles(args, cfg) {
+  const [root, err] = resolvePath(args.path || "主页", false, cfg);
+  if (!root) return err;
+  const keyword = String(args.keyword || args.query || "").trim();
+  const contentKw = String(args.content || "").trim();
+  if (!keyword && !contentKw) {
+    return "没说要搜什么。给 keyword（文件名关键词）或 content（文件内容关键词）。";
+  }
+  if (!fs.existsSync(root)) return "搜索范围不存在：" + root;
+  const hits = [];
+  let scanned = 0;
+  const skip = new Set([".git", "node_modules", "__pycache__", "AppData"]);
+  const walk = dir => {
+    if (hits.length >= 50 || scanned > 20000) return;
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
+    for (const e of entries) {
+      if (hits.length >= 50 || scanned > 20000) return;
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) { if (!skip.has(e.name)) walk(full); continue; }
+      scanned++;
+      if (keyword && !e.name.toLowerCase().includes(keyword.toLowerCase())) continue;
+      if (contentKw) {
+        try {
+          if (fs.statSync(full).size > 2000000) continue;
+          const text = fs.readFileSync(full, "utf8");
+          if (!text.toLowerCase().includes(contentKw.toLowerCase())) continue;
+        } catch (_) { continue; }
+      }
+      hits.push(full);
+    }
+  };
+  walk(root);
+  logComputerAction("search_files",
+    "在 " + root + " 搜「" + (keyword || contentKw) + "」找到 " + hits.length + " 个");
+  if (!hits.length) {
+    return "在 " + root + " 里没搜到符合「" + (keyword || contentKw) +
+      "」的文件（扫了 " + scanned + " 个文件）。";
+  }
+  return "找到 " + hits.length + " 个：\n" + hits.map(h => "- " + h).join("\n");
+}
+function toolOpenFile(args, cfg) {
+  const [p, err] = resolvePath(args.path || "", false, cfg);
+  if (!p) return err;
+  if (!fs.existsSync(p)) {
+    return "要打开的东西不存在：" + p + "，不会去桌面上瞎找图标。";
+  }
+  const paused = pausedMessage();
+  if (paused) return paused;
+  takeoverStep("按路径直达打开：" + p);
+  try {
+    const isDir = fs.statSync(p).isDirectory();
+    let command;
+    if (process.platform === "win32" && isDir) command = ["explorer.exe", p];
+    else if (process.platform === "win32") command = ["cmd", "/c", "start", "", p];
+    else if (process.platform === "darwin") command = ["open", p];
+    else command = ["xdg-open", p];
+    const proc = spawn(command[0], command.slice(1),
+      { detached: true, stdio: "ignore" });
+    proc.on("error", () => {});
+    proc.unref();
+  } catch (e) {
+    return "打开失败：" + p + "（" + e.message +
+      "）。可能是没有图形界面，或没装能打开它的程序。";
+  }
+  logComputerAction("open_file", "打开 " + p);
+  return "已按路径直达打开：" + p;
+}
+
 function toolRemember(args) {
   const content = String(args.content || "").trim();
   if (!content) return "没有要记的内容。";
@@ -736,16 +3043,440 @@ function htmlToText(html) {
     .replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'");
   return text.split("\n").map(s => s.trim()).filter(Boolean).join("\n");
 }
-async function toolFetchUrl(args) {
+async function toolFetchUrl(args, cfg) {
+  cfg = cfg || loadConfig();
   const url = String(args.url || "").trim();
   if (!/^https?:\/\//.test(url)) return "只支持 http/https 网址。";
+  if (!egressAllowed(url, cfg)) return egressError(url);
+  const maxChars = Math.max(500, Math.min(50000,
+    parseInt(args.max_chars, 10) || 8000));
   try {
     const resp = await httpRequest("GET", url, { "User-Agent": "OlaAgent/1.0" }, null, 15000);
     let text = resp.body.slice(0, 500000).toString("utf8");
     const head = text.slice(0, 5000).toLowerCase();
     if (head.includes("<html") || head.includes("<body")) text = htmlToText(text);
-    return text ? text.slice(0, 8000) : "（网页没有可读文本）";
+    return text ? text.slice(0, maxChars) : "（网页没有可读文本）";
   } catch (e) { return "抓取网页失败：" + e.message; }
+}
+function _htmlUnescape(t) {
+  return String(t || "").replace(/&amp;/g, "&").replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .replace(/&nbsp;/g, " ");
+}
+function parseDuckduckgoHtml(html, limit) {
+  limit = limit || 8;
+  const results = [];
+  const text = String(html || "");
+  const linkRe = /<a[^>]+class="[^"]*(?:result__a|result-link)[^"]*"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+  const snipRe = /class="[^"]*(?:result__snippet|result-snippet)[^"]*"[^>]*>([\s\S]*?)<\/(?:a|td|div)>/gi;
+  const snippets = [];
+  let sm;
+  while ((sm = snipRe.exec(text)) !== null) {
+    snippets.push(_htmlUnescape(sm[1].replace(/<[^>]+>/g, "")).trim());
+  }
+  let m, i = 0;
+  while ((m = linkRe.exec(text)) !== null && results.length < limit) {
+    let url = _htmlUnescape(m[1]);
+    const uddg = url.match(/[?&]uddg=([^&]+)/);
+    if (uddg) { try { url = decodeURIComponent(uddg[1]); } catch (_) {} }
+    if (url.startsWith("//")) url = "https:" + url;
+    const title = _htmlUnescape(m[2].replace(/<[^>]+>/g, "")).trim();
+    if (title && /^https?:/.test(url)) {
+      results.push({ title, url, snippet: snippets[i] || "" });
+    }
+    i++;
+  }
+  return results;
+}
+async function webSearch(query, limit, cfg) {
+  cfg = cfg || loadConfig();
+  query = String(query || "").trim();
+  limit = Math.max(1, Math.min(20, parseInt(limit, 10) || 8));
+  if (!query) return { ok: false, error: "搜索词不能为空", results: [] };
+  const provider = String(cfg.search_provider || "duckduckgo").toLowerCase();
+  try {
+    if (provider === "duckduckgo" || provider === "ddg" || provider === "free") {
+      const url = "https://lite.duckduckgo.com/lite/?q=" +
+        encodeURIComponent(query);
+      if (!egressAllowed(url, cfg)) return { ok: false, error: egressError(url), results: [] };
+      const resp = await httpRequest("GET", url,
+        { "User-Agent": "Mozilla/5.0 olaagent" }, null, 20000);
+      const results = parseDuckduckgoHtml(resp.body.toString("utf8"), limit);
+      return { ok: results.length > 0, provider, results,
+        error: results.length ? "" : "免费搜索没返回结果，换个词或配 Brave/Tavily Key" };
+    }
+    const key = cfg.search_api_key || "";
+    if (!key) return { ok: false, provider, results: [],
+      error: provider + " 搜索需要 API Key：config set search_api_key=<Key>，或 search_provider 改 duckduckgo 用免费源" };
+    if (provider === "brave") {
+      const url = "https://api.search.brave.com/res/v1/web/search?q=" +
+        encodeURIComponent(query) + "&count=" + limit;
+      if (!egressAllowed(url, cfg)) return { ok: false, error: egressError(url), results: [] };
+      const data = await getJson(url, { "X-Subscription-Token": key,
+        Accept: "application/json" }, 20000);
+      const results = (((data.web || {}).results) || []).map(r => ({
+        title: r.title || "", url: r.url || "", snippet: r.description || "" }));
+      return { ok: true, provider, results };
+    }
+    if (provider === "tavily") {
+      const url = "https://api.tavily.com/search";
+      if (!egressAllowed(url, cfg)) return { ok: false, error: egressError(url), results: [] };
+      const data = await postJson(url, { api_key: key, query,
+        max_results: limit });
+      const results = (data.results || []).map(r => ({
+        title: r.title || "", url: r.url || "", snippet: r.content || "" }));
+      return { ok: true, provider, results };
+    }
+    if (provider === "serpapi") {
+      const url = "https://serpapi.com/search.json?engine=google&q=" +
+        encodeURIComponent(query) + "&num=" + limit + "&api_key=" +
+        encodeURIComponent(key);
+      if (!egressAllowed(url, cfg)) return { ok: false, error: egressError(url), results: [] };
+      const data = await getJson(url, null, 20000);
+      const results = (data.organic_results || []).map(r => ({
+        title: r.title || "", url: r.link || "", snippet: r.snippet || "" }));
+      return { ok: true, provider, results };
+    }
+    if (provider === "custom") {
+      const base = String(cfg.search_base_url || "").replace(/\/+$/, "");
+      if (!base) return { ok: false, provider, results: [],
+        error: "自定义搜索要先配 search_base_url" };
+      const url = base + "?q=" + encodeURIComponent(query);
+      if (!egressAllowed(url, cfg)) return { ok: false, error: egressError(url), results: [] };
+      const data = await getJson(url, { Authorization: "Bearer " + key }, 20000);
+      const raw = data.results || data.items || [];
+      const results = raw.slice(0, limit).map(r => ({
+        title: r.title || "", url: r.url || r.link || "",
+        snippet: r.snippet || r.description || r.content || "" }));
+      return { ok: true, provider, results };
+    }
+    return { ok: false, provider, results: [],
+      error: "不认识的搜索源：" + provider + "（可选 duckduckgo/brave/tavily/serpapi/custom）" };
+  } catch (e) {
+    return { ok: false, provider, results: [], error: "搜索失败：" + e.message };
+  }
+}
+async function toolWebSearch(args, cfg) {
+  const out = await webSearch(args.query || "", args.limit, cfg);
+  if (!out.results.length) return out.error || "没搜到结果。";
+  return out.results.map((r, i) => (i + 1) + ". " + r.title + "\n   " +
+    r.url + (r.snippet ? "\n   " + r.snippet.slice(0, 200) : "")).join("\n");
+}
+// ---------- 媒体生成（图像 / TTS / 语音消息） ----------
+function _mediaBase(cfg, specific) {
+  return String(cfg[specific] || cfg.base_url || "https://api.openai.com/v1")
+    .replace(/\/+$/, "");
+}
+function _mediaKey(cfg, specific) { return cfg[specific] || cfg.api_key || ""; }
+async function _postJsonRaw(url, payload, headers, timeoutMs) {
+  const body = Buffer.from(JSON.stringify(payload), "utf8");
+  const resp = await httpRequest("POST", url, Object.assign(
+    { "Content-Type": "application/json", "Content-Length": body.length },
+    headers || {}), body, timeoutMs || 120000);
+  return resp;
+}
+async function toolGenerateImage(args, cfg) {
+  cfg = cfg || loadConfig();
+  const prompt = String(args.prompt || "").trim();
+  if (!prompt) return "图像描述不能为空。";
+  const key = _mediaKey(cfg, "image_api_key");
+  if (!key) return "还没配图像生成的 Key：在设置里填 image_api_key（或先配好主 API Key），模型 image_model 默认 dall-e-3。";
+  const base = _mediaBase(cfg, "image_base_url");
+  const url = base + "/images/generations";
+  if (!egressAllowed(url, cfg)) return egressError(url);
+  try {
+    const resp = await _postJsonRaw(url, {
+      model: args.model || cfg.image_model || "dall-e-3", prompt,
+      size: args.size || cfg.image_size || "1024x1024", n: 1,
+      response_format: "b64_json" },
+      { Authorization: "Bearer " + key });
+    const data = JSON.parse(resp.body.toString("utf8") || "{}");
+    const item = (data.data || [])[0] || {};
+    const dir = path.join(WORKSPACE, "images");
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, "image-" + Date.now() + ".png");
+    if (item.b64_json) fs.writeFileSync(file, Buffer.from(item.b64_json, "base64"));
+    else if (item.url) {
+      const dl = await httpRequest("GET", item.url, {}, null, 60000);
+      fs.writeFileSync(file, dl.body);
+    } else return "图像接口没返回图片：" + JSON.stringify(data).slice(0, 300);
+    logComputerAction("generate_image", "生成图片 " + file);
+    return "已生成图片：" + file;
+  } catch (e) { return "图像生成失败：" + e.message; }
+}
+async function toolTextToSpeech(args, cfg) {
+  cfg = cfg || loadConfig();
+  const text = String(args.text || "").trim();
+  if (!text) return "要朗读的文字不能为空。";
+  if ((cfg.tts_provider || "browser") === "browser" && !cfg.tts_api_key) {
+    return "当前是浏览器朗读模式，在仪表盘聊天里点朗读即可；要生成语音文件请配 tts_api_key（OpenAI 兼容 /audio/speech）。";
+  }
+  const key = _mediaKey(cfg, "tts_api_key");
+  if (!key) return "还没配 TTS Key：在设置里填 tts_api_key。";
+  const url = _mediaBase(cfg, "tts_base_url") + "/audio/speech";
+  if (!egressAllowed(url, cfg)) return egressError(url);
+  try {
+    const resp = await _postJsonRaw(url, {
+      model: args.model || cfg.tts_model || "tts-1",
+      voice: args.voice || cfg.tts_voice || "alloy", input: text },
+      { Authorization: "Bearer " + key });
+    if (resp.status < 200 || resp.status >= 300) {
+      return "TTS 接口返回 " + resp.status + "：" +
+        resp.body.toString("utf8").slice(0, 200);
+    }
+    const dir = path.join(WORKSPACE, "audio");
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, "voice-" + Date.now() + ".mp3");
+    fs.writeFileSync(file, resp.body);
+    return "已生成语音：" + file;
+  } catch (e) { return "语音合成失败：" + e.message; }
+}
+async function toolSendVoiceMessage(args, cfg) {
+  cfg = cfg || loadConfig();
+  let file = String(args.path || args.file || "");
+  if (!file || !fs.existsSync(file)) {
+    const made = await toolTextToSpeech(args, cfg);
+    const m = made.match(/已生成语音：(.+)$/);
+    if (!m) return made;
+    file = m[1].trim();
+  }
+  const channel = String(args.channel || "").toLowerCase();
+  try {
+    if (channel === "telegram" || (!channel && cfg.telegram_bot_token)) {
+      const chatId = args.chat_id || (cfg.telegram_allowed_chats || [])[0];
+      if (!chatId) return "Telegram 语音要给 chat_id（或先配对白名单）。";
+      await telegramSendVoice(cfg, chatId, file, args.caption || "");
+      return "语音已发到 Telegram：" + file;
+    }
+    if (cfg.feishu_app_id && args.chat_id) {
+      await feishuSendFile(cfg, args.chat_id, file);
+      return "语音文件已发到飞书：" + file;
+    }
+    return "语音已生成在 " + file + "；发到通道需配 Telegram（chat_id）或飞书机器人（chat_id）。";
+  } catch (e) { return "发语音失败：" + e.message; }
+}
+// ---------- docx/xlsx（零依赖 zip+XML） ----------
+const _CRC_TABLE = (() => {
+  const table = [];
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table.push(c >>> 0);
+  }
+  return table;
+})();
+function _crc32(buf) {
+  let c = 0xffffffff;
+  for (const b of buf) c = _CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+function zipWrite(file, entries) {
+  const locals = [], centrals = [];
+  let offset = 0;
+  for (const [name, content] of entries) {
+    const data = Buffer.isBuffer(content) ? content : Buffer.from(content, "utf8");
+    const compressed = zlib.deflateRawSync(data);
+    const nameBuf = Buffer.from(name, "utf8");
+    const crc = _crc32(data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6); local.writeUInt16LE(8, 8);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(compressed.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    locals.push(local, nameBuf, compressed);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0); central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6); central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(8, 10); central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(compressed.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt32LE(offset, 42);
+    centrals.push(central, nameBuf);
+    offset += local.length + nameBuf.length + compressed.length;
+  }
+  const centralBuf = Buffer.concat(centrals);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(centralBuf.length, 12); end.writeUInt32LE(offset, 16);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, Buffer.concat(locals.concat([centralBuf, end])));
+}
+function zipRead(file) {
+  const buf = fs.readFileSync(file);
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error("不是有效的 docx/xlsx（zip 结构不对）");
+  const count = buf.readUInt16LE(eocd + 10);
+  let pos = buf.readUInt32LE(eocd + 16);
+  const out = {};
+  for (let n = 0; n < count; n++) {
+    if (buf.readUInt32LE(pos) !== 0x02014b50) break;
+    const method = buf.readUInt16LE(pos + 10);
+    const compSize = buf.readUInt32LE(pos + 20);
+    const nameLen = buf.readUInt16LE(pos + 28);
+    const extraLen = buf.readUInt16LE(pos + 30);
+    const commentLen = buf.readUInt16LE(pos + 32);
+    const localOff = buf.readUInt32LE(pos + 42);
+    const name = buf.slice(pos + 46, pos + 46 + nameLen).toString("utf8");
+    const lNameLen = buf.readUInt16LE(localOff + 26);
+    const lExtraLen = buf.readUInt16LE(localOff + 28);
+    const dataStart = localOff + 30 + lNameLen + lExtraLen;
+    const comp = buf.slice(dataStart, dataStart + compSize);
+    out[name] = method === 8 ? zlib.inflateRawSync(comp) : comp;
+    pos += 46 + nameLen + extraLen + commentLen;
+  }
+  return out;
+}
+function _xmlEscape(t) {
+  return String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+function readDocx(file) {
+  const entries = zipRead(file);
+  const xml = (entries["word/document.xml"] || Buffer.alloc(0)).toString("utf8");
+  const paras = [];
+  for (const pm of xml.matchAll(/<w:p[\s>][\s\S]*?<\/w:p>/g)) {
+    const texts = [];
+    for (const tm of pm[0].matchAll(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g)) {
+      texts.push(_htmlUnescape(tm[1]));
+    }
+    paras.push(texts.join(""));
+  }
+  return paras.join("\n");
+}
+function writeDocx(file, text) {
+  const paras = String(text || "").split("\n").map(line =>
+    "<w:p><w:r><w:t xml:space=\"preserve\">" + _xmlEscape(line) +
+    "</w:t></w:r></w:p>").join("");
+  zipWrite(file, [
+    ["[Content_Types].xml", '<?xml version="1.0" encoding="UTF-8"?>' +
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Default Extension="xml" ContentType="application/xml"/>' +
+      '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'],
+    ["_rels/.rels", '<?xml version="1.0" encoding="UTF-8"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'],
+    ["word/document.xml", '<?xml version="1.0" encoding="UTF-8"?>' +
+      '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+      "<w:body>" + paras + "</w:body></w:document>"],
+  ]);
+  return file;
+}
+function _colLetters(idx) {
+  let out = "";
+  idx += 1;
+  while (idx > 0) { const r = (idx - 1) % 26; out = String.fromCharCode(65 + r) + out; idx = Math.floor((idx - 1) / 26); }
+  return out;
+}
+function _colIndex(letters) {
+  let n = 0;
+  for (const ch of letters) n = n * 26 + (ch.charCodeAt(0) - 64);
+  return n - 1;
+}
+function writeXlsx(file, rows) {
+  rows = Array.isArray(rows) ? rows : [];
+  const sheetRows = rows.map((row, ri) => {
+    const cells = (Array.isArray(row) ? row : [row]).map((v, ci) => {
+      const ref = _colLetters(ci) + (ri + 1);
+      if (typeof v === "number" && isFinite(v)) {
+        return '<c r="' + ref + '"><v>' + v + "</v></c>";
+      }
+      return '<c r="' + ref + '" t="inlineStr"><is><t>' +
+        _xmlEscape(v === null || v === undefined ? "" : v) + "</t></is></c>";
+    }).join("");
+    return '<row r="' + (ri + 1) + '">' + cells + "</row>";
+  }).join("");
+  zipWrite(file, [
+    ["[Content_Types].xml", '<?xml version="1.0" encoding="UTF-8"?>' +
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Default Extension="xml" ContentType="application/xml"/>' +
+      '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+      '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>'],
+    ["_rels/.rels", '<?xml version="1.0" encoding="UTF-8"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'],
+    ["xl/workbook.xml", '<?xml version="1.0" encoding="UTF-8"?>' +
+      '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ' +
+      'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+      '<sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>'],
+    ["xl/_rels/workbook.xml.rels", '<?xml version="1.0" encoding="UTF-8"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>'],
+    ["xl/worksheets/sheet1.xml", '<?xml version="1.0" encoding="UTF-8"?>' +
+      '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+      "<sheetData>" + sheetRows + "</sheetData></worksheet>"],
+  ]);
+  return file;
+}
+function readXlsx(file) {
+  const entries = zipRead(file);
+  const shared = [];
+  const ssXml = (entries["xl/sharedStrings.xml"] || Buffer.alloc(0)).toString("utf8");
+  for (const sim of ssXml.matchAll(/<si>([\s\S]*?)<\/si>/g)) {
+    const texts = [];
+    for (const tm of sim[1].matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)) texts.push(_htmlUnescape(tm[1]));
+    shared.push(texts.join(""));
+  }
+  const xml = (entries["xl/worksheets/sheet1.xml"] || Buffer.alloc(0)).toString("utf8");
+  const rows = [];
+  for (const rm of xml.matchAll(/<row[^>]*>([\s\S]*?)<\/row>/g)) {
+    const row = [];
+    for (const cm of rm[1].matchAll(/<c\s+([^>]*)>([\s\S]*?)<\/c>/g)) {
+      const attrs = cm[1], inner = cm[2];
+      const refM = attrs.match(/r="([A-Z]+)\d+"/);
+      const idx = refM ? _colIndex(refM[1]) : row.length;
+      while (row.length < idx) row.push("");
+      let value = "";
+      const isM = inner.match(/<is>[\s\S]*?<t[^>]*>([\s\S]*?)<\/t>/);
+      const vM = inner.match(/<v>([\s\S]*?)<\/v>/);
+      if (isM) value = _htmlUnescape(isM[1]);
+      else if (vM) {
+        value = /t="s"/.test(attrs) ? (shared[parseInt(vM[1], 10)] || "")
+          : (isNaN(Number(vM[1])) ? _htmlUnescape(vM[1]) : Number(vM[1]));
+      }
+      row[idx] = value;
+    }
+    rows.push(row);
+  }
+  return { Sheet1: rows };
+}
+function toolReadDocument(args, cfg) {
+  const [p, err] = resolvePath(args.path || "", false, cfg);
+  if (!p) return err;
+  if (!fs.existsSync(p)) return "文件不存在：" + p;
+  try {
+    if (/\.docx$/i.test(p)) return readDocx(p) || "（空文档）";
+    if (/\.xlsx$/i.test(p)) {
+      const data = readXlsx(p);
+      return Object.entries(data).map(([name, rows]) => "[" + name + "]\n" +
+        rows.map(r => r.join("\t")).join("\n")).join("\n");
+    }
+    return "只支持 .docx / .xlsx，文本文件用 read_file。";
+  } catch (e) { return "读取文档失败：" + e.message; }
+}
+function toolWriteDocument(args, cfg) {
+  const [p, err] = resolvePath(args.path || "", true, cfg);
+  if (!p) return err;
+  try {
+    if (/\.docx$/i.test(p)) { writeDocx(p, args.text || args.content || ""); }
+    else if (/\.xlsx$/i.test(p)) {
+      let rows = args.rows;
+      if (!Array.isArray(rows) && typeof args.text === "string") {
+        rows = args.text.split("\n").map(l => l.split(/\t|,/));
+      }
+      writeXlsx(p, rows || []);
+    } else return "只支持写 .docx / .xlsx。";
+    logComputerAction("write_document", "写入文档 " + p);
+    return "已写入文档：" + p;
+  } catch (e) { return "写入文档失败：" + e.message; }
 }
 function toolGetCurrentTime() {
   const now = new Date();
@@ -798,19 +3529,1488 @@ function toolListReminders() {
   if (!pending.length) return "目前没有待提醒的事项。";
   return pending.map(r => "- " + fmtTime(r.due_at).slice(0, 16) + "：" + r.text).join("\n");
 }
-function toolRunCommand(args) {
+
+// ---------- 电脑操控：命令 / 进程 / 桌面 / 自我更新（与 Python 版一致） ----------
+const BACKGROUND_PROCS = new Map();
+function toolRunCommand(args, cfg) {
   return new Promise(resolve => {
     const command = String(args.command || "").trim();
     if (!command) { resolve("命令是空的。"); return; }
-    exec(command, { cwd: WORKSPACE, timeout: 30000, maxBuffer: 4 * 1024 * 1024 },
+    let cwd = WORKSPACE;
+    if (args.cwd) {
+      const [p, err] = resolvePath(args.cwd, false, cfg);
+      if (!p) { resolve(err); return; }
+      if (!fs.existsSync(p) || !fs.statSync(p).isDirectory()) {
+        resolve("工作目录不存在：" + p); return;
+      }
+      cwd = p;
+    }
+    let timeout = parseFloat(args.timeout || 60);
+    if (isNaN(timeout)) timeout = 60;
+    timeout = Math.max(1, Math.min(timeout, 1800));
+    const { spawn } = require("child_process");
+    if (args.background) {
+      try {
+        const proc = spawn(command, { shell: true, cwd, detached: true,
+          stdio: "ignore" });
+        proc.unref();
+        BACKGROUND_PROCS.set(proc.pid,
+          { command, started_at: Date.now() / 1000, proc });
+        logComputerAction("run_command",
+          "后台运行命令：" + command.slice(0, 120) + "（pid " + proc.pid + "）");
+        resolve("已在后台启动（进程号 pid " + proc.pid + "）：" + command +
+          "\n用 list_processes 看它还在不在，kill_process 可以结束它。");
+      } catch (e) { resolve("后台启动失败：" + e.message); }
+      return;
+    }
+    exec(command, { cwd, timeout: timeout * 1000, maxBuffer: 4 * 1024 * 1024 },
       (err, stdout, stderr) => {
-        if (err && err.killed) { resolve("命令超时（超过30秒）已停止。"); return; }
-        let result = ((stdout || "") + (stderr && stderr.trim() ? "\n[错误输出]\n" + stderr : "")).trim();
-        if (err && typeof err.code === "number" && err.code !== 0) result += "\n[退出码 " + err.code + "]";
+        if (err && err.killed) {
+          logComputerAction("run_command", "运行命令超时：" + command.slice(0, 160), false);
+          resolve("命令超时（超过 " + timeout + " 秒）已停止。需要跑更久就把 " +
+            "timeout 设大，或用 background=true 后台运行。");
+          return;
+        }
+        let result = ((stdout || "") +
+          (stderr && stderr.trim() ? "\n[错误输出]\n" + stderr : "")).trim();
+        if (err && typeof err.code === "number" && err.code !== 0) {
+          result += "\n[退出码 " + err.code + "]";
+        }
+        logComputerAction("run_command", "运行命令：" + command.slice(0, 160),
+          !(err && err.code));
         resolve((result || "（命令执行完了，没有输出）").slice(0, 8000));
       });
   });
 }
+function toolListProcesses(args) {
+  const keyword = String(args.keyword || "").trim().toLowerCase();
+  const lines = [];
+  for (const [pid, info] of BACKGROUND_PROCS) {
+    const running = info.proc.exitCode === null && !info.proc.killed;
+    lines.push("- [我后台启动的] pid " + pid + " " +
+      (running ? "运行中" : "已结束") + "：" + info.command.slice(0, 120));
+  }
+  const { execFileSync } = require("child_process");
+  try {
+    let parsed = [];
+    if (process.platform === "win32") {
+      const out = execFileSync("tasklist", ["/fo", "csv", "/nh"],
+        { timeout: 20000 }).toString("utf8");
+      for (const row of out.split("\n")) {
+        const parts = row.split('","').map(c => c.replace(/^"|"$/g, "").trim());
+        if (parts.length >= 2) parsed.push([parts[0], parts[1]]);
+      }
+    } else {
+      const out = execFileSync("ps", ["-eo", "pid,comm"],
+        { timeout: 20000 }).toString("utf8");
+      for (const row of out.split("\n").slice(1)) {
+        const m = row.trim().match(/^(\d+)\s+(.+)$/);
+        if (m) parsed.push([m[2], m[1]]);
+      }
+    }
+    let shown = 0;
+    for (const [name, pid] of parsed) {
+      if (keyword && !name.toLowerCase().includes(keyword)) continue;
+      lines.push("- pid " + pid + " " + name);
+      if (++shown >= 80) { lines.push("…（还有更多，用 keyword 缩小范围）"); break; }
+    }
+  } catch (e) {
+    lines.push("（系统进程列表读取失败：" + e.message + "）");
+  }
+  return lines.length ? lines.join("\n") : "没有找到进程。";
+}
+function toolKillProcess(args) {
+  const pid = parseInt(args.pid, 10);
+  if (isNaN(pid)) return "没说要结束哪个进程（给 pid 数字，先用 list_processes 查）。";
+  if (pid <= 1 || pid === process.pid) {
+    return "已拦截：不能结束系统关键进程或我自己（pid " + pid + "）。";
+  }
+  const info = BACKGROUND_PROCS.get(pid);
+  BACKGROUND_PROCS.delete(pid);
+  try {
+    if (info && info.proc.exitCode === null) info.proc.kill();
+    else process.kill(pid, "SIGTERM");
+  } catch (e) {
+    if (e.code === "ESRCH") return "进程 " + pid + " 已经不在了。";
+    if (e.code === "EPERM") return "没有权限结束进程 " + pid + "（可能是系统进程）。";
+    return "结束进程失败：" + e.message;
+  }
+  logComputerAction("kill_process", "结束进程 pid " + pid);
+  return "已结束进程 pid " + pid + "。";
+}
+
+const IS_WIN = process.platform === "win32";
+const IS_MAC = process.platform === "darwin";
+function hasDisplay() {
+  return IS_WIN || IS_MAC || !!(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
+}
+function noGui(what) {
+  return "现在没有可用的图形桌面，" + what + "做不了。常见原因：在服务器/远程" +
+    "无桌面环境里运行，或还没登录桌面。请在你自己的电脑桌面上运行 olaagent，" +
+    "或先用文件/命令工具完成同样的事。";
+}
+function runSync(cmd, argv, timeout) {
+  const { execFileSync } = require("child_process");
+  try {
+    const out = execFileSync(cmd, argv, { timeout: timeout || 30000 });
+    return [0, out.toString("utf8").trim(), ""];
+  } catch (e) {
+    return [e.status || 1,
+      (e.stdout || "").toString("utf8").trim(),
+      (e.stderr || "").toString("utf8").trim() || e.message];
+  }
+}
+function powershell(script, timeout) {
+  return runSync("powershell",
+    ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], timeout);
+}
+function whichSync(name) {
+  const [rc] = runSync(IS_WIN ? "where" : "which", [name], 5000);
+  return rc === 0;
+}
+// ---------- 可靠电脑接管（与 Python core/takeover.py + tools/desktop.py 一致） ----------
+// 原则：能用路径/程序名直达就不点图标；必须点击时才走视觉定位，
+// 并把当前步骤、鼠标位置和目标同步到仪表盘/客户端，用户可随时暂停。
+const TAKEOVER_FILE = path.join(DATA_DIR, "takeover.json");
+const APP_ALIASES = {
+  "记事本": "notepad", "计算器": "calc", "画图": "mspaint",
+  "文件资源管理器": "explorer", "资源管理器": "explorer",
+  "微信": "WeChat", "飞书": "Feishu", "钉钉": "DingTalk",
+};
+function defaultTakeoverState() {
+  return { active: false, paused: false, step: "空闲", mouse: null,
+    target: null, screenshot: "", last_result: "", updated_at: 0 };
+}
+function takeoverState() {
+  const data = loadJson(TAKEOVER_FILE, {});
+  const state = defaultTakeoverState();
+  if (data && typeof data === "object" && !Array.isArray(data)) {
+    for (const k of Object.keys(state)) {
+      if (k in data) state[k] = data[k];
+    }
+  }
+  return state;
+}
+function updateTakeover(changes) {
+  const state = takeoverState();
+  Object.assign(state, changes || {});
+  state.updated_at = Date.now() / 1000;
+  try { saveJson(TAKEOVER_FILE, state); } catch (_) {}
+  return state;
+}
+function setTakeoverStep(step, activeOrOpts, mouse, target, screenshot,
+                         lastResult) {
+  const opts = (activeOrOpts && typeof activeOrOpts === "object")
+    ? activeOrOpts : { active: activeOrOpts, mouse, target, screenshot,
+        last_result: lastResult };
+  const changes = { step: String(step).slice(0, 300),
+    active: opts.active === undefined ? true : !!opts.active };
+  if (opts.mouse !== undefined && opts.mouse !== null) changes.mouse = opts.mouse;
+  if (opts.target !== undefined && opts.target !== null) {
+    changes.target = opts.target;
+  }
+  if (opts.screenshot !== undefined && opts.screenshot !== null) {
+    changes.screenshot = String(opts.screenshot);
+  }
+  const lr = opts.last_result !== undefined ? opts.last_result : opts.lastResult;
+  if (lr !== undefined && lr !== null) {
+    changes.last_result = String(lr).slice(0, 500);
+  }
+  return updateTakeover(changes);
+}
+function pauseTakeover() {
+  return updateTakeover({ paused: true, active: false,
+    step: "已暂停，用户已接管回来" });
+}
+function resumeTakeover() {
+  return updateTakeover({ paused: false, active: true,
+    step: "已恢复接管，等待下一步" });
+}
+function stopTakeover() {
+  return updateTakeover({ paused: false, active: false, step: "已停止接管",
+    target: null });
+}
+function pausedMessage() {
+  try {
+    if (takeoverState().paused) {
+      return "电脑接管已暂停（用户已接管回来），我先停手。" +
+        "在仪表盘/客户端「电脑」页点「恢复接管」后我再继续。";
+    }
+  } catch (_) {}
+  return "";
+}
+function takeoverStep(step, opts) {
+  try { return setTakeoverStep(step, opts); } catch (_) { return null; }
+}
+function mapScreenshotPoint(x, y, shotWidth, shotHeight, screenWidth,
+                            screenHeight, originX, originY,
+                            coordinateSpace, dpiScale) {
+  if (x && typeof x === "object") {
+    const o = x;
+    y = o.y; shotWidth = o.shotWidth ?? o.shot_width ?? o.width;
+    shotHeight = o.shotHeight ?? o.shot_height ?? o.height;
+    screenWidth = o.screenWidth ?? o.screen_width;
+    screenHeight = o.screenHeight ?? o.screen_height;
+    originX = o.originX ?? o.origin_x; originY = o.originY ?? o.origin_y;
+    coordinateSpace = o.coordinateSpace ?? o.coordinate_space;
+    dpiScale = o.dpiScale ?? o.dpi_scale; x = o.x;
+  }
+  const nx = parseFloat(x), ny = parseFloat(y);
+  const sw = parseFloat(shotWidth), sh = parseFloat(shotHeight);
+  const tw = parseFloat(screenWidth), th = parseFloat(screenHeight);
+  const scale = parseFloat(dpiScale || 1.0);
+  if ([nx, ny, sw, sh, tw, th, scale].some(v => isNaN(v))) {
+    throw new Error("坐标或屏幕尺寸不是数字");
+  }
+  if (Math.min(sw, sh, tw, th, scale) <= 0) {
+    throw new Error("截图/屏幕尺寸必须大于 0");
+  }
+  const space = String(coordinateSpace || "pixel").toLowerCase();
+  let rx, ry;
+  if (["normalized", "ratio", "fraction"].includes(space)) {
+    rx = nx; ry = ny;
+  } else if (["per_mille", "permille", "1000"].includes(space)) {
+    rx = nx / 1000.0; ry = ny / 1000.0;
+  } else {
+    rx = nx / sw; ry = ny / sh;
+  }
+  if (!(rx >= -0.05 && rx <= 1.05 && ry >= -0.05 && ry <= 1.05)) {
+    throw new Error("定位坐标超出截图范围");
+  }
+  rx = Math.min(1.0, Math.max(0.0, rx));
+  ry = Math.min(1.0, Math.max(0.0, ry));
+  return {
+    x: Math.round(parseFloat(originX || 0) + rx * tw / scale),
+    y: Math.round(parseFloat(originY || 0) + ry * th / scale),
+    ratio_x: rx, ratio_y: ry,
+  };
+}
+function parseVisionJson(text) {
+  if (text && typeof text === "object" && !Array.isArray(text)) return text;
+  let raw = String(text || "").trim();
+  raw = raw.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  const candidates = [raw];
+  const m = raw.match(/\{[\s\S]*\}/);
+  if (m) candidates.push(m[0]);
+  for (const candidate of candidates) {
+    try {
+      const data = JSON.parse(candidate);
+      if (data && typeof data === "object" && !Array.isArray(data)) return data;
+    } catch (_) {}
+  }
+  return null;
+}
+function normalizeOpenPlatform(platform) {
+  const p = String(platform || "").trim().toLowerCase();
+  if (["win", "win32", "windows"].includes(p)) return "win";
+  if (["mac", "darwin", "macos", "osx"].includes(p)) return "mac";
+  if (p) return "linux";
+  return IS_WIN ? "win" : IS_MAC ? "mac" : "linux";
+}
+function directOpenPlan(target, cfg, platform, exists, isDir) {
+  // 纯函数：生成「直达打开」计划。exists/isDir 可注入供跨平台测试。
+  if (cfg && typeof cfg === "object" &&
+      (cfg.platform !== undefined || cfg.exists !== undefined ||
+       cfg.isDir !== undefined || cfg.is_dir !== undefined || cfg.cfg)) {
+    if (platform === undefined) platform = cfg.platform;
+    if (exists === undefined) exists = cfg.exists;
+    if (isDir === undefined) isDir = cfg.isDir !== undefined ? cfg.isDir : cfg.is_dir;
+    cfg = cfg.cfg || cfg;
+  }
+  const raw = String(target || "").trim().replace(/^"+|"+$/g, "").trim();
+  if (!raw) {
+    return { ok: false,
+      error: "没说要打开什么（给文件夹/文件路径、程序名或网址）。" };
+  }
+  const plat = normalizeOpenPlatform(platform);
+  if (/^https?:\/\//i.test(raw)) {
+    const command = plat === "win" ? ["cmd", "/c", "start", "", raw]
+      : plat === "mac" ? ["open", raw] : ["xdg-open", raw];
+    return { ok: true, kind: "url", method: "default_browser", command,
+      path: raw, window_title: "",
+      description: "用默认浏览器直达打开网址 " + raw };
+  }
+  const firstSeg = raw.split(/[\\/]/)[0];
+  const looksPath = raw.includes("/") || raw.includes("\\") ||
+    raw.startsWith("~") ||
+    ["桌面", "文档", "下载", "图片", "音乐", "视频", "主页",
+     "Desktop", "Documents", "Downloads", "Pictures",
+     "Music", "Videos", "workspace"].includes(firstSeg);
+  let resolved = null, pathError = "";
+  if (/^[a-zA-Z]:[\\/]/.test(raw) || raw.startsWith("\\\\")) {
+    // Windows 绝对路径：计划生成不依赖当前宿主系统（真机上就是本机路径）。
+    resolved = raw;
+  } else {
+    try {
+      const [candidate, err] = resolvePath(raw, false, cfg || undefined);
+      if (candidate) resolved = candidate;
+      pathError = err || "";
+    } catch (e) { pathError = e.message; }
+  }
+  const existsFn = typeof exists === "function" ? exists
+    : exists !== undefined ? () => !!exists : p => fs.existsSync(p);
+  const isDirFn = typeof isDir === "function" ? isDir
+    : isDir !== undefined ? () => !!isDir
+    : p => { try { return fs.statSync(p).isDirectory(); } catch (_) {
+        return false; } };
+  let pathExists = false, pathIsDir = false;
+  if (resolved) {
+    try { pathExists = !!existsFn(resolved); } catch (_) {}
+    try { pathIsDir = !!isDirFn(resolved); } catch (_) {}
+  }
+  if (resolved && (pathExists || looksPath)) {
+    if (looksPath && !pathExists) {
+      return { ok: false, kind: "path", path: String(resolved),
+        error: "要打开的位置不存在：" + resolved +
+          "。先确认名字/路径，我不会去桌面上瞎找图标。" };
+    }
+    const kind = pathIsDir ? "folder" : "file";
+    const p = String(resolved);
+    let command, method;
+    if (plat === "win") {
+      command = kind === "folder" ? ["explorer.exe", p]
+        : ["cmd", "/c", "start", "", p];
+      method = kind === "folder" ? "explorer_path" : "default_program";
+    } else if (plat === "mac") {
+      command = ["open", p]; method = "open_path";
+    } else {
+      command = ["xdg-open", p]; method = "xdg_open_path";
+    }
+    const base = p.split(/[\\/]/).filter(Boolean).pop() || p;
+    return { ok: true, kind, method, command, path: p, window_title: base,
+      description: "按路径直达打开" + (kind === "folder" ? "文件夹" : "文件") +
+        "：" + p };
+  }
+  if (looksPath && pathError) {
+    return { ok: false, kind: "path", error: pathError };
+  }
+  let app = APP_ALIASES[raw] || raw;
+  if (raw === "浏览器") app = plat === "win" ? "msedge" : "xdg-open";
+  if (raw === "终端") {
+    app = plat === "win" ? "cmd" : plat === "mac" ? "Terminal"
+      : "x-terminal-emulator";
+  }
+  let command, method;
+  if (plat === "win") {
+    command = ["cmd", "/c", "start", "", app]; method = "start_program";
+  } else if (plat === "mac") {
+    command = ["open", "-a", app]; method = "open_app";
+  } else {
+    command = [app]; method = "exec_program";
+  }
+  return { ok: true, kind: "app", method, command, path: app,
+    window_title: raw,
+    description: "按程序名直达启动：" + app + "（不点桌面图标）" };
+}
+function sleepSync(ms) {
+  const n = Math.max(0, Math.round(ms || 0));
+  if (!n) return;
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, n);
+  } catch (_) {
+    const end = Date.now() + n;
+    while (Date.now() < end) { /* 同步等待兜底 */ }
+  }
+}
+function xdotool(argv) {
+  if (!whichSync("xdotool")) return null;
+  return runSync("xdotool", argv);
+}
+function pngDimensions(file) {
+  try {
+    const fd = fs.openSync(file, "r");
+    const head = Buffer.alloc(24);
+    const read = fs.readSync(fd, head, 0, 24, 0);
+    fs.closeSync(fd);
+    if (read >= 24 &&
+        head.slice(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47,
+          0x0d, 0x0a, 0x1a, 0x0a])) &&
+        head.slice(12, 16).toString("ascii") === "IHDR") {
+      return [head.readUInt32BE(16), head.readUInt32BE(20)];
+    }
+  } catch (_) {}
+  return [0, 0];
+}
+function screenGeometry() {
+  try {
+    if (IS_WIN) {
+      const script =
+        "Add-Type -AssemblyName System.Windows.Forms; " +
+        "$b=[System.Windows.Forms.SystemInformation]::VirtualScreen; " +
+        "$dpi=96; try { Add-Type @'\n" +
+        "using System; using System.Runtime.InteropServices;\n" +
+        "public class Dpi { [DllImport(\"user32.dll\")] " +
+        "public static extern uint GetDpiForSystem(); }\n'@; " +
+        "$dpi=[Dpi]::GetDpiForSystem() } catch {}; " +
+        "Write-Output \"$($b.X),$($b.Y),$($b.Width),$($b.Height),$dpi\"";
+      const [rc, out] = powershell(script);
+      const parts = out.split(",").map(v => parseFloat(v));
+      if (rc === 0 && parts.length === 5 && parts.every(v => !isNaN(v))) {
+        return { origin_x: Math.trunc(parts[0]),
+          origin_y: Math.trunc(parts[1]), width: Math.trunc(parts[2]),
+          height: Math.trunc(parts[3]), dpi: parts[4],
+          dpi_scale: parts[4] / 96.0 };
+      }
+    } else if (IS_MAC) {
+      const [rc, out] = runSync("osascript", ["-e",
+        'tell application "Finder" to get bounds of window of desktop']);
+      const nums = (out.match(/-?\d+(?:\.\d+)?/g) || []).map(Number);
+      if (rc === 0 && nums.length >= 4) {
+        return { origin_x: Math.trunc(nums[0]),
+          origin_y: Math.trunc(nums[1]),
+          width: Math.trunc(nums[2] - nums[0]),
+          height: Math.trunc(nums[3] - nums[1]), dpi: 72, dpi_scale: 1.0 };
+      }
+    } else {
+      const r = xdotool(["getdisplaygeometry"]);
+      if (r && r[0] === 0) {
+        const [w, h] = r[1].split(/\s+/).slice(0, 2).map(v => parseInt(v, 10));
+        if (w && h) {
+          return { origin_x: 0, origin_y: 0, width: w, height: h,
+            dpi: 96, dpi_scale: 1.0 };
+        }
+      }
+    }
+  } catch (_) {}
+  return {};
+}
+function downscalePng(file, maxWidth) {
+  const [width] = pngDimensions(file);
+  if (!width || width <= maxWidth) return file;
+  try {
+    if (IS_WIN) {
+      const esc = String(file).replace(/'/g, "''");
+      const script =
+        "Add-Type -AssemblyName System.Drawing; " +
+        "$img=[System.Drawing.Image]::FromFile('" + esc + "'); " +
+        "$h=[int]($img.Height*" + maxWidth + "/$img.Width); " +
+        "$bmp=New-Object System.Drawing.Bitmap " + maxWidth + ",$h; " +
+        "$g=[System.Drawing.Graphics]::FromImage($bmp); " +
+        "$g.DrawImage($img,0,0," + maxWidth + ",$h); $img.Dispose(); " +
+        "$bmp.Save('" + esc + "',[System.Drawing.Imaging.ImageFormat]::Png); " +
+        "$g.Dispose(); $bmp.Dispose()";
+      powershell(script);
+    } else if (IS_MAC && whichSync("sips")) {
+      runSync("sips", ["--resampleWidth", String(maxWidth), String(file)]);
+    } else if (whichSync("convert")) {
+      runSync("convert", [String(file), "-resize", maxWidth + "x",
+        String(file)]);
+    }
+  } catch (_) {}
+  return file;
+}
+function captureScreen(maxWidth, live) {
+  if (maxWidth && typeof maxWidth === "object") {
+    live = maxWidth.live;
+    maxWidth = maxWidth.maxWidth ?? maxWidth.max_width ?? 0;
+  }
+  maxWidth = parseInt(maxWidth, 10) || 0;
+  if (!hasDisplay()) return { error: noGui("截图") };
+  const shots = path.join(WORKSPACE, "screenshots");
+  fs.mkdirSync(shots, { recursive: true });
+  const now = new Date();
+  const pad = n => String(n).padStart(2, "0");
+  const stamp = now.getFullYear() + pad(now.getMonth() + 1) +
+    pad(now.getDate()) + "-" + pad(now.getHours()) + pad(now.getMinutes()) +
+    pad(now.getSeconds()) + "-" + (Date.now() % 1000);
+  const dest = path.join(shots, live ? "screen-live.png"
+    : "screen-" + stamp + ".png");
+  try {
+    if (IS_WIN) {
+      const script =
+        "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; " +
+        "$b=[System.Windows.Forms.SystemInformation]::VirtualScreen; " +
+        "$bmp=New-Object System.Drawing.Bitmap $b.Width,$b.Height; " +
+        "$g=[System.Drawing.Graphics]::FromImage($bmp); " +
+        "$g.CopyFromScreen($b.X,$b.Y,0,0,$bmp.Size); " +
+        "$bmp.Save('" + dest.replace(/'/g, "''") +
+        "',[System.Drawing.Imaging.ImageFormat]::Png); " +
+        "$g.Dispose(); $bmp.Dispose()";
+      const [rc, out, err] = powershell(script);
+      if (rc !== 0 || !fs.existsSync(dest)) {
+        return { error: "截图失败：" + (err || out || "PowerShell 没返回") };
+      }
+    } else if (IS_MAC) {
+      const [rc, out, err] = runSync("screencapture", ["-x", dest]);
+      if (rc !== 0 || !fs.existsSync(dest)) {
+        return { error: "截图失败：" + (err || out) +
+          "（可能要在系统设置里给终端开屏幕录制权限）" };
+      }
+    } else {
+      let done = false;
+      for (const cmd of [["scrot", dest],
+                         ["import", "-window", "root", dest],
+                         ["gnome-screenshot", "-f", dest]]) {
+        if (whichSync(cmd[0])) {
+          const [rc] = runSync(cmd[0], cmd.slice(1));
+          done = rc === 0 && fs.existsSync(dest);
+          if (done) break;
+        }
+      }
+      if (!done) {
+        return { error: "截图失败：这台 Linux 没装截图工具。" +
+          "装一个就行：sudo apt install scrot" };
+      }
+    }
+  } catch (e) { return { error: "截图失败：" + e.message }; }
+  if (maxWidth) downscalePng(dest, maxWidth);
+  const [width, height] = pngDimensions(dest);
+  let screen = screenGeometry();
+  if ((!screen || !screen.width) && width) {
+    screen = { origin_x: 0, origin_y: 0, width, height,
+      dpi: 96, dpi_scale: 1.0 };
+  }
+  try {
+    saveJson(path.join(DATA_DIR, "last_screenshot.json"),
+      { path: dest, ts: Date.now() / 1000, width, height, screen });
+  } catch (_) {}
+  takeoverStep("已截图 " + width + "x" + height, { screenshot: dest });
+  return { path: dest, width, height, screen };
+}
+function toolScreenshotScreen() {
+  const result = captureScreen();
+  if (result.error) return result.error;
+  logComputerAction("screenshot_screen",
+    "全屏截图 " + path.basename(result.path));
+  return "已截图（" + result.width + "x" + result.height + "），保存在 " +
+    result.path + "。仪表盘「电脑」页能实时预览。";
+}
+function winMouseScript(actions) {
+  // actions: [{x,y,flag,delayMs}] 用 user32 P/Invoke 一次完成
+  const lines = actions.map(a =>
+    (a.x !== null && a.x !== undefined
+      ? "[W]::SetCursorPos(" + Math.round(a.x) + "," + Math.round(a.y) + "); "
+      : "") +
+    (a.flag ? "[W]::mouse_event(" + a.flag + ",0,0,0,0); " : "") +
+    (a.delayMs ? "Start-Sleep -Milliseconds " + Math.round(a.delayMs) + "; "
+      : "")).join("");
+  return "Add-Type @'\nusing System; using System.Runtime.InteropServices;\n" +
+    "public class W { [DllImport(\"user32.dll\")] public static extern bool " +
+    "SetCursorPos(int x,int y); [DllImport(\"user32.dll\")] public static " +
+    "extern void mouse_event(uint f,uint dx,uint dy,uint d,IntPtr e); }\n'@; " +
+    lines;
+}
+const MOUSE_FLAGS = { left_down: 0x0002, left_up: 0x0004, right_down: 0x0008,
+  right_up: 0x0010, middle_down: 0x0020, middle_up: 0x0040 };
+function mousePosition() {
+  try {
+    if (IS_WIN) {
+      const [rc, out] = powershell(
+        "Add-Type -AssemblyName System.Windows.Forms; " +
+        "$p=[System.Windows.Forms.Cursor]::Position; " +
+        "Write-Output \"$($p.X),$($p.Y)\"");
+      const nums = (out.match(/-?\d+/g) || []).map(Number);
+      if (rc === 0 && nums.length >= 2) return { x: nums[0], y: nums[1] };
+    } else if (IS_MAC) {
+      const [rc, out] = runSync("osascript", ["-e",
+        'tell application "System Events" to get position of mouse']);
+      const nums = (out.match(/-?\d+/g) || []).map(Number);
+      if (rc === 0 && nums.length >= 2) return { x: nums[0], y: nums[1] };
+    } else {
+      const r = xdotool(["getmouselocation", "--shell"]);
+      if (r && r[0] === 0) {
+        const vals = {};
+        for (const m of r[1].matchAll(/([XY])=(-?\d+)/g)) vals[m[1]] = +m[2];
+        if ("X" in vals && "Y" in vals) return { x: vals.X, y: vals.Y };
+      }
+    }
+  } catch (_) {}
+  return null;
+}
+let _mouseCache = { ts: 0, pos: null };
+function mousePositionCached() {
+  if (Date.now() - _mouseCache.ts < 800) return _mouseCache.pos;
+  const pos = mousePosition();
+  _mouseCache = { ts: Date.now(), pos };
+  return pos;
+}
+function rawMouseMove(x, y) {
+  x = Math.round(x); y = Math.round(y);
+  if (IS_WIN) {
+    const [rc, out, err] = powershell(winMouseScript([{ x, y, flag: 0 }]));
+    return rc === 0 ? "" : "移动鼠标失败：" + (err || out);
+  }
+  if (IS_MAC) {
+    const [rc, out, err] = runSync("osascript", ["-e",
+      'tell application "System Events" to set position of mouse to {' +
+      x + ", " + y + "}"]);
+    return rc === 0 ? ""
+      : "移动鼠标失败：" + (err || out) + "（macOS 可能需要辅助功能权限）";
+  }
+  const r = xdotool(["mousemove", String(x), String(y)]);
+  if (!r) return "移动鼠标失败：这台 Linux 没装 xdotool（sudo apt install xdotool）。";
+  return r[0] === 0 ? "" : "移动鼠标失败：" + (r[2] || r[1]);
+}
+function smoothMouseMove(x, y, duration, label) {
+  if (x && typeof x === "object") {
+    label = x.label; duration = x.duration; y = x.y; x = x.x;
+  }
+  x = Math.round(parseFloat(x)); y = Math.round(parseFloat(y));
+  duration = parseFloat(duration) || 0.45;
+  label = String(label || "");
+  const start = mousePosition() || { x, y };
+  const steps = Math.max(8, Math.min(40, Math.trunc(duration / 0.016)));
+  const points = [];
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    const ease = t * t * (3 - 2 * t);
+    points.push({ x: Math.round(start.x + (x - start.x) * ease),
+      y: Math.round(start.y + (y - start.y) * ease) });
+  }
+  const stepText = "鼠标平滑移动到 (" + x + ", " + y + ")" +
+    (label ? "：" + label : "");
+  const target = label ? { x, y, label } : undefined;
+  if (IS_WIN) {
+    // 一次 PowerShell 脚本内分步 SetCursorPos，避免多次起进程。
+    takeoverStep(stepText, { mouse: start, target });
+    const delayMs = Math.max(8, Math.round(duration * 1000 / steps));
+    const actions = points.map((p, i) => ({
+      x: p.x, y: p.y, flag: 0,
+      delayMs: i < points.length - 1 ? delayMs : 0 }));
+    const [rc, out, err] = powershell(winMouseScript(actions));
+    if (rc !== 0) return "移动鼠标失败：" + (err || out);
+    takeoverStep(stepText, { mouse: { x, y }, target });
+    return "";
+  }
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i];
+    const err = rawMouseMove(p.x, p.y);
+    if (err) return err;
+    if (i === points.length - 1 || (i + 1) % 6 === 0) {
+      takeoverStep("鼠标平滑移动到 (" + p.x + ", " + p.y + ")" +
+        (label ? "：" + label : ""), { mouse: p, target });
+    }
+    if (i < points.length - 1) {
+      sleepSync(Math.max(8, duration * 1000 / steps));
+    }
+  }
+  return "";
+}
+function toolMouseMove(args) {
+  const { x, y } = args;
+  if (x === undefined || x === null || y === undefined || y === null) {
+    return "没说鼠标移到哪（给 x、y 坐标）。";
+  }
+  const paused = pausedMessage();
+  if (paused) return paused;
+  if (!hasDisplay()) return noGui("移动鼠标");
+  try {
+    let err;
+    if (args.smooth === false) {
+      err = rawMouseMove(x, y);
+      if (!err) {
+        takeoverStep("鼠标移到 (" + Math.round(x) + ", " + Math.round(y) + ")",
+          { mouse: { x: Math.round(x), y: Math.round(y) },
+            target: args.label ? { x: Math.round(x), y: Math.round(y),
+              label: String(args.label) } : undefined });
+      }
+    } else {
+      err = smoothMouseMove(x, y, args.duration ?? 0.45,
+        String(args.label || ""));
+    }
+    if (err) return err;
+  } catch (e) { return "移动鼠标失败：" + e.message; }
+  logComputerAction("mouse_move", "鼠标移到 (" + x + ", " + y + ")");
+  return "鼠标已移到 (" + x + ", " + y + ")。";
+}
+function clickAtCurrent(button, clicks) {
+  try {
+    if (IS_WIN) {
+      const actions = [];
+      for (let i = 0; i < clicks; i++) {
+        actions.push({ flag: MOUSE_FLAGS[button + "_down"], delayMs: 50 });
+        actions.push({ flag: MOUSE_FLAGS[button + "_up"], delayMs: 80 });
+      }
+      const [rc, out, err] = powershell(winMouseScript(actions));
+      if (rc !== 0) return "点击失败：" + (err || out);
+      return "";
+    }
+    if (IS_MAC) {
+      const pos = mousePosition();
+      if (!pos) return "macOS 点击需要先给 x、y 坐标定位。";
+      for (let i = 0; i < clicks; i++) {
+        const [rc, out, err] = runSync("osascript", ["-e",
+          'tell application "System Events" to click at {' +
+          pos.x + ", " + pos.y + "}"]);
+        if (rc !== 0) {
+          return "点击失败：" + (err || out) +
+            "（macOS 可能需要辅助功能权限）";
+        }
+      }
+      return "";
+    }
+    const btn = { left: "1", middle: "2", right: "3" }[button];
+    const r = xdotool(["click", "--repeat", String(clicks), btn]);
+    if (!r) return "点击失败：这台 Linux 没装 xdotool（sudo apt install xdotool）。";
+    if (r[0] !== 0) return "点击失败：" + (r[2] || r[1]);
+    return "";
+  } catch (e) { return "点击失败：" + e.message; }
+}
+function toolMouseClick(args) {
+  let { x, y } = args;
+  let button = String(args.button || "left").toLowerCase();
+  if (!["left", "right", "middle"].includes(button)) button = "left";
+  const clicks = args.double ? 2 : 1;
+  const paused = pausedMessage();
+  if (paused) return paused;
+  if (!hasDisplay()) return noGui("点击鼠标");
+  const label = String(args.label || "");
+  if (x !== undefined && x !== null && y !== undefined && y !== null) {
+    const err = smoothMouseMove(x, y, args.duration ?? 0.45, label);
+    if (err) return err;
+    takeoverStep("悬停确认目标 (" + Math.round(x) + ", " + Math.round(y) + ")" +
+      (label ? "：" + label : ""),
+      { mouse: { x: Math.round(x), y: Math.round(y) },
+        target: { x: Math.round(x), y: Math.round(y), label } });
+    sleepSync((parseFloat(args.hover_seconds ?? 0.25) || 0) * 1000);
+  }
+  const clickErr = clickAtCurrent(button, clicks);
+  if (clickErr) return clickErr;
+  const pos = mousePosition() ||
+    (x !== undefined && x !== null
+      ? { x: Math.round(x), y: Math.round(y) } : null);
+  const where = pos ? "(" + pos.x + ", " + pos.y + ")" : "当前位置";
+  const btnName = { left: "左", right: "右", middle: "中" }[button];
+  if (pos) {
+    takeoverStep("已在" + where + btnName + "键" +
+      (clicks === 2 ? "双" : "") + "点击" + (label ? "：" + label : ""),
+      { mouse: pos,
+        target: { x: pos.x, y: pos.y, label } });
+  }
+  logComputerAction("mouse_click",
+    btnName + "键" + (clicks === 2 ? "双" : "") + "点击 " + where);
+  return "已在" + where + btnName + "键" + (clicks === 2 ? "双" : "") + "点击。";
+}
+function toolMouseDrag(args) {
+  const x1 = parseInt(args.from_x, 10), y1 = parseInt(args.from_y, 10);
+  const x2 = parseInt(args.to_x, 10), y2 = parseInt(args.to_y, 10);
+  if ([x1, y1, x2, y2].some(isNaN)) {
+    return "拖拽要给 from_x/from_y（起点）和 to_x/to_y（终点）。";
+  }
+  const paused = pausedMessage();
+  if (paused) return paused;
+  if (!hasDisplay()) return noGui("拖拽鼠标");
+  takeoverStep("拖拽 (" + x1 + "," + y1 + ")→(" + x2 + "," + y2 + ")",
+    { mouse: { x: x1, y: y1 }, target: { x: x2, y: y2, label: "拖拽终点" } });
+  try {
+    if (IS_WIN) {
+      const actions = [{ x: x1, y: y1, flag: MOUSE_FLAGS.left_down }];
+      for (let i = 1; i <= 20; i++) {
+        actions.push({ x: x1 + (x2 - x1) * i / 20,
+          y: y1 + (y2 - y1) * i / 20, flag: 0, delayMs: 20 });
+      }
+      actions.push({ x: x2, y: y2, flag: MOUSE_FLAGS.left_up });
+      const [rc, out, err] = powershell(winMouseScript(actions));
+      if (rc !== 0) return "拖拽失败：" + (err || out);
+    } else if (IS_MAC) {
+      return "macOS 上拖拽要用辅助功能 API，当前版本还做不了。" +
+        "可以改用键盘快捷键或让我打开程序后用浏览器自动化。";
+    } else {
+      const r = xdotool(["mousemove", String(x1), String(y1), "mousedown", "1",
+        "mousemove", "--sync", String(x2), String(y2), "mouseup", "1"]);
+      if (!r) return "拖拽失败：这台 Linux 没装 xdotool（sudo apt install xdotool）。";
+      if (r[0] !== 0) return "拖拽失败：" + (r[2] || r[1]);
+    }
+  } catch (e) { return "拖拽失败：" + e.message; }
+  takeoverStep("已拖拽到 (" + x2 + ", " + y2 + ")",
+    { mouse: { x: x2, y: y2 }, target: { x: x2, y: y2, label: "拖拽终点" } });
+  logComputerAction("mouse_drag",
+    "拖拽 (" + x1 + "," + y1 + ")→(" + x2 + "," + y2 + ")");
+  return "已拖拽：(" + x1 + ", " + y1 + ") → (" + x2 + ", " + y2 + ")。";
+}
+function sendKeysEscape(text) {
+  let out = "";
+  for (const ch of text) {
+    if ("+^%~(){}[]".includes(ch)) out += "{" + ch + "}";
+    else if (ch === "\n") out += "{ENTER}";
+    else if (ch === "\t") out += "{TAB}";
+    else out += ch;
+  }
+  return out;
+}
+function toolKeyboardType(args) {
+  const text = String(args.text || "");
+  if (!text) return "没说要打什么字。";
+  const paused = pausedMessage();
+  if (paused) return paused;
+  if (!hasDisplay()) return noGui("键盘输入");
+  takeoverStep("键盘输入 " + text.length + " 个字");
+  try {
+    if (IS_WIN) {
+      const [rc, out, err] = powershell(
+        "Add-Type -AssemblyName System.Windows.Forms; " +
+        "[System.Windows.Forms.SendKeys]::SendWait('" +
+        sendKeysEscape(text).replace(/'/g, "''") + "')");
+      if (rc !== 0) return "打字失败：" + (err || out);
+    } else if (IS_MAC) {
+      const [rc, out, err] = runSync("osascript", ["-e",
+        'tell application "System Events" to keystroke "' +
+        text.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"']);
+      if (rc !== 0) {
+        return "打字失败：" + (err || out) + "（macOS 可能需要辅助功能权限）";
+      }
+    } else {
+      const r = xdotool(["type", "--delay", "20", "--", text]);
+      if (!r) return "打字失败：这台 Linux 没装 xdotool（sudo apt install xdotool）。";
+      if (r[0] !== 0) return "打字失败：" + (r[2] || r[1]);
+    }
+  } catch (e) { return "打字失败：" + e.message; }
+  logComputerAction("keyboard_type", "键盘输入 " + text.length + " 个字");
+  return "已输入 " + text.length + " 个字。";
+}
+const HOTKEY_WIN = { ctrl: "^", control: "^", alt: "%", shift: "+",
+  enter: "{ENTER}", esc: "{ESC}", tab: "{TAB}", space: " ",
+  backspace: "{BS}", delete: "{DEL}", home: "{HOME}", end: "{END}",
+  up: "{UP}", down: "{DOWN}", left: "{LEFT}", right: "{RIGHT}",
+  f1: "{F1}", f2: "{F2}", f3: "{F3}", f4: "{F4}", f5: "{F5}", f6: "{F6}",
+  f7: "{F7}", f8: "{F8}", f9: "{F9}", f10: "{F10}", f11: "{F11}",
+  f12: "{F12}" };
+const WIN_KEY_NAMES = ["win", "windows", "meta", "super", "cmd", "lwin"];
+function toolKeyboardHotkey(args) {
+  let keys = args.keys;
+  if (typeof keys === "string") {
+    keys = keys.replace(/\+/g, " ").split(/\s+/).filter(Boolean);
+  }
+  if (!keys || !keys.length) {
+    return "没说按什么快捷键（如 keys=[\"ctrl\",\"s\"]）。";
+  }
+  keys = keys.map(k => String(k).toLowerCase());
+  const paused = pausedMessage();
+  if (paused) return paused;
+  if (!hasDisplay()) return noGui("按快捷键");
+  takeoverStep("按快捷键 " + keys.join("+"));
+  try {
+    if (IS_WIN && keys.some(k => WIN_KEY_NAMES.includes(k))) {
+      // Win+E / Win+R 等必须用 keybd_event 真按 Win 键（VK_LWIN 0x5B），
+      // SendKeys 的 ^{ESC} 不是 Win 键，不能冒充。
+      const vk = { win: 0x5B, windows: 0x5B, meta: 0x5B, super: 0x5B,
+        cmd: 0x5B, lwin: 0x5B, ctrl: 0x11, control: 0x11, alt: 0x12,
+        shift: 0x10, enter: 0x0D, esc: 0x1B, tab: 0x09, space: 0x20,
+        backspace: 0x08, delete: 0x2E, home: 0x24, end: 0x23, up: 0x26,
+        down: 0x28, left: 0x25, right: 0x27 };
+      const codes = [];
+      for (const k of keys) {
+        if (k in vk) codes.push(vk[k]);
+        else if (k.length === 1) codes.push(k.toUpperCase().charCodeAt(0));
+        else if (/^f\d+$/.test(k)) codes.push(0x70 + parseInt(k.slice(1), 10) - 1);
+        else return "快捷键失败：不认识的键 " + k;
+      }
+      const lines = codes.map(c =>
+        "[K]::keybd_event(" + c + ",0,0,0); Start-Sleep -Milliseconds 30; ")
+        .join("") + codes.slice().reverse().map(c =>
+        "[K]::keybd_event(" + c + ",0,2,0); ").join("");
+      const script = "Add-Type @'\nusing System; " +
+        "using System.Runtime.InteropServices;\n" +
+        "public class K { [DllImport(\"user32.dll\")] public static extern " +
+        "void keybd_event(byte b, byte s, uint f, IntPtr e); }\n'@; " + lines;
+      const [rc, out, err] = powershell(script);
+      if (rc !== 0) return "快捷键失败：" + (err || out);
+    } else if (IS_WIN) {
+      const seq = keys.map(k => HOTKEY_WIN[k] || k).join("");
+      const [rc, out, err] = powershell(
+        "Add-Type -AssemblyName System.Windows.Forms; " +
+        "[System.Windows.Forms.SendKeys]::SendWait('" +
+        seq.replace(/'/g, "''") + "')");
+      if (rc !== 0) return "快捷键失败：" + (err || out);
+    } else if (IS_MAC) {
+      const mods = { cmd: "command down", command: "command down",
+        win: "command down", windows: "command down", meta: "command down",
+        super: "command down", ctrl: "control down", control: "control down",
+        alt: "option down", option: "option down", shift: "shift down" };
+      const keyCodes = { enter: 36, return: 36, esc: 53, escape: 53,
+        tab: 48, space: 49, backspace: 51, delete: 117, left: 123,
+        right: 124, down: 125, up: 126, home: 115, end: 119,
+        f1: 122, f2: 120, f3: 99, f4: 118, f5: 96, f6: 97, f7: 98,
+        f8: 100, f9: 101, f10: 109, f11: 103, f12: 111 };
+      const main = keys.filter(k => !mods[k]);
+      const using = keys.filter(k => mods[k]).map(k => mods[k]).join(", ");
+      const key = main[main.length - 1] || "";
+      const action = key in keyCodes ? "key code " + keyCodes[key]
+        : 'keystroke "' + key.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
+      const [rc, out, err] = runSync("osascript", ["-e",
+        'tell application "System Events" to ' + action +
+        (using ? " using {" + using + "}" : "")]);
+      if (rc !== 0) {
+        return "快捷键失败：" + (err || out) + "（macOS 可能需要辅助功能权限）";
+      }
+    } else {
+      const keyMap = { ctrl: "ctrl", control: "ctrl", win: "super",
+        windows: "super", meta: "super", cmd: "super", esc: "Escape",
+        enter: "Return", tab: "Tab", space: "space",
+        backspace: "BackSpace", delete: "Delete", home: "Home",
+        end: "End", up: "Up", down: "Down", left: "Left", right: "Right" };
+      const combo = keys.map(k => keyMap[k] ||
+        (/^f\d+$/.test(k) ? k.toUpperCase() : k)).join("+");
+      const r = xdotool(["key", combo]);
+      if (!r) return "快捷键失败：这台 Linux 没装 xdotool（sudo apt install xdotool）。";
+      if (r[0] !== 0) return "快捷键失败：" + (r[2] || r[1]);
+    }
+  } catch (e) { return "快捷键失败：" + e.message; }
+  logComputerAction("keyboard_hotkey", "快捷键 " + keys.join("+"));
+  return "已按下快捷键：" + keys.join("+") + "。";
+}
+function listWindowsData() {
+  try {
+    if (IS_WIN) {
+      const [rc, out, err] = powershell(
+        "Get-Process | Where-Object {$_.MainWindowTitle} | " +
+        "ForEach-Object { \"$($_.Id)`t$($_.ProcessName)`t$($_.MainWindowTitle)\" }");
+      if (rc !== 0) return [[], "列窗口失败：" + (err || out)];
+      const rows = [];
+      for (const row of out.split("\n")) {
+        if (!row.includes("\t")) continue;
+        const [pid, process, ...title] = row.split("\t");
+        rows.push({ pid, process, title: title.join("\t") });
+      }
+      return [rows, ""];
+    }
+    if (IS_MAC) {
+      const [rc, out, err] = runSync("osascript", ["-e",
+        "tell application \"System Events\" to get name of every process " +
+        "whose visible is true"]);
+      if (rc !== 0) return [[], "列窗口失败：" + err];
+      return [out.split(",").map(n => n.trim()).filter(Boolean)
+        .map(n => ({ pid: "", process: n, title: n })), ""];
+    }
+    const r = xdotool(["search", "--onlyvisible", "--name", ".",
+      "getwindowname", "%@"]);
+    if (!r) return [[], "列窗口需要 xdotool（sudo apt install xdotool）。"];
+    return [r[1].split("\n").filter(n => n.trim())
+      .map(n => ({ pid: "", process: "", title: n })), ""];
+  } catch (e) { return [[], "列窗口失败：" + e.message]; }
+}
+function waitForWindow(title, timeout, poll, lister, sleep) {
+  if (title && typeof title === "object") {
+    const o = title;
+    timeout = o.timeout; poll = o.poll; lister = o.lister; sleep = o.sleep;
+    title = o.title || o.name;
+  } else if (timeout && typeof timeout === "object") {
+    const o = timeout;
+    poll = o.poll; lister = o.lister; sleep = o.sleep; timeout = o.timeout;
+  }
+  const needle = String(title || "").trim().toLowerCase();
+  if (!needle) return null;
+  const list = lister || (() => listWindowsData()[0]);
+  const doSleep = sleep || (s => sleepSync(s * 1000));
+  const waitSec = Math.max(0, parseFloat(timeout ?? 10) || 0);
+  const pollSec = parseFloat(poll ?? 0.4) || 0.4;
+  const deadline = Date.now() + waitSec * 1000;
+  while (true) {
+    for (const row of list() || []) {
+      if (String(row.title || "").toLowerCase().includes(needle) ||
+          String(row.process || "").toLowerCase().includes(needle)) {
+        return row;
+      }
+    }
+    if (Date.now() >= deadline) return null;
+    doSleep(Math.min(pollSec,
+      Math.max(0.01, (deadline - Date.now()) / 1000)));
+  }
+}
+function toolWaitWindow(args) {
+  const title = String(args.title || args.name || "").trim();
+  if (!title) return "没说等哪个窗口（给 title 标题关键词）。";
+  const timeout = parseFloat(args.timeout ?? 10);
+  takeoverStep("等待窗口出现：" + title + "（最多 " + timeout + " 秒）");
+  const row = waitForWindow(title, timeout);
+  if (row) {
+    takeoverStep("窗口已出现：" + row.title, { last_result: row.title });
+    return "窗口已出现：" + row.title +
+      (row.process ? "（进程 " + row.process + "）" : "") + "。";
+  }
+  return "等了 " + timeout + " 秒没等到标题含「" + title + "」的窗口。" +
+    "先 list_windows 看看，或检查程序是不是还在加载。";
+}
+function executeOpenPlan(plan) {
+  const command = plan.command;
+  if (command[0] === "explorer.exe" || plan.method === "exec_program") {
+    if (plan.method === "exec_program" &&
+        !command[0].includes("/") && !whichSync(command[0])) {
+      return [127, "", "not found: " + command[0]];
+    }
+    try {
+      const proc = spawn(command[0], command.slice(1),
+        { detached: true, stdio: "ignore" });
+      proc.on("error", () => {});
+      proc.unref();
+      return [0, "", ""];
+    } catch (e) { return [1, "", e.message]; }
+  }
+  return runSync(command[0], command.slice(1), 20000);
+}
+function toolOpenTarget(args, cfg) {
+  const target = String(args.target || args.path || args.app ||
+    args.name || "").trim();
+  const paused = pausedMessage();
+  if (paused) return paused;
+  const plan = directOpenPlan(target, cfg);
+  if (!plan.ok) return plan.error || "打开失败。";
+  takeoverStep(plan.description);
+  let rc, out, err;
+  try {
+    [rc, out, err] = executeOpenPlan(plan);
+  } catch (e) { return "打开失败：" + e.message; }
+  if (rc !== 0) {
+    if (plan.kind === "app") {
+      return "没找到程序「" + target + "」。给我它的完整路径" +
+        "（如 C:\\Program Files\\...\\app.exe）我就能直达打开。";
+    }
+    return "打开失败：" + (err || out || plan.description);
+  }
+  let note = "";
+  const title = String(args.window_title || plan.window_title || "");
+  if (args.wait_window !== false && title && hasDisplay()) {
+    const timeout = parseFloat(args.timeout ?? 8);
+    takeoverStep("已直达打开，等待窗口：" + title);
+    const row = waitForWindow(title, timeout);
+    if (row) {
+      note = "窗口已出现：" + row.title + "。";
+      takeoverStep(note, { last_result: note });
+    } else {
+      note = "已发出直达打开命令，但 " + timeout +
+        " 秒内没等到标题含「" + title + "」的窗口，" +
+        "可能还在加载；先 list_windows 确认，不要乱点。";
+    }
+  }
+  logComputerAction("open_target", plan.description);
+  return "已" + plan.description + "。" + note;
+}
+function toolOpenApp(args, cfg) {
+  const app = String(args.app || args.name || "").trim();
+  if (!app) {
+    return "没说要打开什么程序（如 app=\"记事本\" 或 app=\"notepad\"）。";
+  }
+  return toolOpenTarget(Object.assign({}, args, { target: app }), cfg);
+}
+function toolListWindows() {
+  const [rows, err] = listWindowsData();
+  if (err) return err;
+  takeoverStep("列出当前窗口（" + rows.length + " 个）",
+    { active: takeoverState().active });
+  const lines = rows.map(r => r.pid
+    ? "- pid " + r.pid + " [" + r.process + "] " + r.title
+    : "- " + r.title);
+  return "现在打开的窗口：\n" +
+    (lines.length ? lines.join("\n") : "（没有可见窗口）");
+}
+function toolFocusWindow(args) {
+  const title = String(args.title || args.name || "").trim();
+  if (!title) return "没说要切到哪个窗口（给 title 关键词，先 list_windows 看）。";
+  const paused = pausedMessage();
+  if (paused) return paused;
+  takeoverStep("聚焦窗口：" + title);
+  try {
+    if (IS_WIN) {
+      const script = "$p = Get-Process | Where-Object " +
+        "{$_.MainWindowTitle -like '*" + title.replace(/'/g, "''") +
+        "*'} | Select-Object -First 1; " +
+        "if (-not $p) { exit 2 }; " +
+        "Add-Type @'\nusing System; using System.Runtime.InteropServices;\n" +
+        "public class W { [DllImport(\"user32.dll\")] public static extern " +
+        "bool SetForegroundWindow(IntPtr h); " +
+        "[DllImport(\"user32.dll\")] public static extern bool " +
+        "ShowWindow(IntPtr h,int n); }\n'@; " +
+        "[W]::ShowWindow($p.MainWindowHandle,9) | Out-Null; " +
+        "[W]::SetForegroundWindow($p.MainWindowHandle) | Out-Null; " +
+        "Write-Output $p.MainWindowTitle";
+      const [rc, out, err] = powershell(script);
+      if (rc === 2) {
+        return "没找到标题含「" + title + "」的窗口。先 list_windows 看看有哪些。";
+      }
+      if (rc !== 0) return "切换窗口失败：" + (err || out);
+      logComputerAction("focus_window", "切到窗口 " + out);
+      takeoverStep("已聚焦窗口：" + out, { last_result: out });
+      return "已切到窗口：" + out + "。";
+    }
+    if (IS_MAC) {
+      const [rc, out, err] = runSync("osascript", ["-e",
+        'tell application "' + title.replace(/"/g, '\\"') + '" to activate']);
+      if (rc !== 0) return "切换窗口失败：" + (err || out);
+      logComputerAction("focus_window", "切到 " + title);
+      takeoverStep("已聚焦窗口：" + title, { last_result: title });
+      return "已切到：" + title + "。";
+    }
+    const r = xdotool(["search", "--name", title, "windowactivate"]);
+    if (!r) return "切换窗口需要 xdotool（sudo apt install xdotool）。";
+    if (r[0] !== 0) return "没找到标题含「" + title + "」的窗口。";
+    logComputerAction("focus_window", "切到窗口 " + title);
+    takeoverStep("已聚焦窗口：" + title, { last_result: title });
+    return "已切到窗口：" + title + "。";
+  } catch (e) { return "切换窗口失败：" + e.message; }
+}
+async function visionJson(cfg, prompt, imagePath) {
+  cfg = cfg || {};
+  let useCfg = cfg;
+  if (!modelSupportsVision(cfg.model)) {
+    let fallback = null;
+    try {
+      fallback = fallbackConfigs(cfg)
+        .find(c => modelSupportsVision(c.model)) || null;
+    } catch (_) {}
+    if (!fallback) {
+      throw new Error("当前模型 " + cfg.model +
+        " 不支持看图，视觉定位用不了。换多模态模型" +
+        "（qwen-vl / glm-4v / gpt-4o 等）或把备用模型配成多模态；" +
+        "能直达打开的东西我仍会用路径/程序名打开，不靠点击。");
+    }
+    useCfg = fallback;
+  }
+  const imageUrl = "data:image/png;base64," +
+    fs.readFileSync(imagePath).toString("base64");
+  // noTools：定位器只输出 JSON，不带工具定义，避免模型回工具调用造成递归。
+  const message = await callLLM(useCfg, [
+    { role: "system", content: "你是屏幕元素定位器，只输出 JSON，不要解释。" },
+    { role: "user", content: [
+      { type: "text", text: prompt },
+      { type: "image_url", image_url: { url: imageUrl } },
+    ] },
+  ], { noTools: true });
+  let content = message && message.content;
+  if (Array.isArray(content)) {
+    content = content.map(part =>
+      typeof part === "string" ? part : (part && part.text) || "").join("");
+  }
+  const parsed = parseVisionJson(content || "");
+  if (parsed === null) {
+    throw new Error("视觉模型没返回可解析的 JSON 坐标：" +
+      String(content || "").slice(0, 200));
+  }
+  return parsed;
+}
+async function visualClickImpl(opts, expectedArg, cfgArg) {
+  // 可注入 mock 的视觉点击核心：capture/locate/verify/mover/clicker/sleep。
+  // Node 版 callLLM 是异步的，所以本函数返回 Promise<string>；
+  // 注入的 mock 可以是同步函数，也可以返回 Promise。
+  let o = {};
+  if (typeof opts === "string") {
+    o = { target: opts, expected: expectedArg, cfg: cfgArg };
+  } else if (opts && typeof opts === "object") {
+    o = opts;
+  }
+  const target = String(o.target || o.label || "").trim();
+  if (!target) return "没说要点什么（给 target 元素描述，如「保存按钮」）。";
+  const expected = String(o.expected || "");
+  const cfg = o.cfg || null;
+  const button = String(o.button || "left").toLowerCase();
+  const dbl = !!o.double;
+  const attempts = Math.max(1,
+    Math.min(3, parseInt(o.maxAttempts ?? o.max_attempts ?? 3, 10) || 3));
+  const capture = o.capture || (() => captureScreen(1600, false));
+  const sleep = o.sleep ||
+    (s => new Promise(resolve => setTimeout(resolve, s * 1000)));
+  const locate = async shot => {
+    if (o.locate) return o.locate(shot, target);
+    return visionJson(cfg,
+      "截图尺寸 " + shot.width + "x" + shot.height + "。定位「" + target +
+      "」的中心点。只输出 JSON：" +
+      "{\"found\":true,\"x\":像素x,\"y\":像素y," +
+      "\"coordinate_space\":\"pixel\",\"confidence\":0到1," +
+      "\"label\":\"你看到的元素\"}。找不到输出 {\"found\":false}。",
+      shot.path);
+  };
+  const verify = async shot => {
+    if (o.verify) {
+      const v = await o.verify(shot, expected || target);
+      return typeof v === "boolean" ? { ok: v, reason: "" } : v;
+    }
+    if (!expected) return { ok: true, reason: "未给预期结果，点后截图已留存" };
+    return visionJson(cfg,
+      "这是点击后的截图。判断是否达到预期：「" + expected + "」。只输出 JSON：" +
+      "{\"ok\":true或false,\"reason\":\"简短原因\"}。",
+      shot.path);
+  };
+  const move = async (x, y) => {
+    if (o.mover) return o.mover(x, y, target);
+    return smoothMouseMove(x, y, 0.45, target);
+  };
+  const click = async (x, y) => {
+    if (o.clicker) return o.clicker(x, y, button, dbl);
+    return toolMouseClick({ x, y, button, double: dbl, label: target,
+      hover_seconds: 0.3 }, cfg);
+  };
+  if (!o.locate && cfg && !modelSupportsVision(cfg.model)) {
+    let hasVisionFallback = false;
+    try {
+      hasVisionFallback = fallbackConfigs(cfg)
+        .some(c => modelSupportsVision(c.model));
+    } catch (_) {}
+    if (!hasVisionFallback) {
+      return "视觉定位失败：当前模型 " + cfg.model +
+        " 不支持看图，视觉定位用不了。换多模态模型" +
+        "（qwen-vl / glm-4v / gpt-4o 等）或把备用模型配成多模态；" +
+        "能直达打开的东西我仍会用路径/程序名打开，不靠点击。";
+    }
+  }
+  let lastReason = "";
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    const paused = pausedMessage();
+    if (paused) return paused;
+    takeoverStep("视觉定位第 " + attempt + "/" + attempts +
+      " 次：截图找「" + target + "」");
+    const shot = await capture();
+    if (!shot || shot.error) return (shot && shot.error) || "截图失败。";
+    let found;
+    try {
+      found = await locate(shot);
+    } catch (e) { return "视觉定位失败：" + e.message; }
+    if (!found || found.found === false) {
+      lastReason = "截图里没找到「" + target + "」";
+      takeoverStep(lastReason, { screenshot: shot.path });
+      continue;
+    }
+    const screen = shot.screen || {};
+    let point;
+    try {
+      point = mapScreenshotPoint(found.x, found.y, shot.width, shot.height,
+        screen.width || shot.width, screen.height || shot.height,
+        screen.origin_x || 0, screen.origin_y || 0,
+        found.coordinate_space || "pixel");
+    } catch (e) {
+      lastReason = "定位坐标换算失败：" + e.message;
+      continue;
+    }
+    const label = String(found.label || target);
+    takeoverStep("已定位「" + label + "」到 (" + point.x + ", " + point.y +
+      ")，平滑移动并悬停确认",
+      { target: { x: point.x, y: point.y, label }, screenshot: shot.path });
+    const moveErr = await move(point.x, point.y);
+    if (moveErr) return String(moveErr);
+    await sleep(0.3); // 悬停高亮确认，不盲点
+    const result = await click(point.x, point.y);
+    if (typeof result === "string" &&
+        (result.includes("失败") || result.includes("暂停"))) {
+      return result;
+    }
+    await sleep(0.6); // 等界面响应/加载
+    const after = await capture();
+    if (!after || after.error) {
+      return "已点击「" + label + "」(" + point.x + ", " + point.y +
+        ")，但点后截图验证失败：" + ((after && after.error) || "截图失败");
+    }
+    let verdict;
+    try {
+      verdict = await verify(after);
+    } catch (e) {
+      return "已点击「" + label + "」(" + point.x + ", " + point.y +
+        ")，但验证模型出错：" + e.message;
+    }
+    if (verdict && verdict.ok) {
+      const msg = "已视觉定位并点击「" + label + "」(" + point.x + ", " +
+        point.y + ")，第 " + attempt + " 次尝试后截图验证通过：" +
+        (verdict.reason || "达到预期");
+      takeoverStep(msg, { mouse: { x: point.x, y: point.y },
+        target: { x: point.x, y: point.y, label },
+        screenshot: after.path, last_result: msg });
+      logComputerAction("visual_click", msg);
+      return msg;
+    }
+    lastReason = String((verdict && verdict.reason) || "点后没达到预期");
+    takeoverStep("第 " + attempt + " 次点击未达预期：" + lastReason +
+      "，重新截图定位纠正", { screenshot: after.path });
+  }
+  const msg = "视觉点击「" + target + "」试了 " + attempts +
+    " 次仍没达到预期：" + lastReason + "。" +
+    "我已停手汇报，没有继续乱点；请确认目标是否在当前窗口，" +
+    "或让我改用路径直达/快捷键。";
+  takeoverStep(msg, { active: false, last_result: msg });
+  logComputerAction("visual_click", msg, false);
+  return msg;
+}
+function toolVisualClick(args, cfg) {
+  return visualClickImpl({
+    target: args.target || args.label || "",
+    expected: args.expected || "", cfg,
+    button: String(args.button || "left").toLowerCase(),
+    double: !!args.double, maxAttempts: args.max_attempts ?? 3,
+  });
+}
+function toolTakeoverStatus() {
+  const state = takeoverState();
+  const pos = mousePositionCached();
+  if (pos) state.mouse = pos;
+  return JSON.stringify(state);
+}
+function toolClipboardGet() {
+  try {
+    let text = "";
+    if (IS_WIN) {
+      const [rc, out, err] = powershell("Get-Clipboard -Raw");
+      if (rc !== 0) return "读剪贴板失败：" + (err || out);
+      text = out;
+    } else if (IS_MAC) {
+      text = runSync("pbpaste", [])[1];
+    } else {
+      let done = false;
+      for (const cmd of [["xclip", "-selection", "clipboard", "-o"],
+                         ["xsel", "--clipboard", "--output"], ["wl-paste"]]) {
+        if (whichSync(cmd[0])) { text = runSync(cmd[0], cmd.slice(1))[1]; done = true; break; }
+      }
+      if (!done) return "读剪贴板需要 xclip（sudo apt install xclip）。";
+    }
+    logComputerAction("clipboard_get", "读取剪贴板（" + text.length + " 字）");
+    return text ? text.slice(0, 8000) : "（剪贴板是空的）";
+  } catch (e) { return "读剪贴板失败：" + e.message; }
+}
+function toolClipboardSet(args) {
+  const text = String(args.text || "");
+  const { execFileSync } = require("child_process");
+  try {
+    if (IS_WIN) {
+      const [rc, out, err] = powershell(
+        "Set-Clipboard -Value '" + text.replace(/'/g, "''") + "'");
+      if (rc !== 0) return "写剪贴板失败：" + (err || out);
+    } else if (IS_MAC) {
+      execFileSync("pbcopy", { input: Buffer.from(text, "utf8"), timeout: 15000 });
+    } else {
+      let done = false;
+      for (const cmd of [["xclip", "-selection", "clipboard"],
+                         ["xsel", "--clipboard", "--input"], ["wl-copy"]]) {
+        if (whichSync(cmd[0])) {
+          execFileSync(cmd[0], cmd.slice(1),
+            { input: Buffer.from(text, "utf8"), timeout: 15000 });
+          done = true; break;
+        }
+      }
+      if (!done) return "写剪贴板需要 xclip（sudo apt install xclip）。";
+    }
+  } catch (e) { return "写剪贴板失败：" + e.message; }
+  logComputerAction("clipboard_set", "写入剪贴板（" + text.length + " 字）");
+  return "已把 " + text.length + " 个字放进剪贴板，你按 Ctrl+V 就能粘贴。";
+}
+function fmtBytes(n) {
+  for (const unit of ["B", "KB", "MB", "GB", "TB"]) {
+    if (n < 1024 || unit === "TB") return Math.round(n * 10) / 10 + " " + unit;
+    n = n / 1024;
+  }
+}
+function toolSystemInfo() {
+  const os = require("os");
+  const lines = [
+    "系统：" + os.type() + " " + os.release() + "（" + os.arch() + "）",
+    "电脑名：" + os.hostname(),
+    "CPU 核心：" + os.cpus().length,
+    "CPU=" + ((os.cpus()[0] || {}).model || "未知"),
+    "内存总=" + fmtBytes(os.totalmem()),
+    "内存空闲=" + fmtBytes(os.freemem()),
+  ];
+  try {
+    if (IS_WIN) {
+      const [rc, out] = powershell(
+        "$bat=Get-CimInstance Win32_Battery | Select-Object -First 1; " +
+        "if($bat){\"电池=$($bat.EstimatedChargeRemaining)%\"}");
+      if (rc === 0 && out) lines.push(out);
+    } else if (IS_MAC) {
+      const [, out] = runSync("pmset", ["-g", "batt"]);
+      const row = out.split("\n").find(r => r.includes("%"));
+      if (row) lines.push("电池：" + row.trim());
+    } else {
+      const base = "/sys/class/power_supply";
+      if (fs.existsSync(base)) {
+        for (const name of fs.readdirSync(base)) {
+          const cap = path.join(base, name, "capacity");
+          if (name.startsWith("BAT") && fs.existsSync(cap)) {
+            lines.push("电池=" + fs.readFileSync(cap, "utf8").trim() + "%");
+            break;
+          }
+        }
+      }
+    }
+  } catch (_) {}
+  try {
+    if (fs.statfsSync) {
+      const st = fs.statfsSync(USER_HOME);
+      lines.push("主硬盘：共 " + fmtBytes(st.blocks * st.bsize) +
+        "，空闲 " + fmtBytes(st.bavail * st.bsize));
+    }
+  } catch (_) {}
+  logComputerAction("system_info", "查看系统信息");
+  return lines.join("\n");
+}
+function toolSetVolume(args) {
+  const level = Math.max(0, Math.min(100, parseInt(args.level, 10)));
+  if (isNaN(level)) return "没说音量调到多少（level 给 0-100）。";
+  try {
+    if (IS_WIN) {
+      const [rc, out, err] = powershell(
+        "$w=New-Object -ComObject WScript.Shell; " +
+        "1..50 | ForEach-Object { $w.SendKeys([char]174) }; " +
+        "$steps=[math]::Round(" + level + "/2); " +
+        "if($steps -gt 0){ 1..$steps | ForEach-Object { $w.SendKeys([char]175) } }");
+      if (rc !== 0) return "调音量失败：" + (err || out);
+    } else if (IS_MAC) {
+      const [rc, out, err] = runSync("osascript",
+        ["-e", "set volume output volume " + level]);
+      if (rc !== 0) return "调音量失败：" + err;
+    } else {
+      let done = false;
+      for (const cmd of [["pactl", "set-sink-volume", "@DEFAULT_SINK@", level + "%"],
+                         ["amixer", "set", "Master", level + "%"]]) {
+        if (whichSync(cmd[0])) {
+          done = runSync(cmd[0], cmd.slice(1))[0] === 0;
+          if (done) break;
+        }
+      }
+      if (!done) return "调音量失败：没找到 pactl/amixer。";
+    }
+  } catch (e) { return "调音量失败：" + e.message; }
+  logComputerAction("set_volume", "音量调到 " + level);
+  return "音量已调到约 " + level + "。";
+}
+function toolSetBrightness(args) {
+  const level = Math.max(0, Math.min(100, parseInt(args.level, 10)));
+  if (isNaN(level)) return "没说亮度调到多少（level 给 0-100）。";
+  try {
+    if (IS_WIN) {
+      const [rc, out, err] = powershell(
+        "(Get-WmiObject -Namespace root/WMI -Class " +
+        "WmiMonitorBrightnessMethods).WmiSetBrightness(1," + level + ")");
+      if (rc !== 0) {
+        return "调亮度失败：" + (err || out) +
+          "（台式机外接显示器通常调不了，笔记本内置屏才行）";
+      }
+    } else if (IS_MAC) {
+      return "macOS 调亮度需要额外工具，当前版本做不了。" +
+        "你按键盘上的亮度键调，或者让我用快捷键试试。";
+    } else if (whichSync("brightnessctl")) {
+      const [rc, out, err] = runSync("brightnessctl", ["set", level + "%"]);
+      if (rc !== 0) return "调亮度失败：" + err;
+    } else {
+      return "调亮度需要 brightnessctl（sudo apt install brightnessctl）。";
+    }
+  } catch (e) { return "调亮度失败：" + e.message; }
+  logComputerAction("set_brightness", "亮度调到 " + level);
+  return "亮度已调到 " + level + "。";
+}
+async function toolCheckUpdate() {
+  const result = await checkUpdate();
+  if (result.error) {
+    return "我现在是 v" + VERSION + "。查最新版没查成：" + result.error;
+  }
+  if (result.has_update) {
+    return "有新版本！我现在是 v" + VERSION + "，最新是 v" + result.latest + "。" +
+      (result.notes ? "\n更新说明：\n" + result.notes : "") +
+      "\n你说一声「更新吧」，我就自己更新（配置和记忆都会保留），更新完重启生效。";
+  }
+  return "我现在是 v" + VERSION + "，已经是最新版了（刚去 GitHub 仓库查过）。";
+}
+async function toolSelfUpdate() {
+  const result = await checkUpdate();
+  if (result.error) return "更新前检查失败：" + result.error;
+  if (!result.has_update) return "我已经是最新版 v" + VERSION + "，不用更新。";
+  let backupNote = "";
+  try { backupNote = "已先备份你的数据到 " + backupBeforeUpgrade() + "。"; }
+  catch (_) {}
+  const [ok, message] = await applyUpdate(false);
+  logComputerAction("self_update",
+    "自我更新到 v" + result.latest + "：" + message, ok);
+  if (ok) {
+    return "已从 v" + VERSION + " 更新到 v" + result.latest + "。" +
+      backupNote + message +
+      "\n请重启我让新版生效：在终端运行 olaagent gateway restart，或关掉窗口重新打开。";
+  }
+  return "更新没成功：" + message + backupNote;
+}
+
 async function toolSendFeishu(args, cfg) {
   const webhook = cfg.feishu_webhook || "";
   if (!webhook) return "还没有设置飞书群 webhook，请先在设置页填写。";
@@ -937,15 +5137,101 @@ async function executeTool(name, args, cfg) {
     if (isPluginTool(name)) return await callPluginTool(name, args, cfg);
     if (name.startsWith("mcp__")) return await callMcpTool(name, args);
     switch (name) {
-      case "list_files": return toolListFiles(args);
-      case "read_file": return toolReadFile(args);
-      case "write_file": return toolWriteFile(args);
+      case "list_files": return toolListFiles(args, cfg);
+      case "read_file": return toolReadFile(args, cfg);
+      case "write_file": return toolWriteFile(args, cfg);
+      case "make_folder": return toolMakeFolder(args, cfg);
+      case "move_file": return toolMoveFile(args, cfg);
+      case "copy_file": return toolCopyFile(args, cfg);
+      case "delete_file": return toolDeleteFile(args, cfg);
+      case "search_files": return toolSearchFiles(args, cfg);
+      case "open_file": return toolOpenFile(args, cfg);
+      case "list_processes": return toolListProcesses(args);
+      case "kill_process": return toolKillProcess(args);
+      case "screenshot_screen": return toolScreenshotScreen();
+      case "mouse_move": return toolMouseMove(args);
+      case "mouse_click": return toolMouseClick(args);
+      case "mouse_drag": return toolMouseDrag(args);
+      case "keyboard_type": return toolKeyboardType(args);
+      case "keyboard_hotkey": return toolKeyboardHotkey(args);
+      case "open_target": return toolOpenTarget(args, cfg);
+      case "open_app": return toolOpenApp(args, cfg);
+      case "visual_click": return await toolVisualClick(args, cfg);
+      case "list_windows": return toolListWindows();
+      case "focus_window": return toolFocusWindow(args);
+      case "wait_window": return toolWaitWindow(args);
+      case "takeover_status": return toolTakeoverStatus();
+      case "clipboard_get": return toolClipboardGet();
+      case "clipboard_set": return toolClipboardSet(args);
+      case "system_info": return toolSystemInfo();
+      case "set_volume": return toolSetVolume(args);
+      case "set_brightness": return toolSetBrightness(args);
+      case "check_update": return await toolCheckUpdate();
+      case "self_update": return await toolSelfUpdate();
       case "remember": return toolRemember(args);
-      case "fetch_url": return await toolFetchUrl(args);
+      case "search_memory": {
+        const hits = searchMemory(args.query || "",
+          parseInt(args.limit, 10) || 8);
+        if (!hits.length) return "记忆里没搜到相关内容。";
+        return hits.map(h => "[" + h.source + "/" + h.title + "] " +
+          h.text).join("\n");
+      }
+      case "spawn_subagent": {
+        const task = spawnSubagent(args.task || "",
+          { title: args.title || "", agent_id: args.agent_id || "main",
+            visibility: args.visibility, model: args.model,
+            provider: args.provider, thinking: args.thinking });
+        return "子代理已在后台开工：" + task.title + "（" + task.id +
+          "）。用 list_subagents 看进度，不要干等，先继续手头的事。";
+      }
+      case "list_subagents": {
+        const tasks = listSubagents(parseInt(args.limit, 10) || 10);
+        if (!tasks.length) return "还没有子代理任务。";
+        return tasks.map(t => t.id + " " + t.status + " " +
+          (t.progress || 0) + "% " +
+          String(t.result || t.error || t.title).slice(0, 160)).join("\n");
+      }
+      case "create_goal": {
+        const goal = createGoal(args.title || "", args.notes || "");
+        return "目标已记下：" + goal.title + "（" + goal.id + "）";
+      }
+      case "list_goals": {
+        const goals = listGoals();
+        if (!goals.length) return "还没有目标。";
+        return goals.map(g => g.id + " [" + g.status + " " +
+          (g.progress || 0) + "%] " + g.title).join("\n");
+      }
+      case "update_goal": {
+        const goal = updateGoal(args.id || "",
+          { status: args.status, progress: args.progress,
+            notes: args.notes });
+        return goal ? "目标已更新：" + goal.title + " " + goal.progress + "%"
+          : "没找到这个目标。";
+      }
+      case "collect_subagents": {
+        const out = await collectSubagents(args.task_ids,
+          !!args.wait, parseInt(args.timeout, 10) || 60);
+        return out.summary;
+      }
+      case "search_sessions": {
+        const hits = searchSessions(args.query || "",
+          parseInt(args.limit, 10) || 20);
+        if (!hits.length) return "历史会话里没搜到相关内容。";
+        return hits.map(h => "[" + h.title + "] " +
+          h.snippets.join(" / ")).join("\n");
+      }
+      case "fetch_url": return await toolFetchUrl(args, cfg);
+      case "web_fetch": return await toolFetchUrl(args, cfg);
+      case "web_search": return await toolWebSearch(args, cfg);
+      case "generate_image": return await toolGenerateImage(args, cfg);
+      case "text_to_speech": return await toolTextToSpeech(args, cfg);
+      case "send_voice_message": return await toolSendVoiceMessage(args, cfg);
+      case "read_document": return toolReadDocument(args, cfg);
+      case "write_document": return toolWriteDocument(args, cfg);
       case "get_current_time": return toolGetCurrentTime();
       case "create_reminder": return toolCreateReminder(args);
       case "list_reminders": return toolListReminders();
-      case "run_command": return await toolRunCommand(args);
+      case "run_command": return await toolRunCommand(args, cfg);
       case "send_feishu": return await toolSendFeishu(args, cfg);
       case "send_channel": {
         const channel = String(args.channel || "");
@@ -984,20 +5270,115 @@ function toolDefinitions(cfg) {
       parameters: { type: "object", properties: props, required } },
   });
   const tools = [
-    fn("list_files", "列出 workspace 文件夹里的文件", { path: { type: "string", description: "相对路径，默认 ." } }, []),
-    fn("read_file", "读取 workspace 里的文件", { path: { type: "string" } }, ["path"]),
-    fn("write_file", "把内容写入 workspace 里的文件（自动建文件夹）",
+    fn("list_files", "列出文件夹内容。path 可用相对路径（workspace 里）、别名（桌面/文档/下载/主页）或绝对路径",
+      { path: { type: "string", description: "默认 .（workspace）" } }, []),
+    fn("read_file", "读取文件（相对/别名/绝对路径都行）", { path: { type: "string" } }, ["path"]),
+    fn("write_file", "把内容写入文件（自动建文件夹；桌面/文档等位置直接写）",
       { path: { type: "string" }, content: { type: "string" } }, ["path", "content"]),
+    fn("make_folder", "新建文件夹，如 path=桌面/奥拉 就在桌面建「奥拉」文件夹",
+      { path: { type: "string" } }, ["path"]),
+    fn("move_file", "移动/重命名文件或文件夹",
+      { path: { type: "string" }, dest: { type: "string" } }, ["path", "dest"]),
+    fn("copy_file", "复制文件或文件夹",
+      { path: { type: "string" }, dest: { type: "string" } }, ["path", "dest"]),
+    fn("delete_file", "删除文件/文件夹（默认进回收站可恢复；permanent=true 永久删除需主人确认）",
+      { path: { type: "string" }, permanent: { type: "boolean" } }, ["path"]),
+    fn("search_files", "在文件夹里按文件名或内容搜文件（默认搜整个用户目录）",
+      { keyword: { type: "string" }, content: { type: "string" },
+        path: { type: "string" } }, []),
+    fn("open_file", "按路径直达打开文件或文件夹（文件夹用资源管理器，文件用默认程序；不要去桌面找图标点）", { path: { type: "string" } }, ["path"]),
+    fn("open_target", "可靠接管首选：按路径/程序名/网址直达打开文件夹、文件、程序或网页，并等待窗口出现。打开桌面文件夹用 target=桌面/名字，打开记事本用 target=记事本；能直达绝不点击图标",
+      { target: { type: "string" }, window_title: { type: "string" },
+        wait_window: { type: "boolean" }, timeout: { type: "number" } },
+      ["target"]),
     fn("remember", "把重要信息记进长期记忆", { content: { type: "string" } }, ["content"]),
-    fn("fetch_url", "抓取一个网页并转成文本", { url: { type: "string" } }, ["url"]),
+    fn("search_memory", "语义混合搜索长期记忆/每日笔记/会话/经验/教训（TF-IDF+同义词+向量）",
+      { query: { type: "string" }, limit: { type: "number" } }, ["query"]),
+    fn("spawn_subagent", "派一个子代理在后台并行处理独立子任务，自己继续主线；可指定可见/隐藏、模型与 thinking",
+      { task: { type: "string" }, title: { type: "string" },
+        agent_id: { type: "string" },
+        visibility: { type: "string", description: "visible/hidden" },
+        model: { type: "string" }, provider: { type: "string" },
+        thinking: { type: "string" } }, ["task"]),
+    fn("collect_subagents", "汇总子代理结果（可等待全部完成）",
+      { task_ids: { type: "array", items: { type: "string" } },
+        wait: { type: "boolean" }, timeout: { type: "number" } }, []),
+    fn("search_sessions", "跨会话搜索历史对话（标题+全部消息，含归档）",
+      { query: { type: "string" }, limit: { type: "number" } }, ["query"]),
+    fn("list_subagents", "查看子代理任务进度与结果",
+      { limit: { type: "number" } }, []),
+    fn("create_goal", "记下一个要跟踪的目标",
+      { title: { type: "string" }, notes: { type: "string" } }, ["title"]),
+    fn("list_goals", "查看目标列表与进度", {}, []),
+    fn("update_goal", "更新目标状态/进度/备注",
+      { id: { type: "string" }, status: { type: "string" },
+        progress: { type: "number" }, notes: { type: "string" } }, ["id"]),
+    fn("fetch_url", "抓取一个网页并转成文本（同 web_fetch）",
+      { url: { type: "string" }, max_chars: { type: "number" } }, ["url"]),
+    fn("web_search", "联网搜索（DuckDuckGo 免费源或 Brave/Tavily/SerpApi）",
+      { query: { type: "string" }, limit: { type: "number" } }, ["query"]),
+    fn("web_fetch", "抓取网页正文转文本",
+      { url: { type: "string" }, max_chars: { type: "number" } }, ["url"]),
+    fn("generate_image", "生成图片并保存到 workspace/images（需图像 Key）",
+      { prompt: { type: "string" }, size: { type: "string" },
+        model: { type: "string" } }, ["prompt"]),
+    fn("text_to_speech", "把文字合成语音文件（需 TTS Key；浏览器模式用界面朗读）",
+      { text: { type: "string" }, voice: { type: "string" } }, ["text"]),
+    fn("send_voice_message", "合成并发送语音消息到 Telegram/飞书",
+      { text: { type: "string" }, channel: { type: "string" },
+        chat_id: { type: "string" } }, ["text"]),
+    fn("read_document", "读取 .docx/.xlsx 文档内容",
+      { path: { type: "string" } }, ["path"]),
+    fn("write_document", "写入 .docx（text）或 .xlsx（rows 二维数组）",
+      { path: { type: "string" }, text: { type: "string" },
+        rows: { type: "array", items: { type: "array" } } }, ["path"]),
     fn("get_current_time", "获取当前日期时间", {}, []),
     fn("create_reminder", "创建提醒，到点在界面通知你",
       { text: { type: "string" },
         delay_minutes: { type: "number", description: "几分钟后提醒" },
         at: { type: "string", description: "HH:MM 或 ISO 日期时间" } }, ["text"]),
     fn("list_reminders", "查看还没到点的提醒", {}, []),
-    fn("run_command", "在你的电脑上运行命令（系统会先弹窗请你确认）",
-      { command: { type: "string" } }, ["command"]),
+    fn("run_command", "在主人的电脑上运行任意命令（普通命令直接执行，危险命令系统会先请主人确认）",
+      { command: { type: "string" }, cwd: { type: "string" },
+        timeout: { type: "number" }, background: { type: "boolean" } }, ["command"]),
+    fn("list_processes", "查看电脑上正在运行的进程", { keyword: { type: "string" } }, []),
+    fn("kill_process", "结束某个进程（先 list_processes 查 pid）",
+      { pid: { type: "number" } }, ["pid"]),
+    fn("screenshot_screen", "截取整个屏幕，保存在 workspace/screenshots", {}, []),
+    fn("mouse_move", "平滑移动鼠标到屏幕坐标 (x, y)（仪表盘同步位置）",
+      { x: { type: "number" }, y: { type: "number" },
+        smooth: { type: "boolean" } }, ["x", "y"]),
+    fn("visual_click", "必须点击时才用：先截图，用多模态模型定位目标元素，平滑移动+悬停确认后点击，点后截图验证，没达预期自动重新定位重试最多3次。能用 open_target/快捷键直达时不要用它",
+      { target: { type: "string", description: "元素描述，如 保存按钮" },
+        expected: { type: "string", description: "点后预期结果，用于截图验证" },
+        button: { type: "string" }, double: { type: "boolean" },
+        max_attempts: { type: "number" } }, ["target"]),
+    fn("mouse_click", "鼠标点击（可给坐标，不给点当前位置；button left/right/middle，double 双击）",
+      { x: { type: "number" }, y: { type: "number" },
+        button: { type: "string" }, double: { type: "boolean" } }, []),
+    fn("mouse_drag", "鼠标拖拽",
+      { from_x: { type: "number" }, from_y: { type: "number" },
+        to_x: { type: "number" }, to_y: { type: "number" } },
+      ["from_x", "from_y", "to_x", "to_y"]),
+    fn("keyboard_type", "用键盘输入文字（打到当前焦点窗口）",
+      { text: { type: "string" } }, ["text"]),
+    fn("keyboard_hotkey", "按快捷键（优先于鼠标）：keys=[\"win\",\"e\"] 资源管理器、[\"ctrl\",\"l\"] 地址栏输入路径、[\"ctrl\",\"s\"] 保存、[\"alt\",\"tab\"] 切窗口",
+      { keys: { type: "array", items: { type: "string" } } }, ["keys"]),
+    fn("open_app", "打开电脑上的程序，如 记事本/微信/飞书/浏览器 或完整路径",
+      { app: { type: "string" } }, ["app"]),
+    fn("list_windows", "列出当前打开的窗口", {}, []),
+    fn("focus_window", "按标题聚焦/切换窗口（title 给标题关键词）",
+      { title: { type: "string" } }, ["title"]),
+    fn("wait_window", "等待某个窗口出现再操作（打开程序后先等加载，不要盲点）",
+      { title: { type: "string" }, timeout: { type: "number" } }, ["title"]),
+    fn("takeover_status", "查看电脑接管状态：当前步骤、鼠标位置、目标、是否暂停", {}, []),
+    fn("clipboard_get", "读取剪贴板内容", {}, []),
+    fn("clipboard_set", "把文字放进剪贴板", { text: { type: "string" } }, ["text"]),
+    fn("system_info", "查看电脑信息：系统/CPU/内存/磁盘/电池", {}, []),
+    fn("set_volume", "调系统音量 0-100", { level: { type: "number" } }, ["level"]),
+    fn("set_brightness", "调屏幕亮度 0-100", { level: { type: "number" } }, ["level"]),
+    fn("check_update", "去 GitHub 仓库查 olaagent 最新版本并和当前版本对比", {}, []),
+    fn("self_update", "把自己更新到最新版（保留配置和记忆，更新后提示重启）", {}, []),
   ];
   tools.push(
     fn("browser_open", "用可见浏览器打开网页（带 Agent 光标）", { url: { type: "string" } }, ["url"]),
@@ -1029,7 +5410,8 @@ function toolDefinitions(cfg) {
       if (!existing.has(t.function.name)) tools.push(t);
     }
   } catch (_) {}
-  return tools;
+  return tools.filter(t =>
+    toolPolicyFor(t.function.name, cfg && cfg._agent_id) !== "deny");
 }
 
 // ---------- 大脑调用 ----------
@@ -1037,6 +5419,40 @@ class LLMError extends Error {}
 function providerProtocol(cfg) {
   const prov = PROVIDERS.find(p => p.id === (cfg.provider || "deepseek"));
   return prov ? (prov.protocol || "openai") : "openai";
+}
+function thinkingLevel(cfg) {
+  const v = String((cfg && cfg.thinking) || "auto").toLowerCase();
+  return ["off", "low", "medium", "high", "auto"].includes(v) ? v : "auto";
+}
+function thinkingParams(cfg) {
+  const level = thinkingLevel(cfg);
+  return {
+    off: { temperature: 0.7, max_tokens: 4096, effort: "" },
+    low: { temperature: 0.5, max_tokens: 4096, effort: "low" },
+    medium: { temperature: 0.7, max_tokens: 8192, effort: "medium" },
+    high: { temperature: 0.7, max_tokens: 16384, effort: "high" },
+    auto: { temperature: 0.7, max_tokens: 8192, effort: "" },
+  }[level];
+}
+function effectiveConfig(agentId, modelOverride, providerOverride, thinkingOverride) {
+  const cfg = loadConfig();
+  const agent = agentConfig(agentId || "main");
+  if (agent.provider) {
+    cfg.provider = agent.provider;
+    const prov = PROVIDERS.find(x => x.id === agent.provider);
+    if (prov && prov.base_url) cfg.base_url = prov.base_url;
+  }
+  if (agent.model) cfg.model = agent.model;
+  if (agent.thinking) cfg.thinking = agent.thinking;
+  if (providerOverride) {
+    cfg.provider = providerOverride;
+    const prov = PROVIDERS.find(x => x.id === providerOverride);
+    if (prov && prov.base_url) cfg.base_url = prov.base_url;
+  }
+  if (modelOverride) cfg.model = modelOverride;
+  if (thinkingOverride) cfg.thinking = thinkingOverride;
+  cfg._agent_id = agentId || "main";
+  return cfg;
 }
 function apiKeyFor(cfg) {
   if (cfg.api_key) return cfg.api_key;
@@ -1061,16 +5477,21 @@ async function postBrainJson(url, payloadObj, headers) {
     throw new LLMError("大脑返回的内容看不懂：" + text.slice(0, 500));
   }
 }
-async function callOpenAI(cfg, messages) {
+async function callOpenAI(cfg, messages, opts) {
   const base = (cfg.base_url || "https://api.deepseek.com").replace(/\/+$/, "");
   const url = base.endsWith("/chat/completions") ? base : base + "/chat/completions";
   const headers = {};
   const key = apiKeyFor(cfg);
   if (key) headers.Authorization = "Bearer " + key;
-  const data = await postBrainJson(url, {
-    model: cfg.model || "deepseek-chat", messages,
-    tools: toolDefinitions(cfg), tool_choice: "auto", temperature: 0.7,
-  }, headers);
+  const tp = thinkingParams(cfg);
+  const payload = { model: cfg.model || "deepseek-chat", messages,
+    temperature: tp.temperature, max_tokens: tp.max_tokens };
+  if (tp.effort) payload.reasoning_effort = tp.effort;
+  if (!(opts && opts.noTools)) {
+    payload.tools = toolDefinitions(cfg);
+    payload.tool_choice = "auto";
+  }
+  const data = await postBrainJson(url, payload, headers);
   try { recordUsage(cfg, data.usage); } catch (_) {}
   try { return data.choices[0].message; } catch (_) {
     throw new LLMError("大脑返回的内容看不懂：" + JSON.stringify(data).slice(0, 500));
@@ -1094,7 +5515,7 @@ function anthropicContent(content) {
   }
   return blocks.length ? blocks : "";
 }
-function buildAnthropicPayload(cfg, messages) {
+function buildAnthropicPayload(cfg, messages, opts) {
   const systemParts = [], converted = [];
   for (const msg of messages) {
     if (msg.role === "system") {
@@ -1123,13 +5544,24 @@ function buildAnthropicPayload(cfg, messages) {
     converted.push({ role: msg.role === "assistant" ? "assistant" : "user",
       content: anthropicContent(msg.content) });
   }
-  const tools = toolDefinitions(cfg).map(tool => {
-    const func = tool.function || {};
-    return { name: func.name || "", description: func.description || "",
-      input_schema: func.parameters || { type: "object", properties: {} } };
-  });
+  const tpA = thinkingParams(cfg);
   const payload = { model: cfg.model || "claude-sonnet-4-5",
-    max_tokens: 4096, messages: converted, tools, temperature: 0.7 };
+    max_tokens: tpA.max_tokens, messages: converted,
+    temperature: tpA.temperature };
+  if (thinkingLevel(cfg) === "medium" || thinkingLevel(cfg) === "high") {
+    payload.thinking = { type: "enabled",
+      budget_tokens: thinkingLevel(cfg) === "high" ? 10240 : 4096 };
+    payload.temperature = 1.0;
+    payload.max_tokens = Math.max(payload.max_tokens,
+      payload.thinking.budget_tokens + 4096);
+  }
+  if (!(opts && opts.noTools)) {
+    payload.tools = toolDefinitions(cfg).map(tool => {
+      const func = tool.function || {};
+      return { name: func.name || "", description: func.description || "",
+        input_schema: func.parameters || { type: "object", properties: {} } };
+    });
+  }
   if (systemParts.length) payload.system = systemParts.join("\n");
   return payload;
 }
@@ -1146,11 +5578,11 @@ function parseAnthropicResponse(data) {
   if (toolCalls.length) message.tool_calls = toolCalls;
   return message;
 }
-async function callAnthropic(cfg, messages) {
+async function callAnthropic(cfg, messages, opts) {
   let base = (cfg.base_url || "https://api.anthropic.com").replace(/\/+$/, "");
   if (base.endsWith("/v1")) base = base.slice(0, -3);
   const data = await postBrainJson(base + "/v1/messages",
-    buildAnthropicPayload(cfg, messages),
+    buildAnthropicPayload(cfg, messages, opts),
     { "x-api-key": apiKeyFor(cfg), "anthropic-version": "2023-06-01" });
   const usage = data.usage || {};
   try { recordUsage(cfg, { prompt_tokens: usage.input_tokens || 0,
@@ -1193,7 +5625,7 @@ function geminiSchema(schema) {
   }
   return out;
 }
-function buildGeminiPayload(cfg, messages) {
+function buildGeminiPayload(cfg, messages, opts) {
   const systemParts = [], contents = [], callNames = {};
   for (const msg of messages)
     for (const tc of msg.tool_calls || [])
@@ -1229,9 +5661,12 @@ function buildGeminiPayload(cfg, messages) {
     return { name: func.name || "", description: func.description || "",
       parameters: geminiSchema(func.parameters) };
   });
-  const payload = { contents,
-    tools: [{ functionDeclarations: declarations }],
-    generationConfig: { temperature: 0.7 } };
+  const tpG = thinkingParams(cfg);
+  const payload = { contents, generationConfig: {
+    temperature: tpG.temperature, maxOutputTokens: tpG.max_tokens } };
+  if (!(opts && opts.noTools)) {
+    payload.tools = [{ functionDeclarations: declarations }];
+  }
   if (systemParts.length)
     payload.systemInstruction = { parts: [{ text: systemParts.join("\n") }] };
   return payload;
@@ -1252,14 +5687,14 @@ function parseGeminiResponse(data) {
   if (toolCalls.length) message.tool_calls = toolCalls;
   return message;
 }
-async function callGemini(cfg, messages) {
+async function callGemini(cfg, messages, opts) {
   let base = (cfg.base_url ||
     "https://generativelanguage.googleapis.com/v1beta").replace(/\/+$/, "");
   if (base.endsWith("/openai")) base = base.slice(0, -7);
   const model = cfg.model || "gemini-2.5-flash";
   const data = await postBrainJson(
     base + "/models/" + model + ":generateContent",
-    buildGeminiPayload(cfg, messages),
+    buildGeminiPayload(cfg, messages, opts),
     { "x-goog-api-key": apiKeyFor(cfg) });
   const usage = data.usageMetadata || {};
   try { recordUsage(cfg, { prompt_tokens: usage.promptTokenCount || 0,
@@ -1268,10 +5703,10 @@ async function callGemini(cfg, messages) {
     "大脑返回的内容看不懂：" + JSON.stringify(data).slice(0, 500));
   return parseGeminiResponse(data);
 }
-async function callLLMOnce(cfg, messages) {
+async function callLLMOnce(cfg, messages, opts) {
   const protocol = providerProtocol(cfg);
-  if (protocol === "anthropic") return callAnthropic(cfg, messages);
-  if (protocol === "gemini") return callGemini(cfg, messages);
+  if (protocol === "anthropic") return callAnthropic(cfg, messages, opts);
+  if (protocol === "gemini") return callGemini(cfg, messages, opts);
   if (protocol === "cloud") {
     const prov = providerById(cfg.provider || "");
     throw new LLMError((prov.label || cfg.provider) +
@@ -1279,7 +5714,7 @@ async function callLLMOnce(cfg, messages) {
       "解决办法：改用它的 OpenAI 兼容网关（如 OpenRouter），" +
       "或在 setup 里选「OpenAI 兼容自定义」填兼容端点。");
   }
-  return callOpenAI(cfg, messages);
+  return callOpenAI(cfg, messages, opts);
 }
 function modelsData() {
   return loadJson(path.join(DATA_DIR, "models.json"), { fallbacks: [], aliases: {} });
@@ -1288,12 +5723,41 @@ function resolveModelName(name) {
   const aliases = modelsData().aliases || {};
   return aliases[name] || name;
 }
+function normalizeFallback(raw) {
+  if (raw && typeof raw === "object") {
+    if (raw.provider && raw.model) return raw.provider + ":" + raw.model;
+    return String(raw.model || "");
+  }
+  return String(raw || "").trim();
+}
+function loadFallbacks() {
+  const data = modelsData();
+  return (data.fallbacks || []).map(normalizeFallback).filter(Boolean);
+}
 function fallbackConfigs(cfg) {
   const out = [];
   for (const raw of modelsData().fallbacks || []) {
+    const alt = Object.assign({}, cfg);
+    if (raw && typeof raw === "object") {
+      if (!raw.model) continue;
+      if (raw.provider) alt.provider = raw.provider;
+      if (raw.base_url) alt.base_url = raw.base_url;
+      else if (raw.provider) {
+        const prov = PROVIDERS.find(p => p.id === raw.provider);
+        if (prov && prov.base_url) alt.base_url = prov.base_url;
+      }
+      if (raw.api_key) alt.api_key = decryptSecret(raw.api_key);
+      else if (raw.provider) {
+        const prov = PROVIDERS.find(p => p.id === raw.provider);
+        const envKey = prov ? providerEnvKey(prov) : "";
+        if (envKey) alt.api_key = envKey;
+      }
+      alt.model = resolveModelName(raw.model);
+      out.push(alt);
+      continue;
+    }
     const item = String(raw || "").trim();
     if (!item) continue;
-    const alt = Object.assign({}, cfg);
     const idx = item.indexOf(":");
     if (idx > 0 && !item.startsWith("http")) {
       const pid = item.slice(0, idx), model = item.slice(idx + 1);
@@ -1313,17 +5777,332 @@ function fallbackConfigs(cfg) {
   }
   return out;
 }
-async function callLLM(cfg, messages) {
+async function callLLM(cfg, messages, opts) {
   const primary = Object.assign({}, cfg, { model: resolveModelName(cfg.model || "") });
   if (!primary.api_key) primary.api_key = apiKeyFor(primary);
   const chain = [primary].concat(fallbackConfigs(cfg));
   let lastError = null;
   for (const attempt of chain) {
-    try { return await callLLMOnce(attempt, messages); }
+    try { return await callLLMOnce(attempt, messages, opts); }
     catch (e) { lastError = e; }
   }
   if (chain.length > 1) throw new LLMError("主模型和 " + (chain.length - 1) +
     " 个备用模型都失败了。最后的错误：" + (lastError && lastError.message));
+  throw lastError;
+}
+// ---------- 真流式（与 Python core/brain.py 一致） ----------
+function httpStreamLines(urlStr, headers, bodyBuf, onLine, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let u;
+    try { u = new URL(urlStr); } catch (e) { reject(e); return; }
+    const lib = u.protocol === "https:" ? https : http;
+    const req = lib.request({
+      method: "POST", hostname: u.hostname,
+      port: u.port || (u.protocol === "https:" ? 443 : 80),
+      path: u.pathname + u.search, headers: headers || {},
+    }, res => {
+      const chunks = [];
+      let buffer = "";
+      res.setEncoding("utf8");
+      res.on("data", chunk => {
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          chunks.push(chunk);
+          return;
+        }
+        buffer += chunk;
+        let idx;
+        while ((idx = buffer.indexOf("\n")) >= 0) {
+          const line = buffer.slice(0, idx).replace(/\r$/, "");
+          buffer = buffer.slice(idx + 1);
+          try { onLine(line); } catch (e) { req.destroy(e); return; }
+        }
+      });
+      res.on("end", () => {
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          const text = chunks.join("");
+          reject(new LLMError(friendlyHttp(res.statusCode) +
+            (text ? "（原始信息：" + text.slice(0, 200) + "）" : "")));
+          return;
+        }
+        if (buffer.trim()) {
+          try { onLine(buffer.replace(/\r$/, "")); }
+          catch (e) { reject(e); return; }
+        }
+        resolve();
+      });
+      res.on("error", reject);
+    });
+    req.setTimeout(timeoutMs || 120000,
+      () => req.destroy(new Error("请求超时")));
+    req.on("error", e => {
+      if (e instanceof LLMError) reject(e);
+      else reject(new LLMError(friendlyNetwork(e.message)));
+    });
+    if (bodyBuf) req.write(bodyBuf);
+    req.end();
+  });
+}
+async function iterSseJson(url, payloadObj, headers, onData) {
+  const payload = Buffer.from(JSON.stringify(payloadObj), "utf8");
+  const allHeaders = Object.assign({}, headers, {
+    "Content-Type": "application/json", "Accept": "text/event-stream",
+    "Content-Length": payload.length });
+  let done = false;
+  await httpStreamLines(url, allHeaders, payload, rawLine => {
+    if (done) return;
+    let line = String(rawLine || "").trim();
+    if (!line || line.startsWith(":") || line.startsWith("event:")) return;
+    if (line.startsWith("data:")) line = line.slice(5).trim();
+    if (line === "[DONE]") { done = true; return; }
+    let data;
+    try { data = JSON.parse(line); } catch (_) { return; }
+    onData(data);
+  }, 120000);
+}
+function createOpenAIStreamParser(onDelta) {
+  const state = { contentParts: [], toolCalls: new Map(), usage: null,
+    sawChunk: false, finalMessage: null };
+  return {
+    state,
+    push(data) {
+      state.sawChunk = true;
+      if (data.usage) state.usage = data.usage;
+      const choices = data.choices || [];
+      if (!choices.length) return;
+      const choice = choices[0] || {};
+      if (choice.message && !choice.delta) {
+        const msg = choice.message;
+        if (msg.content) onDelta(msg.content);
+        state.finalMessage = msg;
+        return;
+      }
+      const delta = choice.delta || choice.message || {};
+      const text = delta.content || "";
+      if (text) { state.contentParts.push(text); onDelta(text); }
+      for (const tc of delta.tool_calls || []) {
+        const idx = tc.index === undefined ? state.toolCalls.size : tc.index;
+        let current = state.toolCalls.get(idx);
+        if (!current) {
+          current = { id: tc.id || "call_" + idx, type: "function",
+            function: { name: "", arguments: "" } };
+          state.toolCalls.set(idx, current);
+        }
+        if (tc.id) current.id = tc.id;
+        const func = tc.function || {};
+        if (func.name) current.function.name += func.name;
+        if (func.arguments) current.function.arguments += func.arguments;
+      }
+    },
+    finish() {
+      if (!state.sawChunk) throw new LLMError("大脑流式接口没有返回内容。");
+      if (state.finalMessage) return state.finalMessage;
+      const message = { role: "assistant",
+        content: state.contentParts.join("") };
+      if (state.toolCalls.size) {
+        message.tool_calls = Array.from(state.toolCalls.keys())
+          .sort((a, b) => a - b).map(k => state.toolCalls.get(k));
+      }
+      return message;
+    },
+  };
+}
+function createAnthropicStreamParser(onDelta) {
+  const state = { contentParts: [], blocks: new Map(), usage: {},
+    sawChunk: false };
+  return {
+    state,
+    push(data) {
+      state.sawChunk = true;
+      const kind = data.type;
+      if (kind === "message_start") {
+        Object.assign(state.usage, (data.message || {}).usage || {});
+      } else if (kind === "content_block_start") {
+        const block = data.content_block || {};
+        const idx = data.index === undefined ? state.blocks.size : data.index;
+        state.blocks.set(idx, { type: block.type, id: block.id,
+          name: block.name || "", text: block.text || "", arguments: "" });
+        if (block.type === "text" && block.text) {
+          state.contentParts.push(block.text);
+          onDelta(block.text);
+        }
+      } else if (kind === "content_block_delta") {
+        const idx = data.index === undefined ? 0 : data.index;
+        let block = state.blocks.get(idx);
+        if (!block) {
+          block = { type: "text", text: "", arguments: "" };
+          state.blocks.set(idx, block);
+        }
+        const delta = data.delta || {};
+        if (delta.type === "text_delta" && delta.text) {
+          block.text = (block.text || "") + delta.text;
+          state.contentParts.push(delta.text);
+          onDelta(delta.text);
+        } else if (delta.type === "input_json_delta") {
+          block.arguments = (block.arguments || "") +
+            String(delta.partial_json || "");
+        }
+      } else if (kind === "message_delta") {
+        Object.assign(state.usage, data.usage || {});
+      } else if (kind === "error") {
+        throw new LLMError("大脑流式接口出错：" +
+          JSON.stringify(data.error || data).slice(0, 300));
+      }
+    },
+    finish() {
+      if (!state.sawChunk) throw new LLMError("大脑流式接口没有返回内容。");
+      const message = { role: "assistant",
+        content: state.contentParts.join("") };
+      const toolCalls = [];
+      for (const idx of Array.from(state.blocks.keys()).sort((a, b) => a - b)) {
+        const block = state.blocks.get(idx);
+        if (block.type === "tool_use") {
+          toolCalls.push({ id: block.id || "call_" + idx, type: "function",
+            function: { name: block.name || "",
+              arguments: block.arguments || "{}" } });
+        }
+      }
+      if (toolCalls.length) message.tool_calls = toolCalls;
+      return message;
+    },
+  };
+}
+function createGeminiStreamParser(onDelta) {
+  const state = { contentParts: [], toolCalls: [], usage: {},
+    sawChunk: false };
+  return {
+    state,
+    push(data) {
+      state.sawChunk = true;
+      if (data.usageMetadata) state.usage = data.usageMetadata;
+      const candidates = data.candidates || [];
+      const parts = candidates.length
+        ? ((candidates[0].content || {}).parts || []) : [];
+      for (const part of parts) {
+        if (part.text) { state.contentParts.push(part.text); onDelta(part.text); }
+        else if (part.functionCall) {
+          state.toolCalls.push({
+            id: "call_" + state.toolCalls.length, type: "function",
+            function: { name: part.functionCall.name || "",
+              arguments: JSON.stringify(part.functionCall.args || {}) } });
+        }
+      }
+    },
+    finish() {
+      if (!state.sawChunk) throw new LLMError("大脑流式接口没有返回内容。");
+      const message = { role: "assistant",
+        content: state.contentParts.join("") };
+      if (state.toolCalls.length) message.tool_calls = state.toolCalls;
+      return message;
+    },
+  };
+}
+function parseOpenAIStreamChunks(chunks, onDelta) {
+  const parser = createOpenAIStreamParser(onDelta || (() => {}));
+  for (const c of chunks || []) parser.push(c);
+  return parser.finish();
+}
+function parseAnthropicStreamChunks(chunks, onDelta) {
+  const parser = createAnthropicStreamParser(onDelta || (() => {}));
+  for (const c of chunks || []) parser.push(c);
+  return parser.finish();
+}
+function parseGeminiStreamChunks(chunks, onDelta) {
+  const parser = createGeminiStreamParser(onDelta || (() => {}));
+  for (const c of chunks || []) parser.push(c);
+  return parser.finish();
+}
+async function callOpenAIStream(cfg, messages, onDelta) {
+  const base = (cfg.base_url || "https://api.deepseek.com")
+    .replace(/\/+$/, "");
+  const url = base.endsWith("/chat/completions")
+    ? base : base + "/chat/completions";
+  const headers = {};
+  const key = apiKeyFor(cfg);
+  if (key) headers.Authorization = "Bearer " + key;
+  const parser = createOpenAIStreamParser(onDelta);
+  const tpS = thinkingParams(cfg);
+  const streamPayload = {
+    model: cfg.model || "deepseek-chat", messages,
+    tools: toolDefinitions(cfg), tool_choice: "auto",
+    temperature: tpS.temperature, max_tokens: tpS.max_tokens,
+    stream: true, stream_options: { include_usage: true },
+  };
+  if (tpS.effort) streamPayload.reasoning_effort = tpS.effort;
+  await iterSseJson(url, streamPayload, headers, data => parser.push(data));
+  const message = parser.finish();
+  try { recordUsage(cfg, parser.state.usage); } catch (_) {}
+  return message;
+}
+async function callAnthropicStream(cfg, messages, onDelta) {
+  let base = (cfg.base_url || "https://api.anthropic.com")
+    .replace(/\/+$/, "");
+  if (base.endsWith("/v1")) base = base.slice(0, -3);
+  const payload = buildAnthropicPayload(cfg, messages);
+  payload.stream = true;
+  const parser = createAnthropicStreamParser(onDelta);
+  await iterSseJson(base + "/v1/messages", payload,
+    { "x-api-key": apiKeyFor(cfg), "anthropic-version": "2023-06-01" },
+    data => parser.push(data));
+  const message = parser.finish();
+  try {
+    recordUsage(cfg, {
+      prompt_tokens: parser.state.usage.input_tokens || 0,
+      completion_tokens: parser.state.usage.output_tokens || 0 });
+  } catch (_) {}
+  return message;
+}
+async function callGeminiStream(cfg, messages, onDelta) {
+  let base = (cfg.base_url ||
+    "https://generativelanguage.googleapis.com/v1beta").replace(/\/+$/, "");
+  if (base.endsWith("/openai")) base = base.slice(0, -7);
+  const model = cfg.model || "gemini-2.5-flash";
+  const parser = createGeminiStreamParser(onDelta);
+  await iterSseJson(
+    base + "/models/" + model + ":streamGenerateContent?alt=sse",
+    buildGeminiPayload(cfg, messages),
+    { "x-goog-api-key": apiKeyFor(cfg) }, data => parser.push(data));
+  const message = parser.finish();
+  try {
+    recordUsage(cfg, {
+      prompt_tokens: parser.state.usage.promptTokenCount || 0,
+      completion_tokens: parser.state.usage.candidatesTokenCount || 0 });
+  } catch (_) {}
+  return message;
+}
+async function callLLMOnceStream(cfg, messages, onDelta) {
+  const protocol = providerProtocol(cfg);
+  if (protocol === "anthropic") return callAnthropicStream(cfg, messages, onDelta);
+  if (protocol === "gemini") return callGeminiStream(cfg, messages, onDelta);
+  if (protocol === "cloud") {
+    const message = await callLLMOnce(cfg, messages);
+    if (message.content) onDelta(message.content);
+    return message;
+  }
+  return callOpenAIStream(cfg, messages, onDelta);
+}
+async function callLLMStream(cfg, messages, onDelta) {
+  onDelta = onDelta || (() => {});
+  const primary = Object.assign({}, cfg,
+    { model: resolveModelName(cfg.model || "") });
+  if (!primary.api_key) primary.api_key = apiKeyFor(primary);
+  const chain = [primary].concat(fallbackConfigs(cfg));
+  let lastError = null;
+  for (const attempt of chain) {
+    let emitted = false;
+    const emit = text => {
+      if (text) { emitted = true; onDelta(text); }
+    };
+    try { return await callLLMOnceStream(attempt, messages, emit); }
+    catch (e) {
+      lastError = e;
+      if (emitted) throw e;
+    }
+  }
+  if (chain.length > 1) {
+    throw new LLMError("主模型和 " + (chain.length - 1) +
+      " 个备用模型都失败了。最后的错误：" +
+      (lastError && lastError.message));
+  }
   throw lastError;
 }
 async function testConnection(cfg, timeoutMs) {
@@ -1358,8 +6137,50 @@ async function testConnection(cfg, timeoutMs) {
 
 // ---------- 智能体循环（命令确认暂停点与 Python 版一致） ----------
 const PENDING = new Map();
+const PENDING_META = new Map();
+function pendingQuestions() {
+  return Array.from(PENDING_META.values())
+    .sort((a, b) => a.created_at - b.created_at);
+}
+function describeAction(name, args) {
+  if (name === "run_command") return String(args.command || "");
+  if (name.startsWith("browser_")) {
+    return "浏览器操作 " + name + " " + (args.selector || args.text || "");
+  }
+  const labels = {
+    delete_file: "永久删除 " + (args.path || ""),
+    kill_process: "结束进程 pid " + (args.pid || ""),
+    mouse_click: "鼠标点击 (" + (args.x ?? "当前") + ", " + (args.y ?? "") + ")",
+    mouse_drag: "鼠标拖拽",
+    keyboard_type: "键盘输入：" + String(args.text || "").slice(0, 60),
+    keyboard_hotkey: "快捷键 " + (args.keys || []).join("+"),
+    open_app: "打开程序 " + (args.app || ""),
+    open_target: "直达打开 " + (args.target || args.path || args.app || ""),
+    visual_click: "视觉定位点击 " + (args.target || args.label || ""),
+    wait_window: "等待窗口 " + (args.title || ""),
+    takeover_status: "查看接管状态",
+    focus_window: "切换到窗口 " + (args.title || ""),
+    clipboard_set: "写入剪贴板",
+    set_volume: "音量调到 " + (args.level ?? ""),
+    set_brightness: "亮度调到 " + (args.level ?? ""),
+    self_update: "把自己更新到最新版（保留配置和记忆）",
+    send_feishu: "发消息到飞书群：" + String(args.text || "").slice(0, 60),
+    send_channel: "发消息到 " + (args.channel || "") + "：" +
+      String(args.text || "").slice(0, 60),
+    spawn_subagent: "派子代理后台处理：" + String(args.task || "").slice(0, 80),
+  };
+  return labels[name] || name;
+}
+function emitEvent(state, event) {
+  if (state && state.on_event) {
+    try { state.on_event(event); } catch (e) {
+      if (e instanceof SubagentCancelled) throw e;
+    }
+  }
+}
 function finalize(state, reply) {
-  saveSessionMessage(state.session_id, "assistant", reply);
+  saveSessionMessage(state.session_id, "assistant", reply,
+    state.agent_id, state.channel);
   try {
     const task = state.task_text || "";
     const tools = (state.tool_events || []).map(e => e.tool).filter(Boolean);
@@ -1368,10 +6189,14 @@ function finalize(state, reply) {
         !String(reply).startsWith("我已经连续做了"));
     }
   } catch (_) {}
-  return { status: "done", session_id: state.session_id, reply, tool_events: state.tool_events };
+  const result = { status: "done", session_id: state.session_id, reply,
+    tool_events: state.tool_events };
+  emitEvent(state, Object.assign({ type: "done" }, result));
+  return result;
 }
 async function runLoop(state) {
-  const cfg = loadConfig();
+  const cfg = state.cfg || effectiveConfig(state.agent_id);
+  state.cfg = cfg;
   while (true) {
     if (state.pending_calls !== null && state.pending_calls !== undefined) {
       const calls = state.pending_calls;
@@ -1382,37 +6207,39 @@ async function runLoop(state) {
         const name = func.name || "";
         let args = {};
         try { args = JSON.parse(func.arguments || "{}"); } catch (_) {}
-        if (name === "run_command" && commandDecision(args.command) === "deny") {
-          const result = "命令被执行策略拒绝（exec-policy）。请不要重试，换个办法或向你说明。";
+        const decision = toolDecision(name, args, cfg, state.agent_id);
+        if (decision === "deny") {
+          const result = "这个操作被工具策略拒绝（approvals tools）。请不要重试，换个办法或向你说明。";
           state.tool_events.push({ tool: name, summary: "策略拒绝执行" });
+          emitEvent(state, { type: "tool", tool: name,
+            summary: "策略拒绝执行" });
           state.messages.push({ role: "tool", tool_call_id: tc.id || ("call_" + idx), content: result });
           idx += 1;
           continue;
         }
-        if ((name === "browser_click" || name === "browser_type") &&
-            commandDecision(name) === "confirm") {
+        if (decision === "confirm") {
           const approvalId = crypto.randomBytes(16).toString("hex");
           state.pending_index = idx;
           PENDING.set(approvalId, state);
-          return {
+          PENDING_META.set(approvalId, {
+            approval_id: approvalId, tool: name,
+            summary: describeAction(name, args),
+            args_text: JSON.stringify(args).slice(0, 500),
+            agent_id: state.agent_id || "main",
+            session_id: state.session_id,
+            created_at: Date.now() / 1000 });
+          const approval = {
             status: "pending_approval", session_id: state.session_id,
-            approval_id: approvalId,
-            command: "浏览器操作 " + name + " " + (args.selector || args.text || ""),
+            approval_id: approvalId, command: describeAction(name, args),
             tool_events: state.tool_events,
           };
-        }
-        if (name === "run_command" && commandDecision(args.command) === "confirm") {
-          const approvalId = crypto.randomBytes(16).toString("hex");
-          state.pending_index = idx;
-          PENDING.set(approvalId, state);
-          return {
-            status: "pending_approval", session_id: state.session_id,
-            approval_id: approvalId, command: String(args.command || ""),
-            tool_events: state.tool_events,
-          };
+          emitEvent(state, Object.assign({ type: "approval" }, approval));
+          return approval;
         }
         const result = await executeTool(name, args, cfg);
         state.tool_events.push({ tool: name, summary: result.slice(0, 200) });
+        emitEvent(state, { type: "tool", tool: name,
+          summary: result.slice(0, 200) });
         state.messages.push({ role: "tool", tool_call_id: tc.id || ("call_" + idx), content: result });
         idx += 1;
       }
@@ -1425,8 +6252,15 @@ async function runLoop(state) {
     }
     state.step += 1;
     let message;
-    try { message = await callLLM(cfg, state.messages); }
-    catch (e) { return finalize(state, e.message); }
+    try {
+      message = state.on_event
+        ? await callLLMStream(cfg, state.messages,
+            text => emitEvent(state, { type: "delta", text }))
+        : await callLLM(cfg, state.messages);
+    } catch (e) {
+      if (e instanceof SubagentCancelled) throw e;
+      return finalize(state, e.message);
+    }
     const toolCalls = message.tool_calls || [];
     const content = message.content || "";
     if (!toolCalls.length) return finalize(state, content || "（大脑没有返回内容，再试一次吧）");
@@ -1441,11 +6275,19 @@ function modelSupportsVision(model) {
   const m = String(model || "").toLowerCase();
   return VISION_HINTS.some(h => m.includes(h));
 }
-async function startChat(sessionId, userText, image) {
-  const cfg = loadConfig();
+async function startChat(sessionId, userText, image, options) {
+  if (image && typeof image === "object") { options = image; image = null; }
+  options = options || {};
+  const onEvent = options.onEvent || options.on_event || null;
+  const agentId = options.agent_id || "main";
+  const channel = options.channel || "web";
+  const cfg = effectiveConfig(agentId,
+    options.model_override || options.model,
+    options.provider_override || options.provider,
+    options.thinking_override || options.thinking);
   if (!sessionId) sessionId = crypto.randomBytes(6).toString("hex");
   const history = sessionHistory(sessionId);
-  saveSessionMessage(sessionId, "user", userText);
+  saveSessionMessage(sessionId, "user", userText, agentId, channel);
   try {
     if (userText && detectCorrection(userText)) recordLesson(userText);
   } catch (_) {}
@@ -1453,14 +6295,14 @@ async function startChat(sessionId, userText, image) {
   if (prov.need_key && !cfg.api_key) {
     const reply = "我还没接上大脑呢。请在终端运行 olaagent setup 按提示填好 Key，" +
       "或者点右上角「设置」粘贴保存，然后再跟我说话。Key 只存在你这台电脑上，不会发给任何人。";
-    saveSessionMessage(sessionId, "assistant", reply);
+    saveSessionMessage(sessionId, "assistant", reply, agentId, channel);
     return { status: "need_setup", session_id: sessionId, reply, tool_events: [] };
   }
   if (image && !modelSupportsVision(cfg.model)) {
     const reply = "你发了图片，但当前模型 " + cfg.model + " 不支持看图。" +
       "换一个多模态模型（比如 qwen-vl、glm-4v、gpt-4o）再发，" +
       "或者把图片里的文字打出来发我。";
-    saveSessionMessage(sessionId, "assistant", reply);
+    saveSessionMessage(sessionId, "assistant", reply, agentId, channel);
     return { status: "done", session_id: sessionId, reply, tool_events: [] };
   }
   const userMsg = image
@@ -1468,7 +6310,7 @@ async function startChat(sessionId, userText, image) {
         { type: "text", text: userText || "看看这张图片" },
         { type: "image_url", image_url: { url: image } }] }
     : { role: "user", content: userText };
-  let systemPrompt = buildSystemPrompt(cfg);
+  let systemPrompt = buildSystemPrompt(cfg, userText || "");
   try {
     const exp = relevantExperienceText(userText || "");
     if (exp) systemPrompt += "\n\n" + exp;
@@ -1479,13 +6321,21 @@ async function startChat(sessionId, userText, image) {
     task_text: userText || "",
     session_id: sessionId, messages, tool_events: [], step: 0,
     pending_calls: null, pending_index: 0,
+    on_event: onEvent, agent_id: agentId, channel, cfg,
   });
 }
-async function resolveApproval(approvalId, approved) {
+async function resolveApproval(approvalId, approved, onEvent, scope) {
+  if (onEvent && typeof onEvent === "object") {
+    scope = scope || onEvent.scope;
+    onEvent = onEvent.onEvent || onEvent.on_event || null;
+  }
+  scope = scope === "always" ? "always" : "once";
   const state = PENDING.get(approvalId);
   PENDING.delete(approvalId);
+  PENDING_META.delete(approvalId);
   if (!state) return { status: "error", reply: "这个确认已经过期了，请重新发一遍你的要求。", tool_events: [] };
-  const cfg = loadConfig();
+  if (onEvent) state.on_event = onEvent;
+  const cfg = state.cfg || effectiveConfig(state.agent_id);
   const calls = state.pending_calls;
   const idx = state.pending_index;
   const tc = calls[idx];
@@ -1497,8 +6347,13 @@ async function resolveApproval(approvalId, approved) {
   }
   let result;
   if (approved) {
+    if (scope === "always" && toolName === "run_command" && args.command) {
+      grantExecApproval(String(args.command), "always");
+    }
     result = await executeTool(toolName, args, cfg);
     state.tool_events.push({ tool: toolName, summary: result.slice(0, 200) });
+    emitEvent(state, { type: "tool", tool: toolName,
+      summary: result.slice(0, 200) });
   } else {
     result = "你拒绝了这个操作，没有执行。请不要重试同一操作，换个办法或向你说明。";
     state.tool_events.push({ tool: toolName, summary: "你已拒绝执行" });
@@ -1509,39 +6364,12 @@ async function resolveApproval(approvalId, approved) {
 }
 
 // ---------- 定时提醒后台 ----------
+let _automationTickRunning = false;
 function cronTick() {
-  try {
-    const file = path.join(DATA_DIR, "cron.json");
-    let data = loadJson(file, { jobs: [], runs: [] });
-    const now = Date.now() / 1000;
-    let changed = false;
-    for (const job of data.jobs || []) {
-      if (!job.enabled) continue;
-      let due = false;
-      if (job.every_minutes) {
-        const last = job.last_run || job.created_at || now;
-        due = now - last >= parseFloat(job.every_minutes) * 60;
-      } else if (job.at) {
-        const d = new Date();
-        const hhmm = String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
-        const today = d.toISOString().slice(0, 10);
-        due = hhmm === job.at && job.last_run_day !== today;
-        if (due) job.last_run_day = today;
-      }
-      if (due) {
-        job.last_run = now;
-        changed = true;
-        runCronJob(job).then(() => {
-          const fresh = loadJson(file, data);
-          for (const j of fresh.jobs || []) if (j.id === job.id) {
-            j.last_run = job.last_run; j.last_run_day = job.last_run_day;
-          }
-          saveJson(file, fresh);
-        }).catch(() => {});
-      }
-    }
-    if (changed) saveJson(file, data);
-  } catch (_) {}
+  if (_automationTickRunning) return;
+  _automationTickRunning = true;
+  automationTick().catch(() => {})
+    .finally(() => { _automationTickRunning = false; });
 }
 let lastHeartbeat = 0;
 function heartbeatTick() {
@@ -1813,6 +6641,38 @@ async function cmdSetup() {
     if (secret) cfg.feishu_app_secret = secret;
     console.log("  说明：凭证先存本机；事件订阅地址 /channels/feishu/event，开通步骤见 docs/channels.md。");
   }
+  if (cfg.channels.includes("telegram")) {
+    const token = await askSecret(
+      "  Telegram Bot Token（输入时不显示，回车保留已有/跳过）：");
+    if (token) cfg.telegram_bot_token = token;
+    console.log("  说明：服务启动后长轮询收发；陌生人先配对，白名单见 docs/channels.md。");
+  }
+  if (cfg.channels.includes("discord")) {
+    const token = await askSecret(
+      "  Discord Bot Token（输入时不显示，回车保留已有/跳过）：");
+    if (token) cfg.discord_bot_token = token;
+    const hook = await ask(
+      "  Discord webhook 地址（回车保留已有/跳过；只发送可用）：");
+    if (hook) cfg.discord_webhook = hook;
+    console.log("  说明：Bot 接收需在开发者后台开启 Message Content Intent。");
+  }
+  if (cfg.channels.includes("wecom")) {
+    const hook = await ask(
+      "  企业微信群 webhook 地址（回车保留已有/跳过）：");
+    if (hook) cfg.wecom_webhook = hook;
+  }
+  if (cfg.channels.includes("dingtalk")) {
+    const hook = await ask(
+      "  钉钉群 webhook 地址（回车保留已有/跳过）：");
+    if (hook) cfg.dingtalk_webhook = hook;
+    const secret = await askSecret(
+      "  钉钉加签密钥（输入时不显示，回车保留已有/跳过）：");
+    if (secret) cfg.dingtalk_secret = secret;
+  }
+  if (cfg.channels.includes("whatsapp") || cfg.channels.includes("wechat")) {
+    console.log("  说明：WhatsApp 需 Business 账号与模板审核，个人微信无官方机器人接口；" +
+      "日常双向聊天建议飞书/企业微信/Telegram。");
+  }
   console.log("  已选通道：" + cfg.channels.map(channelLabel).join("、"));
 
   const vcDef = VERSION_CHANNELS.findIndex(v => v.id === (cfg.version_channel || "stable")) + 1;
@@ -1823,6 +6683,100 @@ async function cmdSetup() {
   const name = await ask("\n第 6 步：智能体的名字（回车就叫 " + (cfg.name || "ola") + "）：");
   if (name) cfg.name = name.slice(0, 40);
 
+  console.log("\n它能操作你的电脑：建文件夹、整理文件、运行命令、点鼠标打字。");
+  console.log("  危险操作（格式化/关机/删系统等）永远会先问你，所有操作都有记录可查。");
+  const fDef = FREEDOM_MODES.findIndex(f => f.id === freedomMode(cfg)) + 1;
+  const fmode = FREEDOM_MODES[await choose("\n第 7 步：选自由度",
+    FREEDOM_MODES.map(f => f.label), fDef || 1)];
+  applyFreedom(cfg, fmode.id);
+
+  const fallbackRaw = await ask(
+    "\n第 8 步：备用模型（可跳过；填 模型名 或 服务商id:模型名，如 deepseek:deepseek-chat）：");
+  let fallbackLabel = "未设置（可之后在设置页补）";
+  if (fallbackRaw) {
+    let fProvider, fModel;
+    if (fallbackRaw.includes(":")) {
+      const idx = fallbackRaw.indexOf(":");
+      fProvider = fallbackRaw.slice(0, idx).trim();
+      fModel = fallbackRaw.slice(idx + 1).trim();
+    } else { fProvider = cfg.provider; fModel = fallbackRaw; }
+    const fProv = providerById(fProvider);
+    const data = modelsData();
+    data.fallbacks = [fProv.id + ":" + fModel];
+    saveData("models.json", data);
+    fallbackLabel = fProv.label + " · " + fModel;
+    if (fProv.id !== cfg.provider) {
+      console.log("  提醒：备用服务商与主服务商不同，它的 Key 需在设置页或 models 命令里补。");
+    }
+  } else {
+    const existing = loadFallbacks();
+    if (existing.length) fallbackLabel = existing[0];
+  }
+
+  const voiceIdx = await choose("\n第 9 步：选语音方式", [
+    "浏览器自带朗读与语音输入（推荐，零配置）",
+    "配置 Whisper 兼容语音识别服务（STT）",
+    "先不用语音",
+  ], 1);
+  if (voiceIdx === 0) cfg.tts_provider = "browser";
+  else if (voiceIdx === 1) {
+    cfg.tts_provider = "browser";
+    const sttBase = await ask(
+      "  STT 接口地址（如 https://api.openai.com/v1，回车跳过）：");
+    if (sttBase) cfg.stt_base_url = sttBase.replace(/\/+$/, "");
+    const sttKey = await askSecret("  STT API Key（回车保留已有/跳过）：");
+    if (sttKey) cfg.stt_api_key = sttKey;
+    const sttModel = await ask("  STT 模型名（回车用 whisper-1）：");
+    cfg.stt_model = sttModel || cfg.stt_model || "whisper-1";
+  } else cfg.tts_provider = "off";
+
+  const themeIdx = await choose("\n第 10 步：选客户端主题",
+    ["浅色（推荐）", "深色", "跟随系统"], 1);
+  cfg.theme = ["light", "dark", "system"][themeIdx];
+  const hotkey = await ask("  桌面全局快捷键（回车用 " +
+    (cfg.desktop_hotkey || "Alt+Space") + "）：");
+  if (hotkey) cfg.desktop_hotkey = hotkey;
+  const autostart = (await ask(
+    "  开机自动启动桌面客户端吗？(y/N)：")).toLowerCase();
+  cfg.desktop_autostart = autostart === "y" || autostart === "yes";
+
+  const heavyIdx = await choose("\n第 11 步：选配置预设", [
+    "重型版（推荐）：装常用技能插件、联网搜索、thinking 自动，装完即重型可用",
+    "轻量版：只装基础，之后自己加",
+  ], 1);
+  let heavyLabel = "轻量版";
+  if (heavyIdx === 0) {
+    cfg.heavy_preset = true;
+    if (!cfg.thinking || cfg.thinking === "auto") cfg.thinking = "auto";
+    if (!cfg.search_provider) cfg.search_provider = "duckduckgo";
+    heavyLabel = "重型版";
+    saveConfig(cfg);
+    const wantSkills = ["daily-briefing", "english-coach", "file-organizer",
+      "web-research", "writing-assistant", "code-assistant"];
+    const wantPlugins = ["calculator", "notes", "todo", "weather",
+      "calendar", "rss-reader", "web-title"];
+    let installedCount = 0;
+    for (const name of wantSkills) {
+      try {
+        const entry = findRegistryEntry("skills", name);
+        if (entry) { await installSkillEntry(entry); installedCount++; }
+      } catch (_) {}
+    }
+    for (const name of wantPlugins) {
+      try {
+        const entry = findRegistryEntry("plugins", name);
+        if (entry) { await installPluginEntry(entry); installedCount++; }
+      } catch (_) {}
+    }
+    console.log("  重型预设已装常用技能插件 " + installedCount + " 个。");
+    if (!fallbackRaw && !loadFallbacks().length) {
+      console.log("  提醒：还没配备用模型，之后在设置页补一个更稳。");
+    }
+    if ((cfg.channels || []).length <= 2) {
+      console.log("  提醒：通道目前只有网页/终端，想在飞书/Telegram 里用可运行 olaagent channels add。");
+    }
+  } else cfg.heavy_preset = false;
+
   saveConfig(cfg);
   console.log("\n" + "=".repeat(52));
   console.log("  配置好了！摘要：");
@@ -1830,6 +6784,19 @@ async function cmdSetup() {
   console.log("    大脑：" + prov.label + " · 模型 " + cfg.model);
   console.log("    通道：" + cfg.channels.map(channelLabel).join("、"));
   console.log("    版本通道：" + vc.label.split("（")[0] + "（当前版本 v" + VERSION + "）");
+  console.log("    自由度：" + fmode.label.split("：")[0] +
+    "（文件权限 " + cfg.file_access + "，确认策略 " + cfg.command_confirm + "）");
+  console.log("    备用模型：" + fallbackLabel);
+  console.log("    语音：" + (cfg.tts_provider || "browser") +
+    (cfg.stt_base_url ? " + STT " + cfg.stt_base_url : ""));
+  console.log("    凭证：已用本机密钥派生加密保存，界面只显示掩码");
+  console.log("    预设：" + heavyLabel + "，搜索 " +
+    (cfg.search_provider || "duckduckgo") + "，thinking " +
+    (cfg.thinking || "auto"));
+  console.log("    客户端：主题 " + (cfg.theme || "light") + "，快捷键 " +
+    (cfg.desktop_hotkey || "Alt+Space") + "，开机自启 " +
+    (cfg.desktop_autostart ? "开" : "关"));
+  console.log("    标志：白底黑图，小女孩面对笔记本电脑");
   console.log("  下一步：");
   console.log("    olaagent start   打开聊天窗口");
   console.log("    olaagent chat    在终端里聊天");
@@ -1883,8 +6850,9 @@ function cmdChannels() {
         : "，还没填 Bot Token（channels login telegram）";
     }
     if (ch.id === "discord") {
-      extra = cfg.discord_webhook ? "，webhook 已填可发消息（Bot 接收预留）"
-        : "，还没填 webhook（channels add discord）";
+      extra = cfg.discord_bot_token ? "，Bot Token 已填，Gateway 长连接接收"
+        : cfg.discord_webhook ? "，webhook 已填可发消息"
+        : "，还没填 Bot Token/webhook（channels add discord）";
     }
     if (ch.id === "wecom") {
       extra = cfg.wecom_webhook ? "，webhook 已填可发消息"
@@ -1895,7 +6863,9 @@ function cmdChannels() {
         : "，还没填 webhook（channels add dingtalk）";
     }
     if (["whatsapp", "wechat"].includes(ch.id)) {
-      extra = "，插件式预留（配置入口已就绪）";
+      extra = ch.id === "whatsapp"
+        ? "，需 Business 账号与模板审核；替代：飞书/企业微信/Telegram"
+        : "，个人微信无官方机器人接口；替代：飞书/企业微信/Telegram";
     }
     console.log("  " + (on ? "[开]" : "[关]") + " " + ch.label + extra);
   }
@@ -1909,12 +6879,13 @@ const CONFIG_KEYS = ["name", "provider", "model", "base_url", "api_key", "channe
   "wechat_app_id", "wechat_app_secret", "feishu_verification_token",
   "tts_provider", "stt_base_url", "stt_api_key", "stt_model",
   "version_channel", "feishu_webhook", "feishu_app_id", "feishu_app_secret",
-  "learning"];
-const SECRET_KEYS = new Set(["api_key", "feishu_webhook", "feishu_app_secret",
-  "telegram_bot_token", "discord_bot_token", "discord_webhook",
-  "wecom_webhook", "dingtalk_webhook", "dingtalk_secret", "feishu_encrypt_key",
-  "whatsapp_token",
-  "wechat_app_secret", "feishu_verification_token", "stt_api_key"]);
+  "learning", "freedom", "file_access", "command_confirm",
+  "theme", "desktop_hotkey", "desktop_autostart", "close_to_tray",
+  "telegram_require_mention", "thinking", "search_provider",
+  "search_api_key", "search_base_url", "image_base_url", "image_api_key",
+  "image_model", "image_size", "tts_base_url", "tts_api_key", "tts_model",
+  "tts_voice", "egress_mode", "egress_allowlist", "heavy_preset"];
+const SECRET_KEYS = new Set(SECRET_CONFIG_KEYS);
 function printConfig(cfg) {
   const prov = providerById(cfg.provider);
   console.log("当前配置（文件 " + CONFIG_FILE + "）：");
@@ -1928,7 +6899,27 @@ function printConfig(cfg) {
   console.log("  version_channel = " + cfg.version_channel + "（" + versionChannelLabel(cfg.version_channel || "") + "）");
   console.log("  feishu_webhook  = " + (maskSecret(cfg.feishu_webhook) || "（未填）"));
   console.log("  feishu_app_id   = " + (cfg.feishu_app_id || "（未填）"));
-  console.log("  feishu_app_secret = " + (maskSecret(cfg.feishu_app_secret) || "（未填）"));
+  console.log("  freedom         = " + (cfg.freedom || "high") + "（high 高自由 / medium / low）");
+  console.log("  file_access     = " + (cfg.file_access || "full") +
+    "（full 全盘 / home 用户目录 / sandbox 仅 workspace）");
+  console.log("  command_confirm = " + (cfg.command_confirm || "dangerous") +
+    "（dangerous 危险才问 / always 每次问 / never 不问）");
+  console.log("  theme           = " + (cfg.theme || "light"));
+  console.log("  desktop_hotkey  = " + (cfg.desktop_hotkey || "Alt+Space"));
+  console.log("  desktop_autostart = " + !!cfg.desktop_autostart);
+  console.log("  close_to_tray   = " + (cfg.close_to_tray !== false));
+  console.log("  telegram_require_mention = " + !!cfg.telegram_require_mention);
+  console.log("  thinking        = " + (cfg.thinking || "auto") +
+    "（off/low/medium/high/auto）");
+  console.log("  search_provider = " + (cfg.search_provider || "duckduckgo"));
+  console.log("  image_model     = " + (cfg.image_model || "dall-e-3"));
+  console.log("  tts_model       = " + (cfg.tts_model || "tts-1") +
+    "，voice=" + (cfg.tts_voice || "alloy"));
+  console.log("  egress_mode     = " + (cfg.egress_mode || "off") +
+    "，allowlist=" + ((cfg.egress_allowlist || []).join(",") || "（空）"));
+  console.log("  heavy_preset    = " + !!cfg.heavy_preset);
+  console.log("  凭证存储        = 本机密钥派生加密，界面掩码显示");
+console.log("  feishu_app_secret = " + (maskSecret(cfg.feishu_app_secret) || "（未填）"));
 }
 function cmdConfig(args) {
   ensureDirs();
@@ -1943,7 +6934,7 @@ function cmdConfig(args) {
     for (const pair of pairs) {
       const i = pair.indexOf("=");
       if (i < 0) { console.log("看不懂这一项：" + pair + "（要写成 键=值）"); return 1; }
-      const key = pair.slice(0, i).trim(), value = pair.slice(i + 1).trim();
+      const key = pair.slice(0, i).trim(); let value = pair.slice(i + 1).trim();
       if (!CONFIG_KEYS.includes(key)) {
         console.log("没有这个键：" + key + "。可改的键：" + CONFIG_KEYS.join("、")); return 1;
       }
@@ -1956,9 +6947,46 @@ function cmdConfig(args) {
       if (key === "channel" && !CHANNELS.some(c => c.id === value)) {
         console.log("通道只能选：" + CHANNELS.map(c => c.id).join("、")); return 1;
       }
-      if (key === "learning") {
+      if (key === "freedom" && !["high", "medium", "low"].includes(value)) {
+        console.log("自由度只能选：high（高，推荐）/ medium（中）/ low（低）"); return 1;
+      }
+      if (key === "file_access" && !["sandbox", "home", "full"].includes(value)) {
+        console.log("文件权限只能选：full（全盘）/ home（用户目录）/ sandbox（仅 workspace）");
+        return 1;
+      }
+      if (key === "command_confirm" &&
+          !["always", "dangerous", "never"].includes(value)) {
+        console.log("确认策略只能选：dangerous（危险才问）/ always（每次问）/ never（不问）");
+        return 1;
+      }
+      if (key === "thinking" &&
+          !["off", "low", "medium", "high", "auto"].includes(value)) {
+        console.log("thinking 只能选：off/low/medium/high/auto"); return 1;
+      }
+      if (key === "search_provider" &&
+          !["duckduckgo", "brave", "tavily", "serpapi", "custom"].includes(value)) {
+        console.log("search_provider 只能选：duckduckgo/brave/tavily/serpapi/custom");
+        return 1;
+      }
+      if (key === "egress_mode" && !["off", "allowlist"].includes(value)) {
+        console.log("egress_mode 只能选：off/allowlist"); return 1;
+      }
+      if (key === "theme" && !["light", "dark", "system"].includes(value)) {
+        console.log("主题只能选：light（浅色）/ dark（深色）/ system（跟随系统）");
+        return 1;
+      }
+      if (key === "freedom") {
+        applyFreedom(cfg, value);
+        console.log("  已同步：file_access=" + cfg.file_access +
+          "，command_confirm=" + cfg.command_confirm);
+      } else if (key === "egress_allowlist") {
+        cfg[key] = value.split(/[,，]/).map(x => x.trim()).filter(Boolean);
+        value = cfg[key].join(",");
+      } else if (["learning", "desktop_autostart", "close_to_tray",
+          "telegram_require_mention", "heavy_preset"].includes(key)) {
         cfg[key] = !["off", "false", "0", "no", "关"]
           .includes(value.trim().toLowerCase());
+        value = cfg[key] ? "on" : "off";
       } else cfg[key] = value;
       if (key === "provider") {
         const prov = providerById(value);
@@ -2068,6 +7096,41 @@ async function cmdChat() {
 
 
 // ---------- 仪表盘状态（与 Python 版 /api/status 同形状） ----------
+function computerStatus(cfg) {
+  const shot = loadJson(path.join(DATA_DIR, "last_screenshot.json"), {});
+  let takeover = {};
+  try {
+    takeover = takeoverState();
+    const pos = mousePositionCached();
+    if (pos) takeover.mouse = pos;
+  } catch (_) {}
+  return {
+    freedom: freedomMode(cfg), file_access: fileAccessMode(cfg),
+    command_confirm: commandConfirmMode(cfg),
+    user_home: USER_HOME, workspace: WORKSPACE,
+    actions: recentComputerActions(50),
+    last_screenshot: shot && typeof shot === "object" ? shot : {},
+    takeover,
+  };
+}
+function updateStatus() {
+  const cacheFile = path.join(DATA_DIR, "update_check.json");
+  let cache = loadJson(cacheFile, {});
+  if (!cache || typeof cache !== "object") cache = {};
+  const fresh = Date.now() / 1000 - (cache.checked_at || 0) < 6 * 3600;
+  if (!fresh) {
+    checkUpdate().then(result => {
+      result.checked_at = Date.now() / 1000;
+      saveJson(cacheFile, result);
+    }).catch(() => {});
+  }
+  return {
+    current: VERSION, latest: cache.latest || "",
+    has_update: !!cache.has_update, notes: cache.notes || "",
+    error: cache.error || "", checked_at: cache.checked_at || 0,
+    repo: "https://github.com/aolizhangguan-boop/olaagent",
+  };
+}
 function buildStatus() {
   const cfg = loadConfig();
   const prov = providerById(cfg.provider || "deepseek");
@@ -2100,7 +7163,60 @@ function buildStatus() {
       { running: false, step: "空闲", url: "" }),
     channels_detail: channelsDetail(cfg),
     heartbeat: heartbeatStatus(),
+    computer: computerStatus(cfg),
+    update: updateStatus(),
+    tasks: tasksStatus(),
+    automation: automationStatus(),
+    security: securityStatus(cfg),
   };
+}
+function tasksStatus() {
+  try { return tasksSummary(); }
+  catch (e) {
+    return { ok: false, subagents: [], goals: [], agents: [],
+      error: e.message };
+  }
+}
+function automationStatus() {
+  try { return automationSummary(); }
+  catch (e) {
+    return { cron: [], watchers: [], webhooks: [], hooks: [], runs: [],
+      error: e.message };
+  }
+}
+function securityStatus(cfg) {
+  try { return securityAudit(cfg); }
+  catch (e) { return { ok: false, checks: [], error: e.message }; }
+}
+function modelsPayload(cfg) {
+  cfg = cfg || loadConfig();
+  const prov = providerById(cfg.provider);
+  return {
+    ok: true,
+    current: {
+      provider: prov.id, provider_label: prov.label,
+      model: cfg.model || "", base_url: cfg.base_url || "",
+      has_key: !!cfg.api_key, api_key_masked: maskSecret(cfg.api_key || ""),
+      need_key: !!prov.need_key,
+    },
+    providers: PROVIDERS.map(item => ({
+      id: item.id, label: item.label, group: item.group || "",
+      base_url: item.base_url || "", need_key: !!item.need_key,
+      models: item.models || [], default_model: item.default_model || "",
+    })),
+    fallbacks: loadFallbacks(),
+  };
+}
+async function selfUpdate() {
+  const result = await checkUpdate();
+  if (result.error) return { ok: false, message: "", error: result.error };
+  if (!result.has_update) {
+    return { ok: true, message: "已是最新版 v" + VERSION, error: "" };
+  }
+  try { backupBeforeUpgrade(); } catch (_) {}
+  const [ok, message] = await applyUpdate(false);
+  return { ok, message: ok ? "已更新到 v" + result.latest + "。" + message
+    : message, error: ok ? "" : message };
 }
 const CHANNEL_DETAIL_DEFS = [
   ["web", "网页窗口", [], "用浏览器打开就能聊天"],
@@ -2112,15 +7228,15 @@ const CHANNEL_DETAIL_DEFS = [
   ["telegram", "Telegram 机器人", [["telegram_bot_token"]],
     "还没填 Telegram 机器人 Token，填了就能在 Telegram 里聊天"],
   ["discord", "Discord", [["discord_webhook"], ["discord_bot_token"]],
-    "还没填 Discord 频道 webhook，填了 ola 就能往频道发消息（Bot 接收预留）"],
+    "还没填 Discord webhook 或 Bot Token；Bot Token 可长连接接收，webhook 可发送"],
   ["wecom", "企业微信", [["wecom_webhook"], ["wecom_corp_id", "wecom_corp_secret"]],
     "还没填企业微信群 webhook，填了 ola 就能往群里发消息"],
   ["dingtalk", "钉钉", [["dingtalk_webhook"], ["dingtalk_app_key", "dingtalk_app_secret"]],
     "还没填钉钉群 webhook，填了 ola 就能往群里发消息"],
   ["whatsapp", "WhatsApp", [["whatsapp_token"]],
-    "还没填 WhatsApp Token；这是预留通道，需 Business 账号与审核"],
+    "WhatsApp 需 Business 账号、号码与模板审核；替代方案：飞书/企业微信/Telegram"],
   ["wechat", "微信", [["wechat_app_id", "wechat_app_secret"]],
-    "还没填微信 AppID 和 Secret；这是预留通道，需公众号/企业微信资质与审核"],
+    "个人微信无官方机器人接口；替代方案：飞书/企业微信/Telegram"],
 ];
 function channelsDetail(cfg) {
   const raw = loadJson(CONFIG_FILE, {});
@@ -2224,33 +7340,245 @@ function openAppWindow(url) {
     spawn("xdg-open", [url], { detached: true, stdio: "ignore" }).unref();
   }
 }
-// ---------- 即时通讯通道（飞书事件 / Telegram 长轮询） ----------
+// ---------- 即时通讯通道（与 Python channels/im.py 一致） ----------
 const PLUGIN_CHANNELS = {
   whatsapp: { label: "WhatsApp", config_key: "whatsapp_token",
-    status: "预留：配置入口已就绪，需 WhatsApp Business 账号与审核" },
+    status: "预留：需 WhatsApp Business 账号、号码与模板审核；" +
+      "替代方案先用飞书/企业微信/Telegram" },
   wechat: { label: "微信", config_key: "wechat_app_secret",
-    status: "预留：配置入口已就绪，需公众号/企业微信资质与审核" },
+    status: "预留：个人微信无官方机器人接口，需公众号/企业微信" +
+      "资质与审核；替代方案先用企业微信/飞书" },
 };
-async function postJson(url, payload, headers) {
-  const body = Buffer.from(JSON.stringify(payload), "utf8");
-  const resp = await httpRequest("POST", url,
-    Object.assign({ "Content-Type": "application/json",
-      "Content-Length": body.length }, headers || {}), body, 30000);
-  return JSON.parse(resp.body.toString("utf8") || "{}");
+const WEBHOOK_CHANNELS = {
+  feishu_webhook: { label: "飞书群", config_key: "feishu_webhook" },
+  discord: { label: "Discord", config_key: "discord_webhook" },
+  wecom: { label: "企业微信群", config_key: "wecom_webhook" },
+  dingtalk: { label: "钉钉群", config_key: "dingtalk_webhook" },
+};
+const CHANNEL_STATE_FILE = path.join(DATA_DIR, "channel_state.json");
+let _feishuTokenCache = { value: "", expires_at: 0 };
+async function requestJson(method, url, payload, headers, timeoutMs) {
+  let body = null;
+  const allHeaders = Object.assign({}, headers || {});
+  if (payload !== null && payload !== undefined) {
+    body = Buffer.from(JSON.stringify(payload), "utf8");
+    allHeaders["Content-Type"] = "application/json";
+    allHeaders["Content-Length"] = body.length;
+  }
+  const resp = await httpRequest(method, url, allHeaders, body,
+    timeoutMs || 30000);
+  const text = resp.body.toString("utf8");
+  return text ? JSON.parse(text) : {};
 }
+async function postJson(url, payload, headers) {
+  return requestJson("POST", url, payload, headers, 30000);
+}
+async function getJson(url, headers, timeoutMs) {
+  return requestJson("GET", url, null, headers, timeoutMs || 35000);
+}
+async function postMultipart(url, fields, files, headers, timeoutMs) {
+  const boundary = "----olaagent" + crypto.randomBytes(16).toString("hex");
+  const chunks = [];
+  for (const [name, value] of Object.entries(fields || {})) {
+    chunks.push(Buffer.from("--" + boundary + "\r\n" +
+      'Content-Disposition: form-data; name="' + name + '"\r\n\r\n' +
+      value + "\r\n", "utf8"));
+  }
+  for (const [name, file] of Object.entries(files || {})) {
+    const [filename, content, contentType] = file;
+    chunks.push(Buffer.from("--" + boundary + "\r\n" +
+      'Content-Disposition: form-data; name="' + name + '"; filename="' +
+      filename + '"\r\nContent-Type: ' + contentType + "\r\n\r\n", "utf8"));
+    chunks.push(content);
+    chunks.push(Buffer.from("\r\n"));
+  }
+  chunks.push(Buffer.from("--" + boundary + "--\r\n"));
+  const body = Buffer.concat(chunks);
+  const resp = await httpRequest("POST", url, Object.assign({
+    "Content-Type": "multipart/form-data; boundary=" + boundary,
+    "Content-Length": body.length }, headers || {}), body, timeoutMs || 60000);
+  const text = resp.body.toString("utf8");
+  return text ? JSON.parse(text) : {};
+}
+function mimeGuess(filename) {
+  const ext = path.extname(String(filename)).toLowerCase();
+  return { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".gif": "image/gif", ".webp": "image/webp", ".pdf": "application/pdf",
+    ".txt": "text/plain", ".md": "text/markdown" }[ext] ||
+    "application/octet-stream";
+}
+function channelState() {
+  const data = loadJson(CHANNEL_STATE_FILE, {});
+  return data && typeof data === "object" && !Array.isArray(data) ? data : {};
+}
+function seenEvent(key) {
+  if (!key) return false;
+  const state = channelState();
+  const seen = state.seen_events || [];
+  if (seen.includes(key)) return true;
+  seen.push(key);
+  state.seen_events = seen.slice(-1000);
+  saveJson(CHANNEL_STATE_FILE, state);
+  return false;
+}
+function deadLetter(channel, detail) {
+  const file = path.join(DATA_DIR, "dead_letters.json");
+  const data = loadJson(file, { items: [] });
+  data.items = data.items || [];
+  data.items.push({ channel, detail: String(detail).slice(0, 500),
+    ts: Date.now() / 1000 });
+  data.items = data.items.slice(-200);
+  saveJson(file, data);
+}
+async function runAgentChannel(sessionId, text, channel, externalId) {
+  const [agentId, routedText] = routeAgent(channel, externalId || "", text);
+  let result = await startChat(sessionId, routedText, null,
+    { agent_id: agentId, channel });
+  while (result.status === "pending_approval") {
+    result = await resolveApproval(result.approval_id, false);
+  }
+  return result;
+}
+
+// ---------- 飞书 ----------
 function feishuApiBase() {
   return process.env.OLA_FEISHU_API || "https://open.feishu.cn";
 }
-async function feishuReply(cfg, chatId, text) {
+async function feishuTenantToken(cfg, force) {
+  if (!force && _feishuTokenCache.value &&
+      _feishuTokenCache.expires_at > Date.now() / 1000 + 60) {
+    return _feishuTokenCache.value;
+  }
+  const data = await postJson(
+    feishuApiBase() + "/open-apis/auth/v3/tenant_access_token/internal",
+    { app_id: cfg.feishu_app_id || "",
+      app_secret: cfg.feishu_app_secret || "" });
+  const token = data.tenant_access_token || "";
+  _feishuTokenCache = { value: token,
+    expires_at: Date.now() / 1000 + parseInt(data.expire, 10 || 3600) };
+  if (!parseInt(data.expire, 10)) {
+    _feishuTokenCache.expires_at = Date.now() / 1000 + 3600;
+  }
+  return token;
+}
+async function feishuHeaders(cfg) {
+  return { Authorization: "Bearer " + await feishuTenantToken(cfg) };
+}
+async function feishuSendMessage(cfg, receiveId, msgType, content, opts) {
+  opts = opts || {};
+  const payload = { msg_type: msgType,
+    content: JSON.stringify(content) };
+  let url;
+  if (opts.reply_to) {
+    payload.reply_in_thread = !!opts.reply_in_thread;
+    url = feishuApiBase() + "/open-apis/im/v1/messages/" +
+      encodeURIComponent(String(opts.reply_to)) + "/reply";
+  } else {
+    payload.receive_id = receiveId;
+    url = feishuApiBase() + "/open-apis/im/v1/messages?receive_id_type=" +
+      (opts.receive_id_type || "chat_id");
+  }
+  return postJson(url, payload, await feishuHeaders(cfg));
+}
+function feishuCard(text, buttons, title) {
+  const elements = [{ tag: "div",
+    text: { tag: "lark_md", content: String(text) } }];
+  const flat = [];
+  for (const b of buttons || []) {
+    if (Array.isArray(b)) flat.push(...b);
+    else flat.push(b);
+  }
+  if (flat.length) {
+    const actions = flat.map(button => {
+      if (typeof button === "string") {
+        button = { text: button, value: button };
+      }
+      let value = button.value;
+      if (value && typeof value === "object") {
+        value = value.ola_action || value.action || "";
+      }
+      return { tag: "button",
+        text: { tag: "plain_text",
+          content: String(button.text || "按钮") },
+        type: button.type || "default",
+        value: { ola_action: String(value || "") } };
+    });
+    elements.push({ tag: "action", actions });
+  }
+  return { config: { wide_screen_mode: true },
+    header: { title: { tag: "plain_text", content: title || "olaagent" },
+      template: "blue" },
+    elements };
+}
+async function feishuSendCard(cfg, chatId, text, buttons, replyTo) {
+  return feishuSendMessage(cfg, chatId, "interactive",
+    feishuCard(text, buttons), { reply_to: replyTo || "" });
+}
+async function feishuUploadImage(cfg, filePath) {
+  const data = await postMultipart(
+    feishuApiBase() + "/open-apis/im/v1/images",
+    { image_type: "message" },
+    { image: [path.basename(filePath), fs.readFileSync(filePath),
+      mimeGuess(filePath) === "application/octet-stream"
+        ? "image/png" : mimeGuess(filePath)] },
+    await feishuHeaders(cfg));
+  return (data.data || {}).image_key || "";
+}
+async function feishuUploadFile(cfg, filePath) {
+  const data = await postMultipart(
+    feishuApiBase() + "/open-apis/im/v1/files",
+    { file_type: "stream", file_name: path.basename(filePath) },
+    { file: [path.basename(filePath), fs.readFileSync(filePath),
+      mimeGuess(filePath)] },
+    await feishuHeaders(cfg));
+  return (data.data || {}).file_key || "";
+}
+async function feishuSendImage(cfg, chatId, filePath, replyTo) {
+  const imageKey = await feishuUploadImage(cfg, filePath);
+  if (!imageKey) throw new Error("飞书图片上传失败：没拿到 image_key");
+  return feishuSendMessage(cfg, chatId, "image", { image_key: imageKey },
+    { reply_to: replyTo || "" });
+}
+async function feishuSendFile(cfg, chatId, filePath, replyTo) {
+  const fileKey = await feishuUploadFile(cfg, filePath);
+  if (!fileKey) throw new Error("飞书文件上传失败：没拿到 file_key");
+  return feishuSendMessage(cfg, chatId, "file", { file_key: fileKey },
+    { reply_to: replyTo || "" });
+}
+async function feishuPinMessage(cfg, messageId) {
+  return postJson(feishuApiBase() + "/open-apis/im/v1/pins",
+    { message_id: String(messageId) }, await feishuHeaders(cfg));
+}
+async function feishuUnpinMessage(cfg, messageId) {
+  return requestJson("DELETE", feishuApiBase() + "/open-apis/im/v1/pins/" +
+    encodeURIComponent(String(messageId)), null, await feishuHeaders(cfg));
+}
+async function feishuAddReaction(cfg, messageId, emojiType) {
+  return postJson(feishuApiBase() + "/open-apis/im/v1/messages/" +
+    encodeURIComponent(String(messageId)) + "/reactions",
+    { reaction_type: { emoji_type: String(emojiType || "THUMBSUP") } },
+    await feishuHeaders(cfg));
+}
+async function feishuRemoveReaction(cfg, messageId, reactionId) {
+  return requestJson("DELETE", feishuApiBase() + "/open-apis/im/v1/messages/" +
+    encodeURIComponent(String(messageId)) + "/reactions/" +
+    encodeURIComponent(String(reactionId)), null, await feishuHeaders(cfg));
+}
+async function feishuListChatMembers(cfg, chatId, pageSize, pageToken) {
+  let url = feishuApiBase() + "/open-apis/im/v1/chats/" +
+    encodeURIComponent(String(chatId)) + "/members?page_size=" +
+    (pageSize || 50);
+  if (pageToken) url += "&page_token=" + encodeURIComponent(pageToken);
+  return getJson(url, await feishuHeaders(cfg));
+}
+async function feishuGetChat(cfg, chatId) {
+  return getJson(feishuApiBase() + "/open-apis/im/v1/chats/" +
+    encodeURIComponent(String(chatId)), await feishuHeaders(cfg));
+}
+async function feishuReply(cfg, chatId, text, replyTo, replyInThread) {
   if (cfg.feishu_app_id && cfg.feishu_app_secret && chatId) {
-    const tokenData = await postJson(
-      feishuApiBase() + "/open-apis/auth/v3/tenant_access_token/internal",
-      { app_id: cfg.feishu_app_id, app_secret: cfg.feishu_app_secret });
-    return postJson(
-      feishuApiBase() + "/open-apis/im/v1/messages?receive_id_type=chat_id",
-      { receive_id: chatId, msg_type: "text",
-        content: JSON.stringify({ text }) },
-      { Authorization: "Bearer " + (tokenData.tenant_access_token || "") });
+    return feishuSendMessage(cfg, chatId, "text", { text },
+      { reply_to: replyTo || "", reply_in_thread: !!replyInThread });
   }
   if (cfg.feishu_webhook) {
     return postJson(cfg.feishu_webhook,
@@ -2258,8 +7586,61 @@ async function feishuReply(cfg, chatId, text) {
   }
   return { code: -1, msg: "飞书未配置回复通道" };
 }
+function feishuDecryptEvent(encryptKey, encrypted) {
+  const raw = Buffer.from(String(encrypted), "base64");
+  if (raw.length < 32 || (raw.length - 16) % 16) {
+    throw new Error("飞书加密事件长度不对");
+  }
+  const iv = raw.slice(0, 16), ciphertext = raw.slice(16);
+  const key = crypto.createHash("sha256")
+    .update(String(encryptKey), "utf8").digest();
+  try {
+    const decipher = crypto.createDecipheriv("aes-256-cbc", key, iv);
+    const plain = Buffer.concat([decipher.update(ciphertext),
+      decipher.final()]);
+    return JSON.parse(plain.toString("utf8"));
+  } catch (_) {
+    throw new Error("飞书加密事件解密失败：Encrypt Key 可能不对");
+  }
+}
+function feishuExtractText(message) {
+  let content = {};
+  try { content = JSON.parse(message.content || "{}"); } catch (_) {}
+  const msgType = message.message_type || "text";
+  let text = "";
+  if (msgType === "text") text = String(content.text || "");
+  else if (msgType === "post") {
+    const lines = [];
+    const post = content.zh_cn || content.en_us || {};
+    if (post.title) lines.push(String(post.title));
+    for (const paragraph of post.content || []) {
+      lines.push((paragraph || [])
+        .map(item => String((item && item.text) || "")).join(""));
+    }
+    text = lines.join("\n");
+  } else if (msgType === "image") {
+    text = "用户在飞书发了一张图片，image_key=" + (content.image_key || "") +
+      "。请说明已收到；如需看图请让用户在仪表盘发图。";
+  } else if (["file", "audio", "media"].includes(msgType)) {
+    text = "用户在飞书发了" + msgType + "文件，file_key=" +
+      (content.file_key || "") + "，文件名=" + (content.file_name || "") + "。";
+  } else text = String(content.text || "");
+  for (const mention of message.mentions || []) {
+    if (mention.key) text = text.split(mention.key).join("");
+  }
+  return [text.trim(), content];
+}
 async function handleFeishuEvent(body) {
   const cfg = loadConfig();
+  body = body || {};
+  if (body.encrypt) {
+    const encryptKey = cfg.feishu_encrypt_key || "";
+    if (!encryptKey) {
+      return [400, { error: "收到加密事件，但还没配 feishu_encrypt_key" }];
+    }
+    try { body = feishuDecryptEvent(encryptKey, body.encrypt); }
+    catch (e) { return [400, { error: e.message }]; }
+  }
   if (body.type === "url_verification") {
     const token = cfg.feishu_verification_token || "";
     if (token && body.token !== token) {
@@ -2268,60 +7649,154 @@ async function handleFeishuEvent(body) {
     return [200, { challenge: body.challenge || "" }];
   }
   const header = body.header || {};
-  if (header.event_type !== "im.message.receive_v1") {
-    return [200, { ok: true, ignored: header.event_type || "" }];
+  const token = cfg.feishu_verification_token || "";
+  if (token && header.token && header.token !== token) {
+    return [403, { error: "verification token 不对" }];
   }
-  const message = (body.event || {}).message || {};
+  const eventType = header.event_type || body.type || "";
+  const event = body.event || {};
+  const eventId = header.event_id || event.event_id || "";
+  if (eventId && seenEvent("feishu:" + eventId)) {
+    return [200, { ok: true, duplicate: true }];
+  }
+  if (["card.action.trigger", "card.action.trigger_v1"]
+        .includes(eventType) || (event.action && event.context)) {
+    const action = event.action || {};
+    const value = action.value || {};
+    const command = String(value.ola_action || value.action ||
+      action.tag || "").trim();
+    const chatId = (event.context || {}).open_chat_id ||
+      event.open_chat_id || "";
+    if (!command) return [200, { ok: true, ignored: "empty card action" }];
+    const result = await runAgentChannel(
+      "feishu-" + (chatId || "card"), command, "feishu_bot", chatId);
+    const reply = result.reply || "";
+    let sent = {};
+    if (chatId) {
+      try { sent = await feishuReply(cfg, chatId, reply); }
+      catch (e) { deadLetter("feishu_bot", e.message); sent = { code: -1, msg: e.message }; }
+    }
+    return [200, { ok: true, reply, sent,
+      toast: { type: "success", content: "已处理" } }];
+  }
+  if (eventType !== "im.message.receive_v1") {
+    return [200, { ok: true, ignored: eventType }];
+  }
+  const message = event.message || {};
   const chatId = message.chat_id || "";
-  let content = {};
-  try { content = JSON.parse(message.content || "{}"); } catch (_) {}
-  let text = String(content.text || "").trim();
-  for (const mention of message.mentions || []) {
-    text = text.split(mention.key || "").join("").trim();
+  const messageId = message.message_id || "";
+  if (messageId && seenEvent("feishu-msg:" + messageId)) {
+    return [200, { ok: true, duplicate: true }];
   }
+  const allowed = (cfg.feishu_allowed_chats || []).map(String);
+  if (allowed.length && !allowed.includes(String(chatId))) {
+    return [200, { ok: true, ignored: "chat not allowed" }];
+  }
+  const mentions = message.mentions || [];
+  if (message.chat_type === "group" && !allowed.length && !mentions.length) {
+    return [200, { ok: true, ignored: "group message without mention" }];
+  }
+  const [text] = feishuExtractText(message);
   if (!text) return [200, { ok: true, ignored: "empty text" }];
-  let result = await startChat("feishu-" + (chatId || "dm"), text);
-  while (result.status === "pending_approval") {
-    result = await resolveApproval(result.approval_id, false);
-  }
+  const threadId = message.thread_id || message.root_id || "";
+  const sessionId = "feishu-" + (threadId || chatId || "dm");
+  const result = await runAgentChannel(sessionId, text, "feishu_bot", chatId);
   const reply = result.reply || "";
-  const sent = await feishuReply(cfg, chatId, reply);
+  let sent;
+  try {
+    sent = await feishuReply(cfg, chatId, reply, messageId, !!threadId);
+  } catch (e) {
+    deadLetter("feishu_bot", e.message);
+    sent = { code: -1, msg: e.message };
+  }
   return [200, { ok: true, reply, sent }];
 }
+
+// ---------- Telegram ----------
 function telegramApiBase(cfg) {
   return process.env.OLA_TELEGRAM_API ||
     "https://api.telegram.org/bot" + (cfg.telegram_bot_token || "");
 }
-
-// ---------- webhook 通道 / Telegram 配对 / 通道体检（与 Python channels/im.py 一致） ----------
-const WEBHOOK_CHANNELS = {
-  feishu_webhook: { label: "飞书群", config_key: "feishu_webhook" },
-  discord: { label: "Discord", config_key: "discord_webhook" },
-  wecom: { label: "企业微信群", config_key: "wecom_webhook" },
-  dingtalk: { label: "钉钉群", config_key: "dingtalk_webhook" },
-};
-async function webhookSend(channel, cfg, text) {
-  if (channel === "feishu_webhook") {
-    return postJson(cfg.feishu_webhook, { msg_type: "text", content: { text } });
+async function telegramCall(cfg, method, payload, timeoutMs) {
+  return requestJson("POST", telegramApiBase(cfg) + "/" + method,
+    payload || {}, null, timeoutMs || 35000);
+}
+async function telegramSend(cfg, chatId, text, opts) {
+  opts = opts || {};
+  text = String(text || "");
+  const chunks = [];
+  for (let i = 0; i < Math.max(1, text.length); i += 4000) {
+    chunks.push(text.slice(i, i + 4000));
   }
-  if (channel === "discord") {
-    return postJson(cfg.discord_webhook, { content: String(text).slice(0, 2000) });
-  }
-  if (channel === "wecom") {
-    return postJson(cfg.wecom_webhook, { msgtype: "text", text: { content: text } });
-  }
-  if (channel === "dingtalk") {
-    let url = cfg.dingtalk_webhook;
-    const secret = cfg.dingtalk_secret || "";
-    if (secret) {
-      const ts = String(Date.now());
-      const sign = encodeURIComponent(crypto.createHmac("sha256", secret)
-        .update(ts + "\n" + secret).digest("base64"));
-      url += (url.includes("?") ? "&" : "?") + "timestamp=" + ts + "&sign=" + sign;
+  let last = {};
+  for (let i = 0; i < chunks.length; i++) {
+    const payload = { chat_id: chatId, text: chunks[i] };
+    if (opts.parse_mode) payload.parse_mode = opts.parse_mode;
+    if (opts.reply_to && i === 0) {
+      payload.reply_parameters = { message_id: opts.reply_to };
     }
-    return postJson(url, { msgtype: "text", text: { content: text } });
+    if (opts.buttons && i === chunks.length - 1) {
+      payload.reply_markup = { inline_keyboard: opts.buttons };
+    }
+    last = await telegramCall(cfg, "sendMessage", payload);
   }
-  throw new Error("不是 webhook 通道：" + channel);
+  return last;
+}
+async function telegramSendPhoto(cfg, chatId, photo, caption) {
+  if (typeof photo === "string" && fs.existsSync(photo)) {
+    return postMultipart(telegramApiBase(cfg) + "/sendPhoto",
+      { chat_id: String(chatId), caption: caption || "" },
+      { photo: [path.basename(photo), fs.readFileSync(photo),
+        mimeGuess(photo) === "application/octet-stream"
+          ? "image/png" : mimeGuess(photo)] });
+  }
+  return telegramCall(cfg, "sendPhoto",
+    { chat_id: chatId, photo: String(photo), caption: caption || "" });
+}
+async function telegramSendDocument(cfg, chatId, document, caption) {
+  if (typeof document === "string" && fs.existsSync(document)) {
+    return postMultipart(telegramApiBase(cfg) + "/sendDocument",
+      { chat_id: String(chatId), caption: caption || "" },
+      { document: [path.basename(document), fs.readFileSync(document),
+        mimeGuess(document)] });
+  }
+  return telegramCall(cfg, "sendDocument",
+    { chat_id: chatId, document: String(document), caption: caption || "" });
+}
+async function telegramAnswerCallback(cfg, callbackId, text) {
+  return telegramCall(cfg, "answerCallbackQuery",
+    { callback_query_id: callbackId, text: text || "" });
+}
+async function telegramSendVoice(cfg, chatId, voice, caption) {
+  if (typeof voice === "string" && fs.existsSync(voice)) {
+    return postMultipart(telegramApiBase(cfg) + "/sendVoice",
+      { chat_id: String(chatId), caption: caption || "" },
+      { voice: [path.basename(voice), fs.readFileSync(voice),
+        mimeGuess(voice) === "application/octet-stream"
+          ? "audio/mpeg" : mimeGuess(voice)] });
+  }
+  return telegramCall(cfg, "sendVoice",
+    { chat_id: chatId, voice: String(voice), caption: caption || "" });
+}
+async function telegramSendAnimation(cfg, chatId, animation, caption) {
+  if (typeof animation === "string" && fs.existsSync(animation)) {
+    return postMultipart(telegramApiBase(cfg) + "/sendAnimation",
+      { chat_id: String(chatId), caption: caption || "" },
+      { animation: [path.basename(animation), fs.readFileSync(animation),
+        mimeGuess(animation)] });
+  }
+  return telegramCall(cfg, "sendAnimation",
+    { chat_id: chatId, animation: String(animation), caption: caption || "" });
+}
+async function telegramPinMessage(cfg, chatId, messageId) {
+  return telegramCall(cfg, "pinChatMessage",
+    { chat_id: chatId, message_id: messageId });
+}
+async function telegramEditMessageText(cfg, chatId, messageId, text, buttons) {
+  const payload = { chat_id: chatId, message_id: messageId,
+    text: String(text || "") };
+  if (buttons) payload.reply_markup = { inline_keyboard: buttons };
+  return telegramCall(cfg, "editMessageText", payload);
 }
 function telegramPairingCode(chatId) {
   const file = path.join(DATA_DIR, "telegram_pairing.json");
@@ -2330,7 +7805,7 @@ function telegramPairingCode(chatId) {
   for (const [code, cid] of Object.entries(data.pending)) {
     if (String(cid) === String(chatId)) return code;
   }
-  const code = String(Math.floor(100000 + Math.random() * 900000));
+  const code = String(Math.floor(Math.random() * 1000000)).padStart(6, "0");
   data.pending[code] = chatId;
   saveJson(file, data);
   return code;
@@ -2340,7 +7815,8 @@ function telegramPairApprove(code) {
   const data = loadJson(file, { pending: {} });
   const pending = data.pending || {};
   if (!(code in pending)) {
-    return [false, "没有这个配对码：" + code + "（让对方在 Telegram 里发 /start 重新获取）"];
+    return [false, "没有这个配对码：" + code +
+      "（让对方在 Telegram 里发 /start 重新获取）"];
   }
   const chatId = pending[code];
   delete pending[code];
@@ -2354,10 +7830,490 @@ function telegramPairApprove(code) {
     cfg.channels = (cfg.channels || []).concat(["telegram"]);
   }
   saveConfig(cfg);
-  return [true, "配对成功：Telegram 会话 " + chatId + " 已加入白名单，现在可以聊天了。"];
+  return [true, "配对成功：Telegram 会话 " + chatId +
+    " 已加入白名单，现在可以聊天了。"];
 }
-async function telegramSend(cfg, chatId, text) {
-  return postJson(telegramApiBase(cfg) + "/sendMessage", { chat_id: chatId, text });
+function telegramAllowed(cfg, chatId) {
+  const allowed = (cfg.telegram_allowed_chats || []).map(String);
+  return !allowed.length || allowed.includes(String(chatId));
+}
+async function telegramHandleText(cfg, chatId, text, messageId) {
+  text = String(text || "").trim();
+  if (text.startsWith("/start") || text.startsWith("/help")) {
+    if (telegramAllowed(cfg, chatId) &&
+        (cfg.telegram_allowed_chats || []).length) {
+      await telegramSend(cfg, chatId,
+        "你好，我是 " + (cfg.name || "ola") +
+        "。直接发消息就能让我干活；/new 开新对话，/status 看状态，/goals 看目标。",
+        { buttons: [[{ text: "看状态", callback_data: "ola:/status" },
+          { text: "看目标", callback_data: "ola:/goals" }]] });
+    } else if (!(cfg.telegram_allowed_chats || []).length) {
+      await telegramSend(cfg, chatId,
+        "你好，我是 " + (cfg.name || "ola") + "。直接发消息就能让我干活。");
+    } else {
+      const code = telegramPairingCode(chatId);
+      await telegramSend(cfg, chatId,
+        "你好！为安全起见需要先配对：把配对码告诉主人，" +
+        "让主人在电脑上运行 olaagent channels pair telegram " + code + "。");
+    }
+    return true;
+  }
+  if (!telegramAllowed(cfg, chatId)) {
+    const code = telegramPairingCode(chatId);
+    await telegramSend(cfg, chatId,
+      "还没配对，不能使用。配对码 " + code +
+      "，请主人运行 olaagent channels pair telegram " + code + "。");
+    return true;
+  }
+  if (text.startsWith("/new")) {
+    const sess = createSession("新对话", null, "main", "telegram");
+    await telegramSend(cfg, chatId,
+      "新对话已开（" + sess.id + "），直接说事吧。");
+    return true;
+  }
+  if (text.startsWith("/status")) {
+    await telegramSend(cfg, chatId, "olaagent v" + VERSION + " · " +
+      (cfg.name || "ola") + " · 模型 " + (cfg.model || ""));
+    return true;
+  }
+  if (text.startsWith("/goals")) {
+    const goals = listGoals();
+    await telegramSend(cfg, chatId, goals.length
+      ? goals.map(g => "[" + g.status + " " + (g.progress || 0) + "%] " +
+          g.title).join("\n")
+      : "还没有目标。");
+    return true;
+  }
+  try {
+    await telegramCall(cfg, "sendChatAction",
+      { chat_id: chatId, action: "typing" }, 10000);
+  } catch (_) {}
+  const result = await runAgentChannel(
+    "telegram-" + chatId, text, "telegram", chatId);
+  await telegramSend(cfg, chatId, result.reply || "",
+    { reply_to: messageId || null });
+  return true;
+}
+async function telegramPollOnce(cfg, timeout) {
+  cfg = cfg || loadConfig();
+  if (!cfg.telegram_bot_token) return 0;
+  timeout = timeout || 0;
+  const stateFile = path.join(DATA_DIR, "telegram_state.json");
+  const state = loadJson(stateFile, { offset: 0 });
+  const url = telegramApiBase(cfg) + "/getUpdates?offset=" +
+    (state.offset || 0) + "&timeout=" + timeout + "&allowed_updates=" +
+    encodeURIComponent(JSON.stringify(
+      ["message", "edited_message", "callback_query"]));
+  const data = await getJson(url, null, (timeout + 10) * 1000);
+  let handled = 0;
+  for (const update of data.result || []) {
+    state.offset = Math.max(state.offset || 0, (update.update_id || 0) + 1);
+    const callback = update.callback_query || null;
+    if (callback) {
+      const chatId = ((callback.message || {}).chat || {}).id;
+      const dataText = String(callback.data || "");
+      try { await telegramAnswerCallback(cfg, callback.id || "", "收到"); }
+      catch (_) {}
+      if (chatId !== undefined && chatId !== null &&
+          dataText.startsWith("ola:")) {
+        await telegramHandleText(cfg, chatId, dataText.slice(4));
+        handled++;
+      }
+      continue;
+    }
+    const message = update.message || update.edited_message || {};
+    const chat = message.chat || {};
+    const chatId = chat.id;
+    if (chatId === undefined || chatId === null) continue;
+    let text = String(message.text || message.caption || "").trim();
+    if (message.photo) text = (text + "\n（用户发了一张 Telegram 图片）").trim();
+    if (message.document) {
+      text = (text + "\n（用户发了文件：" +
+        ((message.document || {}).file_name || "") + "）").trim();
+    }
+    if (!text) continue;
+    if (cfg.telegram_require_mention &&
+        ["group", "supergroup"].includes(chat.type) &&
+        !text.includes("@") && !message.reply_to_message) continue;
+    await telegramHandleText(cfg, chatId, text, message.message_id);
+    handled++;
+  }
+  saveJson(stateFile, state);
+  return handled;
+}
+let _telegramWorkerStarted = false;
+function startTelegramWorker() {
+  if (_telegramWorkerStarted) return;
+  _telegramWorkerStarted = true;
+  (async () => {
+    while (true) {
+      try {
+        const cfg = loadConfig();
+        if (cfg.telegram_bot_token &&
+            (cfg.channels || []).includes("telegram")) {
+          await telegramPollOnce(cfg, 25);
+        } else await new Promise(r => setTimeout(r, 10000));
+      } catch (_) {
+        await new Promise(r => setTimeout(r, 5000));
+      }
+    }
+  })();
+}
+
+// ---------- Discord Gateway（手写 WebSocket，零依赖） ----------
+function discordApiBase() {
+  return process.env.OLA_DISCORD_API || "https://discord.com/api/v10";
+}
+function discordHeaders(cfg) {
+  return { Authorization: "Bot " + String(cfg.discord_bot_token || ""),
+    "User-Agent": "olaagent (https://github.com/aolizhangguan-boop/olaagent)" };
+}
+async function discordSend(cfg, channelId, text, replyTo) {
+  const payload = { content: String(text || "").slice(0, 2000) };
+  if (replyTo) payload.message_reference = { message_id: String(replyTo) };
+  return postJson(discordApiBase() + "/channels/" + channelId + "/messages",
+    payload, discordHeaders(cfg));
+}
+async function discordAddReaction(cfg, channelId, messageId, emoji) {
+  return requestJson("PUT", discordApiBase() + "/channels/" + channelId +
+    "/messages/" + messageId + "/reactions/" +
+    encodeURIComponent(String(emoji)) + "/@me", null, discordHeaders(cfg));
+}
+async function discordPinMessage(cfg, channelId, messageId) {
+  return requestJson("PUT", discordApiBase() + "/channels/" + channelId +
+    "/pins/" + messageId, null, discordHeaders(cfg));
+}
+async function discordListChannelMessages(cfg, channelId, limit) {
+  return getJson(discordApiBase() + "/channels/" + channelId +
+    "/messages?limit=" + (limit || 50), discordHeaders(cfg));
+}
+function discordIdentifyPayload(cfg) {
+  return { op: 2, d: {
+    token: cfg.discord_bot_token || "",
+    intents: 1 | (1 << 9) | (1 << 12) | (1 << 15),
+    properties: { os: process.platform, browser: "olaagent",
+      device: "olaagent" },
+  } };
+}
+async function handleDiscordMessage(cfg, message, send) {
+  const author = message.author || {};
+  if (author.bot) return false;
+  const channelId = String(message.channel_id || "");
+  const userId = String(author.id || "");
+  const allowedChannels = (cfg.discord_allowed_channels || []).map(String);
+  const allowedUsers = (cfg.discord_allowed_users || []).map(String);
+  if (allowedChannels.length && !allowedChannels.includes(channelId)) {
+    return false;
+  }
+  if (allowedUsers.length && !allowedUsers.includes(userId)) return false;
+  let content = String(message.content || "").trim();
+  const attachments = message.attachments || [];
+  if (attachments.length) {
+    content = (content + "\n（附件：" + attachments.map(a =>
+      String(a.filename || a.url || "")).join("、") + "）").trim();
+  }
+  if (!content) return false;
+  if (message.guild_id && !allowedChannels.length) {
+    const mentions = message.mentions || [];
+    const state = channelState();
+    const botId = String(cfg.discord_bot_user_id ||
+      ((state.discord || {}).user_id) || "");
+    const mentioned = botId
+      ? mentions.some(m => String(m.id) === botId)
+      : mentions.length > 0;
+    if (!mentioned) return false;
+  }
+  for (const mention of message.mentions || []) {
+    content = content.split("<@" + mention.id + ">").join("");
+    content = content.split("<@!" + mention.id + ">").join("");
+  }
+  const result = await runAgentChannel(
+    "discord-" + channelId, content.trim(), "discord", channelId);
+  const reply = result.reply || "";
+  const sender = send || (text => discordSend(cfg, channelId, text,
+    message.id));
+  for (let i = 0; i < Math.max(1, reply.length); i += 1900) {
+    await sender(reply.slice(i, i + 1900));
+  }
+  return true;
+}
+function wsEncodeFrame(payload, opcode) {
+  const data = Buffer.isBuffer(payload) ? payload
+    : Buffer.from(typeof payload === "string" ? payload
+      : JSON.stringify(payload), "utf8");
+  const mask = crypto.randomBytes(4);
+  let header;
+  if (data.length < 126) {
+    header = Buffer.alloc(2);
+    header[1] = 0x80 | data.length;
+  } else if (data.length <= 0xffff) {
+    header = Buffer.alloc(4);
+    header[1] = 0x80 | 126;
+    header.writeUInt16BE(data.length, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[1] = 0x80 | 127;
+    header.writeBigUInt64BE(BigInt(data.length), 2);
+  }
+  header[0] = 0x80 | (opcode === undefined ? 1 : opcode);
+  const masked = Buffer.alloc(data.length);
+  for (let i = 0; i < data.length; i++) masked[i] = data[i] ^ mask[i % 4];
+  return Buffer.concat([header, mask, masked]);
+}
+function createWsFrameParser(onMessage, onPing, onClose) {
+  let buffer = Buffer.alloc(0);
+  let fragments = [];
+  return {
+    push(chunk) {
+      buffer = Buffer.concat([buffer, chunk]);
+      while (true) {
+        if (buffer.length < 2) return;
+        const first = buffer[0], second = buffer[1];
+        const fin = !!(first & 0x80), opcode = first & 0x0f;
+        const masked = !!(second & 0x80);
+        let length = second & 0x7f, offset = 2;
+        if (length === 126) {
+          if (buffer.length < offset + 2) return;
+          length = buffer.readUInt16BE(offset); offset += 2;
+        } else if (length === 127) {
+          if (buffer.length < offset + 8) return;
+          length = Number(buffer.readBigUInt64BE(offset)); offset += 8;
+        }
+        let mask = null;
+        if (masked) {
+          if (buffer.length < offset + 4) return;
+          mask = buffer.slice(offset, offset + 4); offset += 4;
+        }
+        if (buffer.length < offset + length) return;
+        let data = Buffer.from(buffer.slice(offset, offset + length));
+        buffer = buffer.slice(offset + length);
+        if (mask) {
+          for (let i = 0; i < data.length; i++) data[i] ^= mask[i % 4];
+        }
+        if (opcode === 8) { if (onClose) onClose(data); continue; }
+        if (opcode === 9) { if (onPing) onPing(data); continue; }
+        if (opcode === 10) continue;
+        fragments.push(data);
+        if (fin) {
+          const full = Buffer.concat(fragments);
+          fragments = [];
+          if (onMessage) onMessage(full.toString("utf8"));
+        }
+      }
+    },
+  };
+}
+function wsConnect(urlStr) {
+  return new Promise((resolve, reject) => {
+    let u;
+    try { u = new URL(urlStr); } catch (e) { reject(e); return; }
+    const isTls = u.protocol === "wss:" || u.protocol === "https:";
+    const port = u.port ? parseInt(u.port, 10) : (isTls ? 443 : 80);
+    const socket = isTls
+      ? tls.connect(port, u.hostname, { servername: u.hostname })
+      : net.connect(port, u.hostname);
+    const handlers = { message: [], close: [], error: [] };
+    const client = {
+      socket,
+      on(event, fn) { handlers[event].push(fn); return client; },
+      send(payload) { socket.write(wsEncodeFrame(payload, 1)); },
+      close() { try { socket.destroy(); } catch (_) {} },
+    };
+    const parser = createWsFrameParser(
+      text => handlers.message.forEach(fn => fn(text)),
+      data => { try { socket.write(wsEncodeFrame(data, 10)); } catch (_) {} },
+      () => handlers.close.forEach(fn => fn()));
+    let handshake = Buffer.alloc(0), upgraded = false;
+    const timer = setTimeout(() => {
+      socket.destroy();
+      reject(new Error("Discord Gateway 握手超时"));
+    }, 20000);
+    socket.on(isTls ? "secureConnect" : "connect", () => {
+      const key = crypto.randomBytes(16).toString("base64");
+      const reqPath = (u.pathname || "/") + u.search;
+      socket.write("GET " + reqPath + " HTTP/1.1\r\n" +
+        "Host: " + u.host + "\r\nUpgrade: websocket\r\n" +
+        "Connection: Upgrade\r\nSec-WebSocket-Key: " + key + "\r\n" +
+        "Sec-WebSocket-Version: 13\r\nUser-Agent: olaagent\r\n\r\n");
+    });
+    socket.on("data", chunk => {
+      if (upgraded) { parser.push(chunk); return; }
+      handshake = Buffer.concat([handshake, chunk]);
+      const idx = handshake.indexOf("\r\n\r\n");
+      if (idx < 0) return;
+      const head = handshake.slice(0, idx).toString("utf8");
+      if (!head.split("\r\n")[0].includes(" 101")) {
+        clearTimeout(timer);
+        socket.destroy();
+        reject(new Error("Discord Gateway 握手被拒：" + head.slice(0, 200)));
+        return;
+      }
+      upgraded = true;
+      clearTimeout(timer);
+      resolve(client);
+      const rest = handshake.slice(idx + 4);
+      if (rest.length) parser.push(rest);
+    });
+    socket.on("error", e => {
+      if (!upgraded) { clearTimeout(timer); reject(e); }
+      handlers.error.forEach(fn => fn(e));
+    });
+    socket.on("close", () => handlers.close.forEach(fn => fn()));
+  });
+}
+let _discordWorkerStarted = false;
+async function discordGatewayWorker() {
+  let backoff = 2, sessionId = "", sequence = null, resumeUrl = "";
+  while (true) {
+    const cfg = loadConfig();
+    if (!cfg.discord_bot_token ||
+        !(cfg.channels || []).includes("discord")) {
+      await new Promise(r => setTimeout(r, 10000));
+      continue;
+    }
+    let client = null, heartbeatTimer = null;
+    try {
+      let gatewayUrl;
+      if (resumeUrl && sessionId) gatewayUrl = resumeUrl;
+      else {
+        const info = await getJson(discordApiBase() + "/gateway/bot",
+          discordHeaders(cfg), 20000);
+        gatewayUrl = info.url || "wss://gateway.discord.gg";
+      }
+      if (!gatewayUrl.includes("?")) gatewayUrl += "/?v=10&encoding=json";
+      client = await wsConnect(gatewayUrl);
+      let acked = true;
+      const closed = new Promise((resolve, reject) => {
+        client.on("close", () => reject(
+          new Error("Discord Gateway 连接断开")));
+        client.on("error", reject);
+        client.on("message", raw => {
+          let packet;
+          try { packet = JSON.parse(raw); } catch (_) { return; }
+          const op = packet.op, data = packet.d;
+          if (packet.s !== null && packet.s !== undefined) {
+            sequence = packet.s;
+          }
+          try {
+            if (op === 10) {
+              const interval = parseInt(
+                (data || {}).heartbeat_interval, 10) || 41250;
+              const beat = () => {
+                if (!acked) {
+                  client.close();
+                  return;
+                }
+                acked = false;
+                client.send({ op: 1, d: sequence });
+              };
+              heartbeatTimer = setInterval(beat, interval);
+              if (heartbeatTimer.unref) heartbeatTimer.unref();
+              if (sessionId && sequence !== null) {
+                client.send({ op: 6, d: {
+                  token: cfg.discord_bot_token || "",
+                  session_id: sessionId, seq: sequence } });
+              } else client.send(discordIdentifyPayload(cfg));
+            } else if (op === 11) acked = true;
+            else if (op === 1) client.send({ op: 1, d: sequence });
+            else if (op === 7) {
+              client.close();
+              reject(new Error("Discord 要求重连"));
+            } else if (op === 9) {
+              if (!data) { sessionId = ""; sequence = null; resumeUrl = ""; }
+              client.close();
+              reject(new Error("Discord 会话失效，重新 Identify"));
+            } else if (op === 0) {
+              if (packet.t === "READY") {
+                sessionId = (data || {}).session_id || "";
+                resumeUrl = (data || {}).resume_gateway_url || "";
+                const user = (data || {}).user || {};
+                backoff = 2;
+                const state = channelState();
+                state.discord = { connected: true,
+                  user: user.username || "",
+                  user_id: user.id ? String(user.id) : "",
+                  ts: Date.now() / 1000 };
+                saveJson(CHANNEL_STATE_FILE, state);
+              } else if (packet.t === "MESSAGE_CREATE") {
+                handleDiscordMessage(loadConfig(), data)
+                  .catch(e => deadLetter("discord_gateway", e.message));
+              }
+            }
+          } catch (e) { reject(e); }
+        });
+      });
+      await closed;
+    } catch (e) {
+      deadLetter("discord_gateway", e.message || String(e));
+      await new Promise(r => setTimeout(r, backoff * 1000));
+      backoff = Math.min(60, backoff * 2);
+    } finally {
+      if (heartbeatTimer) clearInterval(heartbeatTimer);
+      if (client) client.close();
+    }
+  }
+}
+function startDiscordWorker() {
+  if (_discordWorkerStarted) return;
+  _discordWorkerStarted = true;
+  discordGatewayWorker().catch(() => {});
+}
+function startChannelWorkers() {
+  startTelegramWorker();
+  startDiscordWorker();
+}
+function discordGatewayNote() {
+  return "Discord Bot Gateway 已实现：填 Bot Token 并开启 discord 通道后，" +
+    "服务会长连接接收消息（需在开发者后台开启 Message Content Intent）；" +
+    "webhook 发送也可用。";
+}
+
+// ---------- webhook 发送 ----------
+async function webhookSend(channel, cfg, text) {
+  if (channel === "feishu_webhook") {
+    return postJson(cfg.feishu_webhook,
+      { msg_type: "text", content: { text } });
+  }
+  if (channel === "discord") {
+    return postJson(cfg.discord_webhook,
+      { content: String(text).slice(0, 2000) });
+  }
+  if (channel === "wecom") {
+    return postJson(cfg.wecom_webhook,
+      { msgtype: "text", text: { content: text } });
+  }
+  if (channel === "dingtalk") {
+    let url = cfg.dingtalk_webhook;
+    const secret = cfg.dingtalk_secret || "";
+    if (secret) {
+      const ts = String(Date.now());
+      const sign = encodeURIComponent(crypto.createHmac("sha256", secret)
+        .update(ts + "\n" + secret).digest("base64"));
+      url += (url.includes("?") ? "&" : "?") + "timestamp=" + ts +
+        "&sign=" + sign;
+    }
+    return postJson(url, { msgtype: "text", text: { content: text } });
+  }
+  throw new Error("不是 webhook 通道：" + channel);
+}
+function channelCapabilities() {
+  return {
+    web: ["聊天", "仪表盘", "设置", "提醒通知"],
+    terminal: ["聊天", "命令确认"],
+    feishu_webhook: ["往飞书群发消息"],
+    feishu_bot: ["事件回调接收（明文/加密）", "话题回复", "卡片按钮回调",
+      "图片/文件上传发送", "pin/unpin", "reaction", "群成员/群信息查询",
+      "应用 API 回复"],
+    telegram: ["Bot API 长轮询接收", "按钮回调", "图片/文件/语音/动画",
+      "pin/编辑消息", "配对白名单", "长消息分段",
+      "命令 /start /help /new /status /goals"],
+    discord: ["Bot Gateway 长连接接收", "REST 回复/reaction/pin/历史",
+      "频道/用户白名单", "webhook 往频道发消息"],
+    wecom: ["webhook 往企业微信群发消息"],
+    dingtalk: ["webhook 往钉钉群发消息（支持加签）"],
+    whatsapp: [PLUGIN_CHANNELS.whatsapp.status],
+    wechat: [PLUGIN_CHANNELS.wechat.status],
+  };
 }
 async function channelDoctor(cfg, sendTest) {
   cfg = cfg || loadConfig();
@@ -2368,6 +8324,20 @@ async function channelDoctor(cfg, sendTest) {
   add("terminal", true, "终端聊天本地可用（olaagent chat）");
   for (const [cid, info] of Object.entries(WEBHOOK_CHANNELS)) {
     const url = cfg[info.config_key] || "";
+    if (cid === "discord" && cfg.discord_bot_token) {
+      if (sendTest) {
+        try {
+          const me = await getJson(discordApiBase() + "/users/@me",
+            discordHeaders(cfg), 15000);
+          add(cid, !!me.id, "Discord Bot @" + (me.username || "") +
+            " 凭证有效，Gateway 接收已启用");
+        } catch (e) { add(cid, false, friendlyChannel("Discord", e.message)); }
+      } else {
+        add(cid, true, "Discord Bot Token 已填，Gateway 长连接接收；" +
+          "记得开启 Message Content Intent");
+      }
+      continue;
+    }
     if (!url) {
       add(cid, !enabled.includes(cid),
         info.label + "还没填 webhook 地址（olaagent channels add " + cid + " 配置）");
@@ -2385,16 +8355,15 @@ async function channelDoctor(cfg, sendTest) {
   if (cfg.feishu_app_id && cfg.feishu_app_secret) {
     if (sendTest) {
       try {
-        const data = await postJson(
-          feishuApiBase() + "/open-apis/auth/v3/tenant_access_token/internal",
-          { app_id: cfg.feishu_app_id, app_secret: cfg.feishu_app_secret });
-        add("feishu_bot", !!data.tenant_access_token,
-          data.tenant_access_token ? "飞书机器人凭证有效，已拿到访问令牌"
+        const token = await feishuTenantToken(cfg, true);
+        add("feishu_bot", !!token,
+          token ? "飞书机器人凭证有效，已拿到访问令牌"
             : "飞书机器人凭证不对：检查 App ID/Secret，见 docs/channels.md");
       } catch (e) { add("feishu_bot", false, friendlyChannel("飞书机器人", e.message)); }
     } else {
       add("feishu_bot", true,
-        "飞书机器人凭证已填，事件回调 /channels/feishu/event（需公网可达或内网穿透；也可用飞书长连接模式，见 docs/channels.md）");
+        "飞书双向原生已启用：事件回调接收、话题回复、卡片按钮、" +
+        "图片/文件发送；回调需公网可达或内网穿透");
     }
   } else {
     add("feishu_bot", !enabled.includes("feishu_bot"),
@@ -2403,93 +8372,25 @@ async function channelDoctor(cfg, sendTest) {
   if (cfg.telegram_bot_token) {
     if (sendTest) {
       try {
-        const resp = await httpRequest("GET", telegramApiBase(cfg) + "/getMe", {}, null, 15000);
-        const data = JSON.parse(resp.body.toString("utf8") || "{}");
-        add("telegram", !!data.ok,
-          "Telegram 机器人 @" + ((data.result || {}).username || "") + " 凭证有效，长轮询收发中");
+        const data = await getJson(telegramApiBase(cfg) + "/getMe", null, 15000);
+        add("telegram", !!data.ok, "Telegram 机器人 @" +
+          ((data.result || {}).username || "") + " 凭证有效，长轮询收发中");
       } catch (e) { add("telegram", false, friendlyChannel("Telegram", e.message)); }
     } else {
       const allowed = cfg.telegram_allowed_chats || [];
-      add("telegram", true, "Telegram Bot Token 已填，长轮询收发；白名单 " +
-        (allowed.length ? "已配 " + allowed.length + " 个会话" : "未设置（任何人可聊，建议配对）"));
+      add("telegram", true,
+        "Telegram 长轮询收发、按钮回调、图片/文件已启用；白名单 " +
+        (allowed.length ? "已配 " + allowed.length + " 个会话"
+          : "未设置（任何人可聊，建议配对）"));
     }
   } else {
     add("telegram", !enabled.includes("telegram"),
       "Telegram 还没填 Bot Token（olaagent channels add telegram）");
   }
-  for (const [cid, info] of Object.entries(PLUGIN_CHANNELS)) add(cid, true, info.status);
-  return rows;
-}
-async function telegramPollOnce(cfg, timeout) {
-  cfg = cfg || loadConfig();
-  if (!cfg.telegram_bot_token) return 0;
-  const stateFile = path.join(DATA_DIR, "telegram_state.json");
-  const state = loadJson(stateFile, { offset: 0 });
-  const url = telegramApiBase(cfg) + "/getUpdates?offset=" +
-    (state.offset || 0) + "&timeout=" + (timeout || 0);
-  const resp = await httpRequest("GET", url, {}, null,
-    ((timeout || 0) + 10) * 1000);
-  const data = JSON.parse(resp.body.toString("utf8") || "{}");
-  let handled = 0;
-  for (const update of data.result || []) {
-    state.offset = Math.max(state.offset || 0, (update.update_id || 0) + 1);
-    const message = update.message || {};
-    const text = String(message.text || "").trim();
-    const chatId = (message.chat || {}).id;
-    if (!text || chatId === undefined) continue;
-    const allowed = (cfg.telegram_allowed_chats || []).map(String);
-    if (text.startsWith("/start")) {
-      if (!allowed.length || allowed.includes(String(chatId))) {
-        await telegramSend(cfg, chatId,
-          "你好，我是 " + (cfg.name || "ola") + "。直接发消息就能让我干活。");
-      } else {
-        const code = telegramPairingCode(chatId);
-        await telegramSend(cfg, chatId,
-          "你好！为安全起见需要先配对：把这个配对码告诉主人，" +
-          "让主人在电脑上运行 olaagent channels pair telegram " + code +
-          "，配对后就能聊天了。");
-      }
-      handled++;
-      continue;
-    }
-    if (allowed.length && !allowed.includes(String(chatId))) {
-      const code = telegramPairingCode(chatId);
-      await telegramSend(cfg, chatId,
-        "还没配对，不能使用。配对码 " + code +
-        "，请主人运行 olaagent channels pair telegram " + code + "。");
-      handled++;
-      continue;
-    }
-    let result = await startChat("telegram-" + chatId, text);
-    while (result.status === "pending_approval") {
-      result = await resolveApproval(result.approval_id, false);
-    }
-    await postJson(telegramApiBase(cfg) + "/sendMessage",
-      { chat_id: chatId, text: result.reply || "" });
-    handled++;
+  for (const [cid, info] of Object.entries(PLUGIN_CHANNELS)) {
+    add(cid, true, info.status);
   }
-  saveJson(stateFile, state);
-  return handled;
-}
-let telegramWorkerStarted = false;
-function startTelegramWorker() {
-  if (telegramWorkerStarted) return;
-  telegramWorkerStarted = true;
-  (async () => {
-    while (true) {
-      try {
-        const cfg = loadConfig();
-        if (cfg.telegram_bot_token &&
-            (cfg.channels || []).includes("telegram")) {
-          await telegramPollOnce(cfg, 25);
-        } else {
-          await new Promise(r => setTimeout(r, 10000));
-        }
-      } catch (_) {
-        await new Promise(r => setTimeout(r, 5000));
-      }
-    }
-  })();
+  return rows;
 }
 async function transcribeAudio(body) {
   const cfg = loadConfig();
@@ -2529,7 +8430,7 @@ function serve() {
   ensureDirs();
   const cfg = loadConfig();
   startReminderWorker();
-  startTelegramWorker();
+  startChannelWorkers();
   const htmlPage = loadHtmlPage();
   const sendJson = (res, obj, status) => {
     const body = Buffer.from(JSON.stringify(obj), "utf8");
@@ -2561,11 +8462,26 @@ function serve() {
     } else if (req.method === "GET" && p === "/api/settings") {
       sendJson(res, publicSettings(loadConfig()));
     } else if (req.method === "GET" && p === "/api/sessions") {
-      const items = Object.values(loadSessions()).map(s => ({
-        id: s.id, title: s.title || "新对话", created_at: s.created_at || 0,
-        count: (s.messages || []).length,
-      })).sort((a, b) => b.created_at - a.created_at);
-      sendJson(res, { sessions: items });
+      const q = parsed.searchParams.get("q") || "";
+      sendJson(res, { ok: true,
+        sessions: listSessions(q, null, null,
+          parsed.searchParams.get("group"),
+          parsed.searchParams.get("archived")),
+        groups: sessionGroups(),
+        search_hits: q ? searchSessions(q) : [] });
+    } else if (req.method === "GET" && p === "/api/models") {
+      sendJson(res, modelsPayload());
+    } else if (req.method === "GET" && p === "/api/tasks") {
+      const summary = tasksStatus();
+      summary.automations = automationStatus();
+      summary.board = boardSummary();
+      summary.questions = pendingQuestions();
+      summary.tasks = summary;
+      summary.ok = true;
+      sendJson(res, summary);
+    } else if (req.method === "GET" && p === "/api/memory/search") {
+      sendJson(res, { ok: true,
+        results: searchMemory(parsed.searchParams.get("q") || "") });
     } else if (req.method === "GET" && p === "/api/session") {
       const sess = loadSessions()[parsed.searchParams.get("id") || ""];
       sendJson(res, { messages: sess ? sess.messages : [] });
@@ -2575,6 +8491,39 @@ function serve() {
       sendJson(res, usageSummary());
     } else if (req.method === "GET" && p === "/api/learning") {
       sendJson(res, learningStatus());
+    } else if (req.method === "GET" && p === "/api/computer") {
+      sendJson(res, { ok: true, computer: computerStatus(loadConfig()),
+        update: updateStatus(), version: VERSION });
+    } else if (req.method === "GET" && p === "/api/computer/screenshot") {
+      const refresh = parsed.searchParams.get("refresh");
+      if (refresh === "1" || refresh === "true") {
+        const shot0 = loadJson(path.join(DATA_DIR, "last_screenshot.json"), {});
+        const lastTs = (shot0 && typeof shot0 === "object")
+          ? parseFloat(shot0.ts || 0) : 0;
+        if (Date.now() / 1000 - lastTs > 1.0) {
+          try { captureScreen(1280, true); } catch (_) {}
+        }
+      }
+      const shot = loadJson(path.join(DATA_DIR, "last_screenshot.json"), {});
+      const shotObj = (shot && typeof shot === "object") ? shot : {};
+      const shotPath = String(shotObj.path || "");
+      let dataUrl = "";
+      try {
+        if (shotPath && fs.existsSync(shotPath) &&
+            path.resolve(shotPath).startsWith(path.resolve(WORKSPACE))) {
+          dataUrl = "data:image/png;base64," +
+            fs.readFileSync(shotPath).toString("base64");
+        }
+      } catch (_) {}
+      let takeover = {};
+      try {
+        takeover = takeoverState();
+        const pos = mousePositionCached();
+        if (pos) takeover.mouse = pos;
+      } catch (_) {}
+      sendJson(res, { ok: !!dataUrl, data_url: dataUrl, path: shotPath,
+        takeover, width: shotObj.width || 0, height: shotObj.height || 0,
+        screen: shotObj.screen || {} });
     } else if (req.method === "GET" && p === "/api/market") {
       try { sendJson(res, marketCatalog(parsed.searchParams.get("q") || "")); }
       catch (e) { sendJson(res, { ok: false, error: e.message, skills: [], plugins: [] }); }
@@ -2596,9 +8545,66 @@ function serve() {
           const picked = body.channels.filter(x => CHANNELS.some(y => y.id === x));
           if (picked.length) c.channels = picked;
         }
-        if (VERSION_CHANNELS.some(x => x.id === body.version_channel)) c.version_channel = body.version_channel;
+        if (VERSION_CHANNELS.some(x => x.id === body.version_channel)) {
+          c.version_channel = body.version_channel;
+        }
         if (body.feishu_app_id) c.feishu_app_id = String(body.feishu_app_id).trim();
-        if (body.feishu_app_secret) c.feishu_app_secret = String(body.feishu_app_secret).trim();
+        if (body.feishu_app_secret) {
+          c.feishu_app_secret = String(body.feishu_app_secret).trim();
+        }
+        if (["high", "medium", "low"].includes(body.freedom)) {
+          applyFreedom(c, body.freedom);
+        }
+        if (["sandbox", "home", "full"].includes(body.file_access)) {
+          c.file_access = body.file_access;
+        }
+        if (["always", "dangerous", "never"].includes(body.command_confirm)) {
+          c.command_confirm = body.command_confirm;
+        }
+        for (const key of ["tts_provider", "stt_base_url", "stt_model",
+            "theme", "desktop_hotkey", "telegram_bot_token",
+            "discord_bot_token", "discord_webhook", "wecom_webhook",
+            "dingtalk_webhook", "dingtalk_secret",
+            "feishu_verification_token", "feishu_encrypt_key",
+            "whatsapp_token", "wechat_app_id", "wechat_app_secret",
+            "thinking", "search_provider", "search_api_key",
+            "search_base_url", "image_base_url", "image_api_key",
+            "image_model", "image_size", "tts_base_url", "tts_api_key",
+            "tts_model", "tts_voice", "egress_mode"]) {
+          if (body[key]) c[key] = String(body[key]).trim();
+        }
+        if (Array.isArray(body.egress_allowlist)) {
+          c.egress_allowlist = body.egress_allowlist.map(String);
+        } else if (typeof body.egress_allowlist === "string") {
+          c.egress_allowlist = body.egress_allowlist.split(/[,，]/)
+            .map(x => x.trim()).filter(Boolean);
+        }
+        if (typeof body.heavy_preset === "boolean") {
+          c.heavy_preset = body.heavy_preset;
+        }
+        if (body.stt_api_key) c.stt_api_key = String(body.stt_api_key).trim();
+        if (typeof body.desktop_autostart === "boolean") {
+          c.desktop_autostart = body.desktop_autostart;
+        }
+        if (typeof body.close_to_tray === "boolean") {
+          c.close_to_tray = body.close_to_tray;
+        }
+        if (typeof body.telegram_require_mention === "boolean") {
+          c.telegram_require_mention = body.telegram_require_mention;
+        }
+        if (body.fallback_model !== undefined &&
+            body.fallback_model !== null) {
+          const fallback = String(body.fallback_model || "").trim();
+          const data = modelsData();
+          if (fallback) {
+            let entry = fallback;
+            if (!fallback.includes(":")) {
+              entry = (c.provider || "deepseek") + ":" + fallback;
+            }
+            data.fallbacks = [entry];
+          } else data.fallbacks = [];
+          saveData("models.json", data);
+        }
         saveConfig(c);
         sendJson(res, publicSettings(c));
       });
@@ -2632,9 +8638,180 @@ function serve() {
         }
         sendJson(res, { ok: true, message });
       });
+    } else if (req.method === "POST" && p === "/api/computer") {
+      readBody(body => {
+        const c = loadConfig();
+        const action = String(body.action || "");
+        if (["pause", "resume", "stop"].includes(action)) {
+          const state = { pause: pauseTakeover, resume: resumeTakeover,
+            stop: stopTakeover }[action]();
+          sendJson(res, { ok: true, computer: computerStatus(c),
+            takeover: state, message: state.step || "" });
+          return;
+        }
+        if (["high", "medium", "low"].includes(body.freedom)) applyFreedom(c, body.freedom);
+        if (["sandbox", "home", "full"].includes(body.file_access)) c.file_access = body.file_access;
+        if (["always", "dangerous", "never"].includes(body.command_confirm)) {
+          c.command_confirm = body.command_confirm;
+        }
+        saveConfig(c);
+        sendJson(res, { ok: true, computer: computerStatus(c),
+          message: "电脑操控权限已更新：自由度 " + c.freedom +
+            "，文件权限 " + c.file_access + "，确认策略 " + c.command_confirm });
+      });
+    } else if (req.method === "POST" && p === "/api/update/check") {
+      readBody(async () => {
+        const result = await checkUpdate();
+        result.checked_at = Date.now() / 1000;
+        saveJson(path.join(DATA_DIR, "update_check.json"), result);
+        sendJson(res, { ok: true, update: updateStatus() });
+      });
     } else if (req.method === "POST" && p === "/api/market/install") {
       readBody(async body => {
         sendJson(res, await marketInstall(body.kind, body.id));
+      });
+    } else if (req.method === "POST" && p === "/api/sessions/action") {
+      readBody(body => {
+        const action = String(body.action || "");
+        const sid = String(body.id || "");
+        if (action === "create") {
+          const sess = createSession(String(body.title || "新对话"),
+            null, null, null, String(body.group || ""));
+          sendJson(res, { ok: true, session: {
+            id: sess.id, title: sess.title,
+            created_at: sess.created_at, updated_at: sess.updated_at,
+            count: 0, preview: "", group: sess.group || "",
+            archived: false, pinned: false },
+            sessions: listSessions(), groups: sessionGroups() });
+        } else if (action === "rename") {
+          const sess = renameSession(sid, String(body.title || ""));
+          sendJson(res, { ok: !!sess,
+            message: sess ? "已重命名" : "没找到这个对话",
+            sessions: listSessions() });
+        } else if (action === "delete") {
+          const ok = !!deleteSession(sid);
+          sendJson(res, { ok,
+            message: ok ? "已删除" : "没找到这个对话",
+            sessions: listSessions(), groups: sessionGroups() });
+        } else if (["group", "archive", "unarchive", "pin", "unpin"]
+            .includes(action)) {
+          let sess = null;
+          if (action === "group") sess = setSessionGroup(sid, body.group || "");
+          else if (action === "archive") sess = archiveSession(sid, true);
+          else if (action === "unarchive") sess = archiveSession(sid, false);
+          else if (action === "pin") sess = pinSession(sid, true);
+          else sess = pinSession(sid, false);
+          sendJson(res, { ok: !!sess,
+            message: sess ? "已更新" : "没找到这个对话",
+            sessions: listSessions(), groups: sessionGroups() });
+        } else {
+          sendJson(res, { ok: false, error: "未知会话动作" }, 400);
+        }
+      });
+    } else if (req.method === "POST" && p === "/api/tasks/action") {
+      readBody(async body => {
+        const action = String(body.action || "");
+        let result;
+        try {
+          if (action === "spawn") {
+            const item = spawnSubagent(
+              String(body.task || body.message || ""),
+              { title: String(body.title || ""),
+                agent_id: String(body.agent_id || "main"),
+                goal_id: String(body.goal_id || ""),
+                visibility: body.visibility, model: body.model,
+                provider: body.provider, thinking: body.thinking });
+            result = { ok: true, subagent: item,
+              message: "子代理已在后台开始干活" };
+          } else if (action === "collect") {
+            const out = await collectSubagents(body.task_ids || body.ids,
+              !!body.wait, parseInt(body.timeout, 10) || 60);
+            result = { ok: true, collect: out, message: out.summary };
+          } else if (action === "cancel") {
+            const item = cancelSubagent(String(body.id || ""));
+            result = { ok: !!item, subagent: item,
+              message: item ? "已请求取消" : "没找到子代理" };
+          } else if (action === "goal-create") {
+            const item = createGoal(String(body.title || ""),
+              String(body.note || body.notes || ""));
+            result = { ok: true, goal: item, message: "目标已创建" };
+          } else if (action === "goal-update") {
+            const item = updateGoal(String(body.id || ""), {
+              title: body.title, status: body.status,
+              progress: body.progress,
+              notes: body.note !== undefined ? body.note : body.notes });
+            result = { ok: !!item, goal: item,
+              message: item ? "目标已更新" : "没找到目标" };
+          } else if (action === "goal-delete") {
+            const ok = deleteGoal(String(body.id || ""));
+            result = { ok, message: ok ? "目标已删除" : "没找到目标" };
+          } else result = { ok: false, error: "未知任务动作" };
+        } catch (e) { result = { ok: false, error: e.message }; }
+        const summary = tasksStatus();
+        result.subagents = summary.subagents || [];
+        result.goals = summary.goals || [];
+        result.board = boardSummary();
+        result.questions = pendingQuestions();
+        result.tasks = summary;
+        result.automations = automationStatus();
+        sendJson(res, result, result.ok ? 200 : 400);
+      });
+    } else if (req.method === "POST" &&
+        (p === "/api/chat/stream" || p === "/api/approve/stream")) {
+      readBody(async body => {
+        res.writeHead(200, {
+          "Content-Type": "application/x-ndjson; charset=utf-8",
+          "Cache-Control": "no-cache" });
+        let emittedDone = false, emittedApproval = false;
+        const emit = event => {
+          if (event.type === "done") emittedDone = true;
+          if (event.type === "approval") emittedApproval = true;
+          try { res.write(JSON.stringify(event) + "\n"); } catch (_) {}
+        };
+        try {
+          let result;
+          if (p === "/api/chat/stream") {
+            const message = String(body.message || "").trim();
+            const image = String(body.image || "").trim() || null;
+            if (!message && !image) {
+              emit({ type: "error", reply: "你还没说话呢。" });
+              res.end();
+              return;
+            }
+            result = await startChat(String(body.session_id || ""),
+              message, image, { onEvent: emit });
+          } else {
+            result = await resolveApproval(
+              String(body.approval_id || ""), !!body.approved, emit,
+              body.scope);
+          }
+          if (result.status === "pending_approval") {
+            if (!emittedApproval) {
+              emit({ type: "approval",
+                approval_id: result.approval_id || "",
+                command: result.command || "",
+                session_id: result.session_id || "",
+                tool_events: result.tool_events || [] });
+            }
+          } else if (result.status === "error") {
+            emit({ type: "error", reply: result.reply || "",
+              session_id: result.session_id || "" });
+          } else if (!emittedDone) {
+            emit({ type: "done", status: result.status || "ok",
+              session_id: result.session_id || "",
+              reply: result.reply || "",
+              tool_events: result.tool_events || [] });
+          }
+        } catch (e) {
+          emit({ type: "error", reply: "流式对话失败：" + e.message });
+        }
+        res.end();
+      });
+    } else if (req.method === "POST" && p === "/api/update/apply") {
+      readBody(async () => {
+        const result = await selfUpdate();
+        sendJson(res, { ok: !!result.ok, message: result.message || "",
+          error: result.error || "", update: updateStatus() });
       });
     } else if (req.method === "POST" && p === "/api/chat") {
       readBody(async body => {
@@ -2648,7 +8825,8 @@ function serve() {
       });
     } else if (req.method === "POST" && p === "/api/approve") {
       readBody(async body => {
-        sendJson(res, await resolveApproval(String(body.approval_id || ""), !!body.approved));
+        sendJson(res, await resolveApproval(
+          String(body.approval_id || ""), !!body.approved, null, body.scope));
       });
     } else if (req.method === "POST" && p === "/channels/feishu/event") {
       readBody(async body => {
@@ -2670,18 +8848,10 @@ function serve() {
         sendJson(res, { ok: true, browser: state });
       });
     } else if (req.method === "POST" && p.startsWith("/hooks/")) {
-      readBody(body => {
-        const name = p.slice("/hooks/".length);
-        const file = path.join(DATA_DIR, "webhooks.json");
-        const data = loadJson(file, { webhooks: [], events: [] });
-        if (!(data.webhooks || []).some(h => h.name === name)) {
-          sendJson(res, { error: "unknown webhook" }, 404);
-          return;
-        }
-        data.events = data.events || [];
-        data.events.push({ name, body, ts: Date.now() / 1000 });
-        saveJson(file, data);
-        sendJson(res, { ok: true, webhook: name });
+      readBody(async body => {
+        const name = decodeURIComponent(p.slice("/hooks/".length));
+        const [status, payload] = await handleWebhook(name, body, req.headers);
+        sendJson(res, payload, status);
       });
     } else if (req.method === "POST" && p === "/api/notifications/read") {
       readBody(() => {
@@ -3206,8 +9376,8 @@ function cmdConfigFull(args) {
       const key = rest[0];
       if (!(key in cfg)) { console.log("没有这个配置键：" + key); return 1; }
       let value = cfg[key];
-      if (["api_key", "feishu_webhook", "feishu_app_secret"].includes(key)) {
-        value = maskSecret(String(value)) || "（未填）";
+      if (SECRET_CONFIG_KEYS.has(key)) {
+        value = maskSecret(String(value || "")) || "（未填）";
       }
       console.log(typeof value === "string" ? value : JSON.stringify(value));
       return 0;
@@ -3217,9 +9387,11 @@ function cmdConfigFull(args) {
   if (sub === "unset") {
     if (!rest.length) { console.log("用法：olaagent config unset <键>"); return 1; }
     if (!(rest[0] in DEFAULT_CONFIG)) { console.log("没有这个配置键：" + rest[0]); return 1; }
-    cfg[rest[0]] = DEFAULT_CONFIG[rest[0]];
+    cfg[rest[0]] = JSON.parse(JSON.stringify(DEFAULT_CONFIG[rest[0]]));
     saveConfig(cfg);
-    console.log("已恢复默认：" + rest[0] + " = " + JSON.stringify(cfg[rest[0]]));
+    const shown = SECRET_CONFIG_KEYS.has(rest[0])
+      ? maskSecret(String(cfg[rest[0]] || "")) : cfg[rest[0]];
+    console.log("已恢复默认：" + rest[0] + " = " + JSON.stringify(shown));
     return 0;
   }
   if (sub === "patch") {
@@ -3239,9 +9411,14 @@ function cmdConfigFull(args) {
   if (sub === "file") { console.log(CONFIG_FILE); return 0; }
   if (sub === "schema") {
     const schema = {};
+    const typeName = v => Array.isArray(v) ? "list"
+      : v === null ? "NoneType"
+      : typeof v === "string" ? "str"
+      : typeof v === "boolean" ? "bool"
+      : typeof v === "number" ? "int" : "dict";
     for (const [k, v] of Object.entries(DEFAULT_CONFIG)) {
-      schema[k] = { type: Array.isArray(v) ? "list" : typeof v,
-        default: ["api_key", "feishu_app_secret"].includes(k) ? "" : v };
+      schema[k] = { type: typeName(v),
+        default: SECRET_CONFIG_KEYS.has(k) ? "" : v };
     }
     console.log(JSON.stringify(schema, null, 2));
     return 0;
@@ -3948,14 +10125,16 @@ const CHANNEL_GUIDE = {
     "飞书开放平台 open.feishu.cn 建企业自建应用，拿 App ID/Secret，开机器人能力与 im.message.receive_v1 事件订阅。"],
   telegram: ["Telegram 机器人",
     "在 Telegram 找 @BotFather，发 /newbot 按提示建机器人，拿到 Bot Token。"],
-  discord: ["Discord 频道 webhook",
-    "Discord 服务器 → 频道设置 → 整合 → Webhook → 新建，复制 URL。"],
+  discord: ["Discord（Bot Gateway + webhook）",
+    "Discord 开发者后台建应用拿 Bot Token 并开启 Message Content Intent；只发送也可用频道 webhook。"],
   wecom: ["企业微信群机器人",
     "企业微信群 → 群设置 → 群机器人 → 添加，复制 webhook 地址。"],
   dingtalk: ["钉钉群机器人",
     "钉钉群 → 群设置 → 智能群助手 → 添加机器人（自定义），复制 webhook，安全设置选加签时把密钥也填上。"],
-  whatsapp: ["WhatsApp（预留）", "需 WhatsApp Business 账号与审核，先存 token。"],
-  wechat: ["微信（预留）", "需公众号/企业微信资质与审核，先存凭证。"],
+  whatsapp: ["WhatsApp（预留）",
+    "需 WhatsApp Business 账号、号码与模板审核；替代方案先用飞书/企业微信/Telegram。"],
+  wechat: ["微信（预留）",
+    "个人微信无官方机器人接口，需公众号/企业微信资质与审核；替代方案先用企业微信/飞书。"],
 };
 async function channelWizard(cfg, channel) {
   if (!channel) {
@@ -3970,10 +10149,11 @@ async function channelWizard(cfg, channel) {
     feishu_webhook: [["feishu_webhook", "粘贴飞书群 webhook 地址", true]],
     feishu_bot: [["feishu_app_id", "App ID", false],
       ["feishu_app_secret", "App Secret", true],
-      ["feishu_verification_token", "Verification Token（没设可回车跳过）", true]],
+      ["feishu_verification_token", "Verification Token（没设可回车跳过）", true],
+      ["feishu_encrypt_key", "Encrypt Key（加密事件才需要，可回车跳过）", true]],
     telegram: [["telegram_bot_token", "粘贴 Bot Token", true]],
-    discord: [["discord_webhook", "粘贴 Discord Webhook URL", true],
-      ["discord_bot_token", "Bot Token（接收预留，可回车跳过）", true]],
+    discord: [["discord_bot_token", "粘贴 Discord Bot Token（Gateway 接收）", true],
+      ["discord_webhook", "粘贴 Discord Webhook URL（只发送可用，可回车跳过）", true]],
     wecom: [["wecom_webhook", "粘贴企业微信群 webhook 地址", true]],
     dingtalk: [["dingtalk_webhook", "粘贴钉钉群 webhook 地址", true],
       ["dingtalk_secret", "加签密钥（没开加签可回车跳过）", true]],
@@ -4090,6 +10270,52 @@ async function cmdChannelsFull(args) {
       console.log("Telegram 凭证已存本机，服务运行时自动长轮询收消息。");
       return 0;
     }
+    if (channel === "discord") {
+      const token = await askSecret(
+        "Discord Bot Token（不显示，回车保留已有/跳过）：");
+      if (token) cfg.discord_bot_token = token;
+      const hook = await ask(
+        "Discord webhook 地址（回车保留已有/跳过；只发送可用）：");
+      if (hook) cfg.discord_webhook = hook;
+      if (!cfg.channels.includes("discord")) cfg.channels.push("discord");
+      saveConfig(cfg);
+      console.log("Discord 凭证已加密存本机。Bot Token 已填时服务会用 " +
+        "Gateway 长连接接收消息（记得开启 Message Content Intent）；" +
+        "webhook 可往频道发消息。");
+      return 0;
+    }
+    if (channel === "wecom") {
+      const hook = await ask(
+        "企业微信群 webhook 地址（回车保留已有/跳过）：");
+      if (hook) cfg.wecom_webhook = hook;
+      if (!cfg.channels.includes("wecom")) cfg.channels.push("wecom");
+      saveConfig(cfg);
+      console.log("企业微信 webhook 已加密存本机，能往群里发消息。");
+      return 0;
+    }
+    if (channel === "dingtalk") {
+      const hook = await ask(
+        "钉钉群 webhook 地址（回车保留已有/跳过）：");
+      if (hook) cfg.dingtalk_webhook = hook;
+      const secret = await askSecret(
+        "钉钉加签密钥（不显示，没开加签回车跳过）：");
+      if (secret) cfg.dingtalk_secret = secret;
+      if (!cfg.channels.includes("dingtalk")) cfg.channels.push("dingtalk");
+      saveConfig(cfg);
+      console.log("钉钉 webhook 已加密存本机，能往群里发消息（支持加签）。");
+      return 0;
+    }
+    if (channel === "feishu_webhook") {
+      const hook = await ask(
+        "飞书群 webhook 地址（回车保留已有/跳过）：");
+      if (hook) cfg.feishu_webhook = hook;
+      if (!cfg.channels.includes("feishu_webhook")) {
+        cfg.channels.push("feishu_webhook");
+      }
+      saveConfig(cfg);
+      console.log("飞书群 webhook 已加密存本机，能往群里发消息。");
+      return 0;
+    }
     if (PLUGIN_CHANNELS[channel]) {
       const info = PLUGIN_CHANNELS[channel];
       const token = await askSecret(info.label + " 凭证（不显示，回车保留已有）：");
@@ -4107,6 +10333,9 @@ async function cmdChannelsFull(args) {
     if (channel === "feishu_bot") { cfg.feishu_app_id = ""; cfg.feishu_app_secret = ""; }
     else if (channel === "feishu_webhook") cfg.feishu_webhook = "";
     else if (channel === "telegram") cfg.telegram_bot_token = "";
+    else if (channel === "discord") {
+      cfg.discord_bot_token = ""; cfg.discord_webhook = "";
+    }
     else if (WEBHOOK_CHANNELS[channel]) {
       cfg[WEBHOOK_CHANNELS[channel].config_key] = "";
       if (channel === "dingtalk") cfg.dingtalk_secret = "";
@@ -4118,18 +10347,7 @@ async function cmdChannelsFull(args) {
   }
   if (sub === "logs") return cmdLogs(rest);
   if (sub === "capabilities") {
-    const caps = {
-      web: ["聊天", "仪表盘", "设置", "提醒通知"],
-      terminal: ["聊天", "命令确认"],
-      feishu_webhook: ["往飞书群发消息"],
-      feishu_bot: ["事件回调接收", "应用 API 回复", "群 webhook 回复"],
-      telegram: ["Bot API 长轮询接收", "sendMessage 回复"],
-      discord: ["webhook 往频道发消息", "Bot Gateway 接收预留"],
-      wecom: ["webhook 往企业微信群发消息"],
-      dingtalk: ["webhook 往钉钉群发消息（支持加签）"],
-      whatsapp: ["插件式预留（配置入口）"],
-      wechat: ["插件式预留（配置入口）"],
-    };
+    const caps = channelCapabilities();
     for (const ch of CHANNELS) {
       console.log(ch.label + "（" + ch.id + "）：" + caps[ch.id].join("、"));
     }
@@ -4276,7 +10494,6 @@ function cmdDirectory() {
 }
 
 // ----- 模型与记忆 -----
-function modelsData() { return loadData("models.json", { fallbacks: [], aliases: {} }); }
 
 async function cmdLearn(args) {
   const sub = args[0] || "status", rest = args.slice(1);
@@ -4394,7 +10611,7 @@ async function cmdModelsFull(args) {
     console.log("当前大脑：" + prov.label + " · 模型 " + cfg.model);
     console.log("接口：" + cfg.base_url);
     console.log("Key：" + (cfg.api_key ? "已填（" + maskSecret(cfg.api_key) + "）" : "未填"));
-    console.log("备用模型：" + ((data.fallbacks || []).join("、") || "（无）"));
+    console.log("备用模型：" + (loadFallbacks().join("、") || "（无）"));
     return 0;
   }
   if (sub === "set") {
@@ -4411,11 +10628,12 @@ async function cmdModelsFull(args) {
       saveData("models.json", data);
       console.log("备用模型已添加：" + rest[1]);
     } else if ((rest[0] === "remove" || rest[0] === "rm") && rest[1]) {
-      data.fallbacks = (data.fallbacks || []).filter(x => x !== rest[1]);
+      data.fallbacks = (data.fallbacks || [])
+        .filter(x => normalizeFallback(x) !== rest[1]);
       saveData("models.json", data);
       console.log("备用模型已移除：" + rest[1]);
     } else {
-      console.log("备用模型：" + ((data.fallbacks || []).join("、") || "（无）"));
+      console.log("备用模型：" + (loadFallbacks().join("、") || "（无）"));
       console.log("添加：olaagent models fallbacks add <模型名>");
     }
     return 0;
@@ -4477,7 +10695,7 @@ function agentsData() {
   }
   return data;
 }
-function cmdAgents(args) {
+async function cmdAgents(args) {
   const sub = args[0] || "list", rest = args.slice(1);
   const data = agentsData();
   const agents = data.agents;
@@ -4501,7 +10719,8 @@ function cmdAgents(args) {
     const cfg = loadConfig();
     cfg.name = rest[0];
     fs.writeFileSync(path.join(home, "config.json"),
-      JSON.stringify(cfg, null, 2), "utf8");
+      JSON.stringify(encryptedConfigCopy(cfg), null, 2), "utf8");
+    try { fs.chmodSync(path.join(home, "config.json"), 0o600); } catch (_) {}
     for (const [fname, template] of [
         ["identity.md", "# 我是谁\n\n我是 {{AGENT_NAME}}，你的智能体。\n"],
         ["owner.md", "# 我的主人\n\n- 名字：（填你的名字）\n"],
@@ -4523,7 +10742,7 @@ function cmdAgents(args) {
     return 0;
   }
   if (sub === "bind" || sub === "unbind") {
-    if (rest.length < 2) { console.log("用法：olaagent agents " + sub + " <智能体id> <通道id>"); return 1; }
+    if (rest.length < 2) { console.log("用法：olaagent agents " + sub + " <智能体id> <绑定>，如 telegram:12345 或 feishu_bot"); return 1; }
     for (const a of agents) {
       if (a.id === rest[0]) {
         a.bindings = a.bindings || [];
@@ -4561,7 +10780,111 @@ function cmdAgents(args) {
     console.log("没有这个智能体：" + rest[0]);
     return 1;
   }
-  console.log("agents 用法：olaagent agents list|add|delete|bind|unbind|bindings|set-identity");
+  if (sub === "route") {
+    if (rest.length < 2) {
+      console.log("用法：olaagent agents route <通道> <外部id> [消息]");
+      console.log("绑定格式：telegram:12345、feishu_bot、discord:频道id；消息也可 @智能体名 开头临时路由");
+      return 1;
+    }
+    const [agentId, routed] = routeAgent(rest[0], rest[1],
+      rest.slice(2).join(" "));
+    console.log("路由到智能体：" + agentId + "；消息：" + routed);
+    return 0;
+  }
+  if (sub === "set-model") {
+    if (rest.length < 2) {
+      console.log("用法：olaagent agents set-model <智能体id> <模型> [--provider 服务商] [--thinking 档位]");
+      return 1;
+    }
+    const [pos, opts] = parseOpts(rest.slice(1));
+    const agent = saveAgentConfig(rest[0], {
+      model: pos[0] || "", provider: opts.provider || undefined,
+      thinking: opts.thinking || undefined });
+    console.log("智能体模型已设置：" + agent.id + " -> " +
+      (agent.provider ? agent.provider + ":" : "") + agent.model +
+      (agent.thinking ? "（thinking " + agent.thinking + "）" : ""));
+    return 0;
+  }
+  if (sub === "collect") {
+    const [pos, opts] = parseOpts(rest);
+    const out = await collectSubagents(pos.length ? pos : null,
+      !!opts.wait, parseInt(opts.timeout, 10) || 60);
+    console.log(out.summary);
+    return 0;
+  }
+  if (sub === "spawn") {
+    const [pos, opts] = parseOpts(rest);
+    const task = pos.join(" ").trim();
+    if (!task) { console.log("用法：olaagent agents spawn <任务> [--hidden] [--model 模型] [--thinking 档位] [--agent id]"); return 1; }
+    const item = spawnSubagent(task, {
+      visibility: opts.hidden ? "hidden" : (opts.visibility || "visible"),
+      model: opts.model || "", provider: opts.provider || "",
+      thinking: opts.thinking || "", agent_id: opts.agent || "main" });
+    console.log("子代理已后台开始：" + item.title + "（" + item.id + "）");
+    console.log("看进度：olaagent agents tasks；取消：olaagent agents cancel " + item.id);
+    return 0;
+  }
+  if (sub === "tasks") {
+    const items = listSubagents();
+    if (!items.length) {
+      console.log("还没有子代理任务。派一个：olaagent agents spawn <任务>");
+    }
+    for (const item of items) {
+      console.log("  " + item.id + " [" + item.status + " " +
+        (item.progress || 0) + "%] " + item.title);
+      if (item.result) {
+        console.log("    结果：" + String(item.result).slice(0, 200));
+      }
+      if (item.error) console.log("    错误：" + item.error);
+    }
+    return 0;
+  }
+  if (sub === "cancel") {
+    if (!rest.length) {
+      console.log("用法：olaagent agents cancel <子代理id>"); return 1;
+    }
+    const item = cancelSubagent(rest[0]);
+    console.log(item ? "已请求取消：" + rest[0]
+      : "没找到子代理：" + rest[0]);
+    return item ? 0 : 1;
+  }
+  if (sub === "goals") {
+    const action = rest[0] || "list";
+    if (action === "add") {
+      const title = rest.slice(1).join(" ").trim();
+      if (!title) {
+        console.log("用法：olaagent agents goals add <目标>"); return 1;
+      }
+      const goal = createGoal(title);
+      console.log("目标已创建：" + goal.title + "（" + goal.id + "）");
+      return 0;
+    }
+    if (action === "update" && rest.length >= 3) {
+      const goal = updateGoal(rest[1], { progress: parseFloat(rest[2]) });
+      console.log(goal ? "目标进度已更新" : "没找到目标");
+      return goal ? 0 : 1;
+    }
+    if (["done", "delete", "rm"].includes(action) && rest.length >= 2) {
+      if (action === "done") {
+        const goal = updateGoal(rest[1], { status: "done", progress: 100 });
+        console.log(goal ? "目标已完成" : "没找到目标");
+        return goal ? 0 : 1;
+      }
+      const ok = deleteGoal(rest[1]);
+      console.log(ok ? "目标已删除" : "没找到目标");
+      return ok ? 0 : 1;
+    }
+    const goals = listGoals();
+    if (!goals.length) {
+      console.log("还没有目标。添加：olaagent agents goals add <目标>");
+    }
+    for (const goal of goals) {
+      console.log("  " + goal.id + " [" + goal.status + " " +
+        (goal.progress || 0) + "%] " + goal.title);
+    }
+    return 0;
+  }
+  console.log("agents 用法：olaagent agents list|add|delete|bind|unbind|bindings|set-identity|set-model|route|spawn|collect|tasks|cancel|goals");
   return 1;
 }
 function cmdMemory(args) {
@@ -4571,33 +10894,60 @@ function cmdMemory(args) {
   if (sub === "status") {
     console.log("长期记忆：" + lines.length + " 条（memory.md）");
     console.log("本事：" + loadAbilityTexts().length + " 个");
+    console.log("每日笔记：" + listDailyNotes().length +
+      " 天（memory/YYYY-MM-DD.md）");
     return 0;
   }
   if (sub === "search") {
     const keyword = rest.join(" ").trim();
     if (!keyword) { console.log("用法：olaagent memory search <关键词>"); return 1; }
-    const hits = text.split("\n").filter(l => l.includes(keyword));
-    hits.forEach(h => console.log("  " + h.trim()));
-    let found = hits.length;
-    try {
-      for (const item of searchExperience(keyword)) {
-        console.log("  [经验] " + String(item.task || "").slice(0, 80) +
-          "（方法：" + (item.method || "") + "）");
-        found++;
-      }
-      for (const item of lessons(50)) {
-        if (item.lesson.includes(keyword)) {
-          console.log("  [教训] " + item.lesson.slice(0, 100));
-          found++;
-        }
-      }
-    } catch (_) {}
-    if (!found) console.log("记忆里没找到：" + keyword);
+    const results = searchMemory(keyword);
+    for (const item of results) {
+      console.log("  [" + item.source + " " + item.score.toFixed(2) + "] " +
+        item.text.slice(0, 160));
+    }
+    if (!results.length) console.log("记忆里没找到：" + keyword);
     return 0;
   }
   if (sub === "index") {
-    console.log("记忆索引（共 " + lines.length + " 条）：");
-    lines.forEach((l, i) => console.log("  " + (i + 1) + ". " + l.trim().slice(0, 100)));
+    const index = buildMemoryIndex();
+    console.log("记忆索引已重建：" + index.documents.length +
+      " 条（长期/每日/会话/经验/教训/本事分层）");
+    for (const item of index.documents.slice(0, 30)) {
+      console.log("  [" + item.source + "] " + item.text.slice(0, 100));
+    }
+    return 0;
+  }
+  if (sub === "daily") {
+    if (rest[0] === "add") {
+      const note = rest.slice(1).join(" ").trim();
+      if (!note) {
+        console.log("用法：olaagent memory daily add <内容>"); return 1;
+      }
+      console.log("已写入每日笔记：" + appendDailyNote(note));
+      return 0;
+    }
+    const notes = listDailyNotes();
+    if (!notes.length) {
+      console.log("还没有每日笔记。添加：olaagent memory daily add <内容>");
+    }
+    for (const note of notes) {
+      console.log("  " + note.date + "（" + note.chars + " 字符，" +
+        note.lines + " 条）");
+    }
+    return 0;
+  }
+  if (sub === "organize") {
+    const result = organizeMemory();
+    const layers = result.layers || {};
+    console.log("记忆分层整理完成：长期 " + (layers.long_term || 0) +
+      "、主人资料 " + (layers.owner || 0) +
+      "、每日笔记 " + (layers.daily || 0) +
+      "、会话 " + (layers.session || 0) +
+      "、经验 " + (layers.experience || 0) +
+      "、教训 " + (layers.lesson || 0) +
+      "、本事 " + (layers.ability || 0) +
+      "；索引 " + result.documents + " 条");
     return 0;
   }
   if (sub === "forget") {
@@ -4617,21 +10967,87 @@ function cmdMemory(args) {
     const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 15);
     const backup = path.join(APP_HOME, "memory-backup-" + stamp + ".md");
     fs.writeFileSync(backup, text, "utf8");
-    fs.writeFileSync(path.join(APP_HOME, "memory.md"), "# 长期记忆\n\n这里记重要的事情。\n", "utf8");
+    fs.writeFileSync(path.join(APP_HOME, "memory.md"),
+      "# 长期记忆\n\n这里记重要的事情。\n", "utf8");
     console.log("长期记忆已清空，备份在：" + backup);
     return 0;
   }
-  console.log("memory 用法：olaagent memory status|search|index|forget|reset");
+  console.log("memory 用法：olaagent memory status|search|index|daily|organize|forget|reset");
   return 1;
 }
 function cmdSessions(args) {
   const sub = args[0] || "list", rest = args.slice(1);
   const sessions = loadSessions();
-  const items = Object.values(sessions).sort((a, b) => b.created_at - a.created_at);
+  const items = Object.values(sessions).sort((a, b) =>
+    (b.updated_at || b.created_at || 0) - (a.updated_at || a.created_at || 0));
   if (sub === "list") {
     if (!items.length) console.log("还没有对话。");
     for (const s of items) {
-      console.log("  " + s.id + "  " + (s.title || "新对话") + "（" + s.messages.length + " 条）");
+      console.log("  " + s.id + "  " + (s.title || "新对话") + "（" +
+        (s.messages || []).length + " 条）");
+    }
+    return 0;
+  }
+  if (sub === "create") {
+    const sess = createSession(rest.join(" ").trim() || "新对话");
+    console.log("新对话已创建：" + sess.title + "（" + sess.id + "）");
+    return 0;
+  }
+  if (sub === "search") {
+    const query = rest.join(" ").trim();
+    const found = searchSessions(query);
+    if (!found.length) console.log("没找到含「" + query + "」的对话。");
+    for (const item of found) {
+      console.log("  " + item.id + "  " + item.title + "（命中 " +
+        item.matches + " 处）" +
+        (item.snippets[0] ? " - " + item.snippets[0].slice(0, 80) : ""));
+    }
+    return 0;
+  }
+  if (sub === "group") {
+    if (!rest.length) { console.log("用法：olaagent sessions group <id> [分组名]"); return 1; }
+    const sess = setSessionGroup(rest[0], rest.slice(1).join(" "));
+    console.log(sess ? "已移动到分组：" + (sess.group || "未分组")
+      : "没找到对话：" + rest[0]);
+    return sess ? 0 : 1;
+  }
+  if (sub === "groups") {
+    for (const g of sessionGroups()) {
+      console.log("  " + (g.name || "未分组") + "：" + g.count + " 个对话");
+    }
+    return 0;
+  }
+  if (["pin", "unpin", "unarchive"].includes(sub)) {
+    if (!rest.length) { console.log("用法：olaagent sessions " + sub + " <id>"); return 1; }
+    const sess = sub === "pin" ? pinSession(rest[0], true)
+      : sub === "unpin" ? pinSession(rest[0], false)
+      : archiveSession(rest[0], false);
+    console.log(sess ? "已更新：" + sess.title : "没找到对话：" + rest[0]);
+    return sess ? 0 : 1;
+  }
+  if (sub === "rename") {
+    if (rest.length < 2) {
+      console.log("用法：olaagent sessions rename <id> <新标题>"); return 1;
+    }
+    const sess = renameSession(rest[0], rest.slice(1).join(" "));
+    console.log(sess ? "已重命名：" + sess.title : "没找到对话：" + rest[0]);
+    return sess ? 0 : 1;
+  }
+  if (["delete", "remove", "rm"].includes(sub)) {
+    if (!rest.length) {
+      console.log("用法：olaagent sessions delete <id>"); return 1;
+    }
+    const ok = !!deleteSession(rest[0]);
+    console.log(ok ? "对话已删除：" + rest[0] : "没找到对话：" + rest[0]);
+    return ok ? 0 : 1;
+  }
+  if (sub === "show") {
+    const sess = sessions[rest[0] || ""];
+    if (!sess) { console.log("没找到对话：" + (rest[0] || "")); return 1; }
+    console.log((sess.title || "新对话") + "（" + rest[0] + "，" +
+      (sess.messages || []).length + " 条）");
+    for (const msg of sess.messages || []) {
+      console.log(msg.role + "：" + msg.content);
     }
     return 0;
   }
@@ -4647,6 +11063,12 @@ function cmdSessions(args) {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.writeFileSync(dest, JSON.stringify(sessions, null, 2), "utf8");
     console.log("对话已导出：" + dest);
+    return 0;
+  }
+  if (sub === "archive" && rest.length && sessions[rest[0]]) {
+    const sess = archiveSession(rest[0], true);
+    console.log("对话已归档：" + sess.title + "（sessions unarchive " +
+      rest[0] + " 可恢复）");
     return 0;
   }
   if (sub === "archive") {
@@ -4668,39 +11090,12 @@ function cmdSessions(args) {
       " 个对话，删除 " + (items.length - Object.keys(kept).length) + " 个。");
     return 0;
   }
-  console.log("sessions 用法：olaagent sessions list|tail|export|archive|cleanup");
+  console.log("sessions 用法：olaagent sessions list|create|search|rename|delete|show|group|groups|pin|unpin|archive|unarchive|tail|export|cleanup");
   return 1;
 }
 
 // ----- 自动化 -----
-function cronData() { return loadData("cron.json", { jobs: [], runs: [] }); }
-async function runCronJob(job) {
-  const record = { job_id: job.id, ts: Date.now() / 1000, ok: true, detail: "" };
-  try {
-    if (job.command) {
-      const r = spawnSync(job.command, { shell: true, cwd: WORKSPACE, encoding: "utf8", timeout: 60000 });
-      record.detail = String(r.stdout || r.stderr || "").slice(0, 500);
-      record.ok = r.status === 0;
-    } else if (job.message) {
-      let result = await startChat("cron-" + job.id, job.message);
-      while (result.status === "pending_approval") {
-        result = await resolveApproval(result.approval_id, false);
-      }
-      record.detail = String(result.reply || "").slice(0, 500);
-    } else {
-      const notes = loadJson(NOTIFICATIONS_FILE, []);
-      notes.push({ id: crypto.randomBytes(4).toString("hex"),
-        text: job.text || "定时提醒", ts: Date.now() / 1000, read: false });
-      saveJson(NOTIFICATIONS_FILE, notes);
-      record.detail = "已生成提醒通知";
-    }
-  } catch (e) { record.ok = false; record.detail = e.message; }
-  const data = cronData();
-  data.runs = data.runs || [];
-  data.runs.push(record);
-  saveData("cron.json", data);
-  return record;
-}
+function cronData() { return loadCronData(); }
 async function cmdCron(args) {
   const sub = args[0] || "list", rest = args.slice(1);
   const data = cronData();
@@ -4708,26 +11103,61 @@ async function cmdCron(args) {
   const jobs = data.jobs;
   if (sub === "add") {
     const [pos, opts] = parseOpts(rest);
+    const text = String(opts.text || pos.join(" ")).trim() || "定时提醒";
+    const expr = opts.expr ? String(opts.expr)
+      : opts.expression ? String(opts.expression) : null;
+    if (expr) {
+      try { parseCronExpression(expr); }
+      catch (e) { console.log("cron 表达式不对：" + e.message); return 1; }
+    }
+    const actionType = String(opts["action-type"] ||
+      (opts.command ? "command" : opts.message ? "message" : "notify"));
+    const action = String(opts.action || opts.command || opts.message ||
+      text || "定时提醒");
     const job = {
       id: crypto.randomBytes(4).toString("hex"),
-      text: String(opts.text || pos.join(" ")).trim() || "定时提醒",
+      text,
       every_minutes: opts.every ? parseFloat(opts.every) : null,
       at: opts.at ? String(opts.at) : null,
-      command: opts.command ? String(opts.command) : null,
-      message: opts.message ? String(opts.message) : null,
+      command: opts.command ? String(opts.command)
+        : actionType === "command" ? action : null,
+      message: opts.message ? String(opts.message)
+        : actionType === "message" ? action : null,
+      expression: expr, expr,
+      timezone: opts.tz ? String(opts.tz)
+        : opts.timezone ? String(opts.timezone) : "",
+      every_seconds: opts["every-seconds"]
+        ? parseFloat(opts["every-seconds"]) : null,
+      trigger_type: opts.trigger ? String(opts.trigger)
+        : opts.stream ? "stream" : (expr ? "cron" : opts.at ? "at" : "every"),
+      stream: opts.stream ? String(opts.stream) : "",
+      stream_type: opts["stream-type"] ? String(opts["stream-type"]) : "file",
+      condition_regex: opts.condition ? String(opts.condition) : "",
+      condition_script: opts["condition-script"]
+        ? String(opts["condition-script"]) : "",
+      dedupe_window_seconds: opts.dedupe ? parseFloat(opts.dedupe) : 0,
+      interval_seconds: opts.interval ? parseFloat(opts.interval) : 60,
+      action_type: actionType, action,
+      alert_channel: opts.alert ? String(opts.alert) : "",
+      alert: opts.alert ? String(opts.alert) : null,
       enabled: true, created_at: Date.now() / 1000, last_run: null,
     };
     jobs.push(job);
     saveData("cron.json", data);
     console.log("定时任务已添加：" + job.text + "（" + job.id + "）");
     console.log("用法示例：olaagent cron add --every 60 --text 喝水；" +
-      "olaagent cron add --at 09:00 --message \"给我今日简报\"");
+      "olaagent cron add --expr \"0 9 * * 1-5\" --message \"给我今日简报\" " +
+      "--alert feishu_webhook");
     return 0;
   }
   if (sub === "list") {
-    if (!jobs.length) console.log("还没有定时任务。添加：olaagent cron add --every 60 --text 喝水");
+    if (!jobs.length) {
+      console.log("还没有定时任务。添加：olaagent cron add --every 60 --text 喝水");
+    }
     for (const j of jobs) {
-      const when = j.every_minutes ? "每 " + j.every_minutes + " 分钟"
+      const expr = j.expression || j.expr;
+      const when = expr ? "cron " + expr
+        : j.every_minutes ? "每 " + j.every_minutes + " 分钟"
         : j.at ? "每天 " + j.at : "手动";
       console.log("  " + j.id + "  " + j.text + "（" + when + "，" +
         (j.enabled ? "开启" : "关闭") + "）");
@@ -4737,33 +11167,108 @@ async function cmdCron(args) {
   if (sub === "status") {
     console.log("定时任务：" + jobs.length + " 个，开启 " +
       jobs.filter(j => j.enabled).length + " 个，历史运行 " +
-      (data.runs || []).length + " 次");
+      (data.runs || []).length + " 次；watcher " +
+      listWatchers().length + " 个");
+    return 0;
+  }
+  if (sub === "watchers") {
+    const action = rest[0] || "list";
+    if (action === "add") {
+      const [pos, opts] = parseOpts(rest.slice(1));
+      const target = String(opts.target || pos.join(" ")).trim();
+      if (!target) {
+        console.log("用法：olaagent cron watchers add <文件或网址> " +
+          "[--type file|url] [--action-type message|command|notify] " +
+          "[--action 动作] [--alert 通道] [--interval 秒]");
+        return 1;
+      }
+      const kind = String(opts.type ||
+        (target.startsWith("http") ? "url" : "file"));
+      try {
+        const item = addWatcher(String(opts.name || target), kind, target, {
+          action_type: String(opts["action-type"] || "notify"),
+          action: String(opts.action || ""),
+          alert: String(opts.alert || ""),
+          interval: parseFloat(opts.interval || 60),
+          condition: opts.condition ? String(opts.condition) : "",
+          condition_script: opts["condition-script"]
+            ? String(opts["condition-script"]) : "",
+          dedupe: opts.dedupe ? parseFloat(opts.dedupe) : 0,
+          adaptive: !opts["no-adaptive"],
+          max_interval_seconds: opts["max-interval"]
+            ? parseFloat(opts["max-interval"]) : 3600,
+        });
+        console.log("watcher 已添加：" + item.type + " " + item.target +
+          "（" + item.id + "，首次只建基线，变化才触发）");
+        return 0;
+      } catch (e) { console.log(e.message); return 1; }
+    }
+    if (["remove", "rm"].includes(action) && rest.length > 1) {
+      const ok = removeWatcher(rest[1]);
+      console.log(ok ? "watcher 已删除" : "没找到 watcher");
+      return ok ? 0 : 1;
+    }
+    if (action === "check" && rest.length > 1) {
+      const watcher = listWatchers().find(w => w.id === rest[1]);
+      if (!watcher) { console.log("没找到 watcher"); return 1; }
+      const result = await checkWatcher(
+        Object.assign({}, watcher), true);
+      console.log("检查完成：" + JSON.stringify(result));
+      return !result || result.ok ? 0 : 1;
+    }
+    const items = listWatchers();
+    if (!items.length) {
+      console.log("还没有 watcher。添加：olaagent cron watchers add <文件或网址>");
+    }
+    for (const item of items) {
+      console.log("  " + item.id + " [" + item.type + "] " + item.target +
+        "（" + (item.enabled ? "开启" : "关闭") + "）");
+    }
     return 0;
   }
   if (["edit", "enable", "disable", "rm", "remove", "run"].includes(sub)) {
-    if (!rest.length) { console.log("用法：olaagent cron " + sub + " <任务id>"); return 1; }
+    if (!rest.length) {
+      console.log("用法：olaagent cron " + sub + " <任务id>"); return 1;
+    }
     const job = jobs.find(j => j.id === rest[0]);
     if (!job) { console.log("没有这个定时任务：" + rest[0]); return 1; }
     if (sub === "run") {
       const record = await runCronJob(job);
       const fresh = cronData();
-      for (const j of fresh.jobs) if (j.id === job.id) j.last_run = record.ts;
+      for (const j of fresh.jobs) {
+        if (j.id === job.id) j.last_run = record.ts;
+      }
       saveData("cron.json", fresh);
-      console.log("已运行：" + job.text + "（" + (record.ok ? "成功" : "失败") + "）" + record.detail);
+      console.log("已运行：" + job.text + "（" +
+        (record.ok ? "成功" : "失败") + "）" + record.detail);
       return record.ok ? 0 : 1;
     }
     if (sub === "rm" || sub === "remove") {
       data.jobs = jobs.filter(j => j.id !== rest[0]);
       console.log("定时任务已删除：" + job.text);
-    } else if (sub === "enable") { job.enabled = true; console.log("定时任务已开启：" + job.text); }
-    else if (sub === "disable") { job.enabled = false; console.log("定时任务已关闭：" + job.text); }
-    else if (sub === "edit") {
+    } else if (sub === "enable") {
+      job.enabled = true; console.log("定时任务已开启：" + job.text);
+    } else if (sub === "disable") {
+      job.enabled = false; console.log("定时任务已关闭：" + job.text);
+    } else if (sub === "edit") {
       const [pos, opts] = parseOpts(rest.slice(1));
       if (opts.text) job.text = String(opts.text);
       if (opts.every) job.every_minutes = parseFloat(opts.every);
       if (opts.at) job.at = String(opts.at);
       if (opts.command) job.command = String(opts.command);
       if (opts.message) job.message = String(opts.message);
+      if (opts.expr || opts.expression) {
+        const expr = String(opts.expr || opts.expression);
+        try { parseCronExpression(expr); }
+        catch (e) { console.log("cron 表达式不对：" + e.message); return 1; }
+        job.expression = expr; job.expr = expr;
+      }
+      if (opts.alert) {
+        job.alert = String(opts.alert);
+        job.alert_channel = String(opts.alert);
+      }
+      if (opts.action) job.action = String(opts.action);
+      if (opts["action-type"]) job.action_type = String(opts["action-type"]);
       console.log("定时任务已更新：" + job.text);
     }
     saveData("cron.json", data);
@@ -4773,39 +11278,63 @@ async function cmdCron(args) {
     const runs = data.runs || [];
     if (!runs.length) console.log("还没有运行记录。");
     for (const r of runs.slice(-20)) {
-      console.log("  " + fmtTime(r.ts) + "  " + (r.ok ? "成功" : "失败") +
-        " " + String(r.detail || "").slice(0, 100));
+      console.log("  " + fmtTime(r.ts) + "  " +
+        (r.ok ? "成功" : "失败") + " " +
+        String(r.detail || "").slice(0, 100));
     }
     return 0;
   }
-  console.log("cron 用法：olaagent cron add|list|edit|run|runs|enable|disable|rm|status");
+  console.log("cron 用法：olaagent cron add|list|edit|run|runs|enable|disable|rm|status|watchers");
   return 1;
 }
-function cmdHooks(args) {
+async function cmdHooks(args) {
   const sub = args[0] || "list", rest = args.slice(1);
   const data = loadData("hooks.json", { hooks: [] });
   data.hooks = data.hooks || [];
   if (sub === "list") {
-    if (!data.hooks.length) console.log("还没有钩子。添加：olaagent hooks add <事件> <命令或一句话>");
-    for (const h of data.hooks) console.log("  " + h.id + "  " + h.event + " -> " + h.action);
+    if (!data.hooks.length) {
+      console.log("还没有钩子。添加：olaagent hooks add <事件> <命令或一句话>");
+    }
+    for (const h of data.hooks) {
+      console.log("  " + h.id + "  " + h.event + " -> " + h.action);
+    }
     return 0;
   }
   if (sub === "add") {
-    if (rest.length < 2) { console.log("用法：olaagent hooks add <事件> <命令或一句话>"); return 1; }
-    const hook = { id: crypto.randomBytes(4).toString("hex"), event: rest[0], action: rest.slice(1).join(" ") };
+    if (rest.length < 2) {
+      console.log("用法：olaagent hooks add <事件> <命令或一句话>"); return 1;
+    }
+    const hook = { id: crypto.randomBytes(4).toString("hex"),
+      event: rest[0], action: rest.slice(1).join(" ") };
     data.hooks.push(hook);
     saveData("hooks.json", data);
     console.log("钩子已添加：" + hook.event + " -> " + hook.action);
     return 0;
   }
   if (sub === "remove" || sub === "rm") {
-    if (!rest.length) { console.log("用法：olaagent hooks remove <钩子id>"); return 1; }
+    if (!rest.length) {
+      console.log("用法：olaagent hooks remove <钩子id>"); return 1;
+    }
     data.hooks = data.hooks.filter(h => h.id !== rest[0]);
     saveData("hooks.json", data);
     console.log("钩子已删除：" + rest[0]);
     return 0;
   }
-  console.log("hooks 用法：olaagent hooks list|add|remove");
+  if (sub === "trigger") {
+    if (!rest.length) {
+      console.log("用法：olaagent hooks trigger <事件> [JSON数据]"); return 1;
+    }
+    let payload = {};
+    if (rest.length > 1) {
+      try { payload = JSON.parse(rest.slice(1).join(" ")); }
+      catch (_) { payload = { text: rest.slice(1).join(" ") }; }
+    }
+    const results = await triggerHooks(rest[0], payload);
+    console.log("钩子已触发 " + results.length + " 个：" +
+      JSON.stringify(results).slice(0, 300));
+    return 0;
+  }
+  console.log("hooks 用法：olaagent hooks list|add|remove|trigger（动作可加 command:/message: 前缀）");
   return 1;
 }
 function cmdWebhooks(args) {
@@ -4814,23 +11343,41 @@ function cmdWebhooks(args) {
   data.webhooks = data.webhooks || [];
   if (sub === "list") {
     if (!data.webhooks.length) {
-      console.log("还没有 webhook。添加：olaagent webhooks add <名字>，然后外部 POST 到 " +
-        dashboardUrl() + "/hooks/<名字>");
+      console.log("还没有 webhook。添加：olaagent webhooks add <名字>，" +
+        "然后外部 POST 到 " + dashboardUrl() + "/hooks/<名字>");
     }
-    for (const h of data.webhooks) console.log("  " + h.name + "  " + dashboardUrl() + "/hooks/" + h.name);
+    for (const h of data.webhooks) {
+      console.log("  " + h.name + "  " + dashboardUrl() + "/hooks/" + h.name +
+        "（动作 " + (h.action_type || "notify") + "，token " +
+        (h.token ? "已设" : "未设") + "）");
+    }
     return 0;
   }
   if (sub === "add") {
-    if (!rest.length) { console.log("用法：olaagent webhooks add <名字>"); return 1; }
-    if (!data.webhooks.some(h => h.name === rest[0])) {
-      data.webhooks.push({ name: rest[0], created_at: Date.now() / 1000 });
-      saveData("webhooks.json", data);
+    if (!rest.length) {
+      console.log("用法：olaagent webhooks add <名字> [--token 令牌] " +
+        "[--action-type message|command|notify] [--action 动作] [--alert 通道]");
+      return 1;
     }
-    console.log("webhook 已添加：POST " + dashboardUrl() + "/hooks/" + rest[0]);
+    const [pos, opts] = parseOpts(rest);
+    const name = pos[0] || rest[0];
+    const entry = { name, created_at: Date.now() / 1000,
+      token: String(opts.token || ""),
+      action_type: String(opts["action-type"] || "notify"),
+      action: String(opts.action || ""),
+      alert_channel: String(opts.alert || ""),
+      alert: opts.alert ? String(opts.alert) : null };
+    const existing = data.webhooks.find(h => h.name === name);
+    if (existing) Object.assign(existing, entry);
+    else data.webhooks.push(entry);
+    saveData("webhooks.json", data);
+    console.log("webhook 已添加：POST " + dashboardUrl() + "/hooks/" + name);
     return 0;
   }
   if (sub === "remove" || sub === "rm") {
-    if (!rest.length) { console.log("用法：olaagent webhooks remove <名字>"); return 1; }
+    if (!rest.length) {
+      console.log("用法：olaagent webhooks remove <名字>"); return 1;
+    }
     data.webhooks = data.webhooks.filter(h => h.name !== rest[0]);
     saveData("webhooks.json", data);
     console.log("webhook 已删除：" + rest[0]);
@@ -4839,7 +11386,6 @@ function cmdWebhooks(args) {
   console.log("webhooks 用法：olaagent webhooks list|add|remove");
   return 1;
 }
-
 // ----- 技能与插件生态 -----
 // skills-library/ 内置技能库 + registry/ 市场索引 + plugins/ 内置插件，
 // 离线优先、GitHub raw 兜底，与 Python 版 core/ecosystem.py 一致。
@@ -5149,6 +11695,16 @@ function printSkillEntry(entry, installed) {
 async function cmdSkills(args) {
   const sub = args[0] || "list", rest = args.slice(1);
   ensureDirs();
+  if (sub === "audit") {
+    const out = skillSecurityAudit();
+    console.log("技能安全审计：扫描 " + out.scanned + " 个文件，标记 " +
+      out.flagged + " 个（标记不等于恶意，安装前看清风险）");
+    for (const item of out.items.slice(0, 50)) {
+      console.log("  [" + item.level + "] " + item.name + "：" +
+        item.risks.join("、") + "（" + item.path + "）");
+    }
+    return out.ok ? 0 : 1;
+  }
   const installed = loadAbilityTexts().map(([n]) => n);
   if (sub === "list") {
     console.log("已安装的本事（skills）：");
@@ -5597,23 +12153,21 @@ async function cmdMcp(args) {
 }
 
 // ----- 安全 -----
-function cmdSecurity() {
-  const cfg = loadConfig();
-  const policy = loadPolicy();
-  const checks = [
-    ["服务只监听本机 127.0.0.1", true],
-    ["命令执行默认确认", policy === "confirm"],
-    ["Key 只存本机且掩码显示", true],
-    ["日志不记录 Key", true],
-    ["文件工具沙箱在 workspace", true],
-  ];
-  let bad = 0;
-  for (const [label, ok] of checks) {
-    console.log("  " + (ok ? "[好]" : "[注意]") + " " + label);
-    if (!ok) bad++;
+function cmdSecurity(args) {
+  const sub = (args && args[0]) || "audit";
+  if (!["audit", "status"].includes(sub)) {
+    console.log("security 用法：olaagent security audit");
+    return 1;
   }
-  if (cfg.feishu_webhook) console.log("  [提示] 飞书 webhook 已配置，能往群里发消息。");
-  console.log(bad ? "安全审计发现 " + bad + " 项注意。" : "安全审计通过。");
+  const audit = securityAudit(loadConfig());
+  let bad = 0;
+  for (const check of audit.checks) {
+    console.log("  " + (check.ok ? "[好]" : "[注意]") + " " + check.label +
+      "：" + check.detail);
+    if (!check.ok) bad++;
+  }
+  console.log(bad ? "安全审计发现 " + bad + " 项注意，见上面。"
+    : "安全审计通过。");
   return bad ? 1 : 0;
 }
 function cmdApprovals(args) {
@@ -5623,7 +12177,77 @@ function cmdApprovals(args) {
     console.log("命令审批模式：" + policy +
       "（confirm=每次确认 / allowlist=只有白名单能跑 / deny=拒绝）");
     console.log("免确认白名单：" + (loadAllowlist().join("、") || "（空）"));
+    const tools = loadToolPolicy();
+    console.log("工具策略：" + (Object.keys(tools).length
+      ? Object.entries(tools).map(([k, v]) => k + "=" + v).join("、")
+      : "（未设置，按自由度走；危险命令仍要确认）"));
     return 0;
+  }
+  if (sub === "exec") {
+    const action = rest[0] || "status";
+    if (action === "status" || action === "list") {
+      const st = execApprovalsStatus();
+      console.log("exec 审批：allow-once " + st.allow_once.length +
+        " 条、always " + st.allowlist.length + " 条");
+      for (const c of st.allow_once) console.log("  once: " + c);
+      for (const c of st.allowlist) console.log("  always: " + c);
+      return 0;
+    }
+    if (["allow-once", "allow-always"].includes(action) && rest.length > 1) {
+      const out = grantExecApproval(rest.slice(1).join(" "),
+        action === "allow-always" ? "always" : "once");
+      console.log(out.ok ? "已预批准（" + out.scope + "）：" + out.command
+        : out.error);
+      return out.ok ? 0 : 1;
+    }
+    console.log("approvals exec 用法：olaagent approvals exec allow-once|allow-always <命令> | status");
+    return 1;
+  }
+  if (sub === "tools") {
+    let agentId = null;
+    const rest2 = [];
+    for (let i = 0; i < rest.length; i++) {
+      if (rest[i] === "--agent" && rest[i + 1]) { agentId = rest[++i]; }
+      else rest2.push(rest[i]);
+    }
+    const action = rest2[0] || "list";
+    const tools = agentId
+      ? ((loadAllToolPolicies().agents[agentId] || {}).tools || {})
+      : loadToolPolicy();
+    if (action === "list") {
+      const entries = Object.entries(tools);
+      if (!entries.length) {
+        console.log("还没有工具策略。设置：olaagent approvals tools set " +
+          "<工具名|通配如 browser_*> allow|ask|deny");
+      }
+      for (const [name, value] of entries) {
+        console.log("  " + name + " = " + value);
+      }
+      return 0;
+    }
+    if (action === "set" && rest2.length >= 3) {
+      const value = rest2[2].trim().toLowerCase();
+      if (!TOOL_POLICY_VALUES.includes(value)) {
+        console.log("策略只能选 allow / ask / deny"); return 1;
+      }
+      tools[rest2[1]] = value;
+      saveToolPolicy(tools, agentId);
+      console.log("工具策略已保存" + (agentId ? "（智能体 " + agentId + "）" : "") +
+        "：" + rest2[1] + " = " + value +
+        "（deny 工具不会出现在模型工具表；危险命令底线不变）");
+      return 0;
+    }
+    if (["unset", "remove", "rm"].includes(action) && rest2.length >= 2) {
+      if (!(rest2[1] in tools)) {
+        console.log("没有这个工具策略：" + rest2[1]); return 1;
+      }
+      delete tools[rest2[1]];
+      saveToolPolicy(tools, agentId);
+      console.log("工具策略已删除：" + rest2[1]);
+      return 0;
+    }
+    console.log("approvals tools 用法：olaagent approvals tools list|set|unset");
+    return 1;
   }
   if (sub === "allowlist") {
     const action = rest[0] || "list";
@@ -5643,7 +12267,7 @@ function cmdApprovals(args) {
     }
     return 0;
   }
-  console.log("approvals 用法：olaagent approvals get|allowlist add|remove");
+  console.log("approvals 用法：olaagent approvals get|allowlist add|remove|tools [--agent id] list|set|unset|exec allow-once|allow-always|status");
   return 1;
 }
 function cmdExecPolicy(args) {
@@ -5666,9 +12290,12 @@ function cmdExecPolicy(args) {
 function cmdSandbox(args) {
   const sub = args[0] || "list";
   if (sub === "list") {
-    console.log("文件沙箱：");
+    const cfg = loadConfig();
+    console.log("文件权限：" + fileAccessMode(cfg) +
+      "（full 全盘 / home 用户目录 / sandbox 仅 workspace）");
     console.log("  workspace：" + WORKSPACE);
-    console.log("  文件工具只能读写 workspace 里面，越界会被拒绝。");
+    console.log("  用户目录：" + USER_HOME);
+    console.log("  系统关键目录写入在任何模式下都拦截。改权限：olaagent config set freedom=high|medium|low");
     return 0;
   }
   if (sub === "recreate") {
@@ -5677,23 +12304,68 @@ function cmdSandbox(args) {
     return 0;
   }
   if (sub === "explain") {
-    console.log("沙箱说明：list_files/read_file/write_file 只在 workspace 里工作；" +
-      "run_command 在 workspace 里运行且默认要你确认；Key 只存本机 config.json。");
+    console.log("电脑操控说明：文件工具按 file_access 权限操作（默认全盘，系统目录写入拦截）；" +
+      "run_command 普通命令直接执行、危险命令先确认；桌面截图/鼠标/键盘可用；" +
+      "所有操作留痕在仪表盘「电脑」页；Key 只存本机 config.json。详见 docs/computer-control.md。");
     return 0;
   }
   console.log("sandbox 用法：olaagent sandbox list|recreate|explain");
   return 1;
 }
 async function cmdSecrets(args) {
-  const sub = args[0] || "audit";
+  const sub = args[0] || "status";
   const cfg = loadConfig();
-  if (sub === "audit") {
-    console.log("密钥审计（只看有无，不显示明文）：");
-    console.log("  大脑 Key：" + (cfg.api_key ? "已填（" + maskSecret(cfg.api_key) + "）" : "未填"));
-    console.log("  飞书 webhook：" + (cfg.feishu_webhook ? "已填" : "未填"));
-    console.log("  飞书机器人 Secret：" + (cfg.feishu_app_secret ? "已填" : "未填"));
-    console.log("  存储位置：" + CONFIG_FILE + "（只在本机）");
-    return 0;
+  const status = configSecretStatus();
+  const printStatus = () => {
+    const fresh = configSecretStatus();
+    console.log("密钥审计（只看状态，不显示明文；存储位置 " + CONFIG_FILE + "）：");
+    for (const key of Array.from(SECRET_CONFIG_KEYS).sort()) {
+      const state = fresh.encrypted.includes(key) ? "已填，已加密"
+        : fresh.plaintext.includes(key) ? "已填，明文（待迁移）" : "未填";
+      console.log("  " + key + "：" + state);
+    }
+    console.log(fresh.plaintext.length
+      ? "有 " + fresh.plaintext.length +
+        " 个明文凭证：olaagent secrets encrypt 一键迁移。"
+      : "所有已填凭证都已加密保存。");
+  };
+  if (sub === "status" || sub === "audit") {
+    printStatus();
+    return status.ok ? 0 : 1;
+  }
+  if (sub === "encrypt") {
+    saveConfig(cfg);
+    console.log("明文凭证已迁移为加密保存（enc:v1，本机密钥派生）。");
+    const after = configSecretStatus();
+    console.log(after.ok ? "现在所有已填凭证都已加密。"
+      : "仍有明文凭证，请检查 config.json 权限。");
+    return after.ok ? 0 : 1;
+  }
+  if (sub === "vault") {
+    const action = args[1] || "list";
+    if (action === "list") {
+      const items = vaultList();
+      if (!items.length) console.log("保险箱是空的。存入：olaagent secrets vault set <名字>");
+      for (const item of items) {
+        console.log("  " + item.name + "  " + item.ref + "  " + item.masked);
+      }
+      return 0;
+    }
+    if (action === "set" && args[2]) {
+      const value = await askSecret("密钥值（不显示）：");
+      if (!value) { console.log("未修改。"); return 1; }
+      const out = vaultSet(args[2], value);
+      console.log("已存入保险箱：" + out.ref +
+        "（config 里填这个引用即可，不落明文）");
+      return 0;
+    }
+    if (["remove", "rm", "delete"].includes(action) && args[2]) {
+      const ok = vaultRemove(args[2]);
+      console.log(ok ? "已从保险箱删除：" + args[2] : "保险箱里没有：" + args[2]);
+      return ok ? 0 : 1;
+    }
+    console.log("secrets vault 用法：olaagent secrets vault set|list|remove <名字>");
+    return 1;
   }
   if (sub === "reload") {
     loadConfig();
@@ -5702,11 +12374,14 @@ async function cmdSecrets(args) {
   }
   if (sub === "configure") {
     const key = await askSecret("大脑 API Key（不显示，回车不改）：");
-    if (key) { cfg.api_key = key; saveConfig(cfg); console.log("Key 已更新。"); }
-    else console.log("未修改。");
+    if (key) {
+      cfg.api_key = key;
+      saveConfig(cfg);
+      console.log("Key 已更新并加密保存。");
+    } else console.log("未修改。");
     return 0;
   }
-  console.log("secrets 用法：olaagent secrets reload|audit|configure");
+  console.log("secrets 用法：olaagent secrets status|encrypt|audit|configure|reload|vault set|list|remove");
   return 1;
 }
 
@@ -6004,7 +12679,7 @@ async function dispatchExtra(args) {
     case "skills": return cmdSkills(rest);
     case "plugins": return cmdPlugins(rest);
     case "mcp": return cmdMcp(rest);
-    case "security": return cmdSecurity();
+    case "security": return cmdSecurity(rest);
     case "approvals": return cmdApprovals(rest);
     case "exec-policy": return cmdExecPolicy(rest);
     case "sandbox": return cmdSandbox(rest);
@@ -6057,15 +12732,15 @@ const HELP_TEXT = [
   "  pairing list|approve / devices list|approve|reject|revoke|rotate / qr",
   "  nodes list / node run / directory list",
   "  models list|status|set|fallbacks|aliases|auth|scan",
-  "  agents list|add|delete|bind|unbind|bindings|set-identity",
-  "  memory status|search|index|forget|reset",
-  "  sessions list|tail|export|archive|cleanup",
-  "  cron|automations add|list|edit|run|runs|enable|disable|rm|status",
-  "  hooks|webhooks list|add|remove",
+  "  agents list|add|delete|bind|unbind|bindings|set-identity|route|spawn|tasks|cancel|goals",
+  "  memory status|search|index|daily|organize|forget|reset",
+  "  sessions list|create|search|rename|delete|show|tail|export|archive|cleanup",
+  "  cron|automations add|list|edit|run|runs|enable|disable|rm|status|watchers（--expr cron 表达式）",
+  "  hooks list|add|remove|trigger / webhooks list|add|remove",
   "  skills search|install|update|list|info|check|verify|library",
   "  plugins list|search|inspect|install|uninstall|update|enable|disable|doctor|init",
   "  mcp add|list|show|probe|tools|call|login|remove|serve",
-  "  security audit / approvals get|allowlist / exec-policy / sandbox / secrets",
+  "  security audit / approvals get|allowlist|tools / exec-policy / sandbox / secrets status|encrypt|audit|configure",
   "  browser status|open|doctor / docs / completion / connect / storage / transcripts / users / usage / learn",
   "  version / help",
   "",
@@ -6130,7 +12805,62 @@ if (require.main === module) {
 }
 
 module.exports = {
-  APP_HOME, VERSION, PROVIDERS, CHANNELS, VERSION_CHANNELS,
-  loadConfig, saveConfig, publicSettings, maskSecret, sandboxPath,
-  executeTool, toolDefinitions, startChat, resolveApproval, serve, main, buildStatus,
+  APP_HOME, USER_HOME, WORKSPACE, CONFIG_FILE, VERSION, PROVIDERS, CHANNELS,
+  VERSION_CHANNELS, DEFAULT_CONFIG, SECRET_CONFIG_KEYS, ENCRYPTED_PREFIX,
+  loadConfig, saveConfig, publicSettings, maskSecret, sandboxPath, resolvePath,
+  freedomMode, fileAccessMode, commandConfirmMode, toolDecision,
+  commandDecision, isDangerousCommand, computerStatus, updateStatus,
+  directOpenPlan, mapScreenshotPoint, parseVisionJson, visualClickImpl,
+  waitForWindow, takeoverState, pauseTakeover, resumeTakeover, stopTakeover,
+  updateTakeover, setTakeoverStep, pausedMessage, captureScreen,
+  mousePosition, smoothMouseMove, listWindowsData, modelSupportsVision,
+  executeTool, toolDefinitions, startChat, resolveApproval, serve, main,
+  buildStatus, buildSystemPrompt,
+  machineIdentity, encryptSecret, decryptSecret, isEncryptedSecret,
+  encryptedConfigCopy, configSecretStatus,
+  TOOL_POLICY_VALUES, loadToolPolicy, saveToolPolicy, toolPolicyFor,
+  securityAudit,
+  loadSessions, saveSessions, createSession, renameSession, deleteSession,
+  listSessions, saveSessionMessage, sessionHistory,
+  tokenizeMemory, collectMemoryDocuments, buildMemoryIndex, searchMemory,
+  relevantMemoryText, appendDailyNote, listDailyNotes, organizeMemory,
+  spawnSubagent, listSubagents, getSubagent, cancelSubagent, waitSubagent,
+  createGoal, listGoals, updateGoal, deleteGoal, listAgents, routeAgent,
+  tasksSummary, SubagentCancelled,
+  parseCronField, parseCronExpression, cronMatches, nextCronRun,
+  renderTemplate, runAction, runCronJob, cronDue, alertFailure,
+  addWatcher, listWatchers, removeWatcher, checkWatcher,
+  triggerHooks, handleWebhook, automationTick, automationSummary,
+  normalizeFallback, loadFallbacks, fallbackConfigs,
+  callLLM, callLLMStream, callLLMOnceStream, httpStreamLines, iterSseJson,
+  createOpenAIStreamParser, createAnthropicStreamParser,
+  createGeminiStreamParser, parseOpenAIStreamChunks,
+  parseAnthropicStreamChunks, parseGeminiStreamChunks,
+  PLUGIN_CHANNELS, WEBHOOK_CHANNELS, channelState, seenEvent, deadLetter,
+  runAgentChannel, feishuTenantToken, feishuCard, feishuSendCard,
+  feishuSendImage, feishuSendFile, feishuSendMessage, feishuReply,
+  feishuDecryptEvent, feishuExtractText, handleFeishuEvent,
+  telegramCall, telegramSend, telegramSendPhoto, telegramSendDocument,
+  telegramAnswerCallback, telegramPairingCode, telegramPairApprove,
+  telegramHandleText, telegramPollOnce,
+  discordSend, discordIdentifyPayload, handleDiscordMessage,
+  wsEncodeFrame, createWsFrameParser, wsConnect, discordGatewayNote,
+  webhookSend, channelCapabilities, channelDoctor, modelsPayload, selfUpdate,
+  vaultSet, vaultGet, vaultList, vaultRemove, vaultStatus, isSecretRef,
+  resolveSecretRef, egressAllowed, egressError, grantExecApproval,
+  consumeExecAllowOnce, execApprovalsStatus, loadAllToolPolicies,
+  skillSecurityAudit, setSessionGroup, archiveSession, pinSession,
+  sessionGroups, searchSessions, expandSynonyms, embedText, SYNONYM_GROUPS,
+  collectSubagents, boardSummary, agentConfig, saveAgentConfig,
+  thinkingLevel, thinkingParams, effectiveConfig, pendingQuestions,
+  webSearch, parseDuckduckgoHtml, toolWebSearch, toolFetchUrl,
+  toolGenerateImage, toolTextToSpeech, toolSendVoiceMessage,
+  readDocx, writeDocx, readXlsx, writeXlsx, toolReadDocument,
+  toolWriteDocument, zipRead, zipWrite, conditionOk, deduped,
+  whenInTimezone, checkStreamJob,
+  feishuPinMessage, feishuUnpinMessage, feishuAddReaction,
+  feishuRemoveReaction, feishuListChatMembers, feishuGetChat,
+  telegramSendVoice, telegramSendAnimation, telegramPinMessage,
+  telegramEditMessageText, discordAddReaction, discordPinMessage,
+  discordListChannelMessages,
 };

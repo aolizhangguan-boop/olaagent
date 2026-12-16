@@ -198,7 +198,7 @@ def test_runtime(runtime, port):
     expect("plugins uninstall", ["plugins", "uninstall", "demo-plugin"])
 
     # 安全/其它
-    expect("security audit", ["security", "audit"], "安全审计")
+    expect("security audit", ["security", "audit"], "安全审计", rc=1)  # testhook 未设 token，审计应报注意
     expect("approvals get", ["approvals", "get"], "confirm")
     expect("approvals allowlist add",
            ["approvals", "allowlist", "add", "echo"])

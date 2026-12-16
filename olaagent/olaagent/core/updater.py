@@ -158,3 +158,22 @@ def apply_update(dry_run=False, timeout=60):
         shutil.rmtree(cache, ignore_errors=True)
     return True, ("更新完成：覆盖了 %d 个程序文件，你的配置、记忆和数据都保留原样。"
                   "重启 ola（olaagent gateway restart）后生效。" % written), detail
+
+
+def self_update():
+    """客户端/接口一键更新：先查版本、备份，再覆盖程序文件。"""
+    info = check_update()
+    if info.get("error"):
+        return {"ok": False, "error": info["error"], "update": info}
+    if not info.get("has_update"):
+        return {"ok": True, "message": "已经是最新版 v%s，不用更新。" % VERSION,
+                "update": info}
+    backup = ""
+    try:
+        from .learning import backup_before_upgrade
+        backup = str(backup_before_upgrade())
+    except Exception:
+        pass
+    ok, message, detail = apply_update()
+    return {"ok": ok, "message": message, "error": "" if ok else message,
+            "backup": backup, "detail": detail, "update": info}

@@ -6,8 +6,8 @@ import sys
 from ..core.config import (ABILITIES_DIR, APP_HOME, CHANNELS, CONFIG_FILE,
                            PORT, PROVIDERS, VERSION, VERSION_CHANNELS,
                            channel_label, ensure_dirs, load_config,
-                           PROVIDER_GROUPS, mask_secret, provider_by_id,
-                           save_config, search_providers,
+                           PROVIDER_GROUPS, SECRET_CONFIG_KEYS, mask_secret,
+                           provider_by_id, save_config, search_providers,
                            version_channel_label)
 from .setup import test_connection
 
@@ -59,8 +59,9 @@ def cmd_channels():
                      if cfg.get("telegram_bot_token")
                      else "，还没填 Bot Token（channels login telegram）")
         if ch["id"] == "discord":
-            extra = ("，webhook 已填可发消息（Bot 接收预留）" if cfg.get("discord_webhook")
-                     else "，还没填 webhook（channels add discord）")
+            extra = ("，Bot Token 已填，Gateway 长连接接收" if cfg.get("discord_bot_token")
+                     else "，webhook 已填可发消息" if cfg.get("discord_webhook")
+                     else "，还没填 Bot Token/webhook（channels add discord）")
         if ch["id"] == "wecom":
             extra = ("，webhook 已填可发消息" if cfg.get("wecom_webhook")
                      else "，还没填 webhook（channels add wecom）")
@@ -68,7 +69,9 @@ def cmd_channels():
             extra = ("，webhook 已填可发消息" if cfg.get("dingtalk_webhook")
                      else "，还没填 webhook（channels add dingtalk）")
         if ch["id"] in ("whatsapp", "wechat"):
-            extra = "，插件式预留（配置入口已就绪）"
+            extra = ("，需 Business 账号与模板审核；替代：飞书/企业微信/Telegram"
+                     if ch["id"] == "whatsapp" else
+                     "，个人微信无官方机器人接口；替代：飞书/企业微信/Telegram")
         print("  %s %s%s" % ("[开]" if on else "[关]", ch["label"], extra))
     print("\n主通道：%s" % channel_label(cfg.get("channel", "web")))
     return 0
@@ -81,12 +84,14 @@ CONFIG_KEYS = ["name", "provider", "model", "base_url", "api_key", "channel",
                "wechat_app_id", "wechat_app_secret", "feishu_verification_token",
                "tts_provider", "stt_base_url", "stt_api_key", "stt_model",
                "version_channel", "feishu_webhook", "feishu_app_id", "feishu_app_secret",
-               "learning"]
-SECRET_KEYS = {"api_key", "feishu_webhook", "feishu_app_secret",
-               "telegram_bot_token", "discord_bot_token", "discord_webhook",
-               "wecom_webhook", "dingtalk_webhook", "dingtalk_secret",
-               "feishu_encrypt_key", "whatsapp_token",
-               "wechat_app_secret", "feishu_verification_token", "stt_api_key"}
+               "learning", "freedom", "file_access", "command_confirm",
+               "theme", "desktop_hotkey", "desktop_autostart", "close_to_tray",
+               "telegram_require_mention", "thinking", "search_provider",
+               "search_api_key", "search_base_url", "image_base_url",
+               "image_api_key", "image_model", "image_size", "tts_base_url",
+               "tts_api_key", "tts_model", "tts_voice", "egress_mode",
+               "egress_allowlist", "heavy_preset"]
+SECRET_KEYS = set(SECRET_CONFIG_KEYS)
 
 
 def print_config(cfg):
@@ -103,6 +108,15 @@ def print_config(cfg):
                                           version_channel_label(cfg.get("version_channel", ""))))
     print("  feishu_webhook  = %s" % (mask_secret(cfg["feishu_webhook"]) or "（未填）"))
     print("  feishu_app_id   = %s" % (cfg.get("feishu_app_id") or "（未填）"))
+    print("  freedom         = %s（high 高自由 / medium / low）" % cfg.get("freedom", "high"))
+    print("  file_access     = %s（full 全盘 / home 用户目录 / sandbox 仅 workspace）"
+          % cfg.get("file_access", "full"))
+    print("  command_confirm = %s（dangerous 危险才问 / always 每次问 / never 不问）"
+          % cfg.get("command_confirm", "dangerous"))
+    print("  theme           = %s" % cfg.get("theme", "light"))
+    print("  desktop_hotkey  = %s" % cfg.get("desktop_hotkey", "Alt+Space"))
+    print("  desktop_autostart = %s" % cfg.get("desktop_autostart", False))
+    print("  凭证存储        = 本机密钥派生加密，界面掩码显示")
     print("  feishu_app_secret = %s" % (mask_secret(cfg.get("feishu_app_secret", "")) or "（未填）"))
 
 
@@ -133,7 +147,35 @@ def cmd_config(args):
             if key == "channel" and value not in [c["id"] for c in CHANNELS]:
                 print("通道只能选：%s" % "、".join(c["id"] for c in CHANNELS))
                 return 1
-            if key == "learning":
+            if key == "freedom" and value not in ("high", "medium", "low"):
+                print("自由度只能选：high（高，推荐）/ medium（中）/ low（低）")
+                return 1
+            if key == "file_access" and value not in ("sandbox", "home", "full"):
+                print("文件权限只能选：full（全盘）/ home（用户目录）/ sandbox（仅 workspace）")
+                return 1
+            if key == "thinking" and value not in ("off", "low", "medium", "high", "auto"):
+                print("thinking 只能选：off/low/medium/high/auto")
+                return 1
+            if key == "search_provider" and value not in (
+                    "duckduckgo", "brave", "tavily", "serpapi", "custom"):
+                print("search_provider 只能选：duckduckgo/brave/tavily/serpapi/custom")
+                return 1
+            if key == "egress_mode" and value not in ("off", "allowlist"):
+                print("egress_mode 只能选：off/allowlist")
+                return 1
+            if key == "command_confirm" and value not in ("always", "dangerous", "never"):
+                print("确认策略只能选：dangerous（危险才问）/ always（每次问）/ never（不问）")
+                return 1
+            if key == "freedom":
+                from ..core.config import apply_freedom
+                apply_freedom(cfg, value)
+                print("  已同步：file_access=%s，command_confirm=%s"
+                      % (cfg["file_access"], cfg["command_confirm"]))
+            elif key == "egress_allowlist":
+                cfg[key] = [x.strip() for x in value.split(",") if x.strip()]
+                value = ",".join(cfg[key])
+            elif key in ("learning", "desktop_autostart", "close_to_tray",
+                         "telegram_require_mention", "heavy_preset"):
                 cfg[key] = value.strip().lower() not in (
                     "off", "false", "0", "no", "关")
                 value = "on" if cfg[key] else "off"

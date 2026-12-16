@@ -5,14 +5,23 @@
 用户数据（config.json / identity.md / owner.md / memory.md / abilities/*.md /
 workspace/ / data/）都在应用根目录，位置与 v2 完全一致，升级不丢。
 """
+import base64
+import getpass
+import hashlib
+import hmac
 import json
 import os
+import platform
+import secrets as _secrets
+import subprocess
 import threading
 from pathlib import Path
 
 # 应用根目录：本文件在 <根>/olaagent/core/config.py，往上三级就是根。
 # 也可用环境变量 OLA_AGENT_HOME 指定（测试和便携运行用）。
 APP_HOME = Path(os.environ.get("OLA_AGENT_HOME") or Path(__file__).resolve().parents[2])
+# 用户自己的家目录（桌面/文档/下载都在这里）。OLA_USER_HOME 供测试/便携指定。
+USER_HOME = Path(os.environ.get("OLA_USER_HOME") or Path.home())
 WORKSPACE = APP_HOME / "workspace"
 DATA_DIR = APP_HOME / "data"
 ABILITIES_DIR = APP_HOME / "abilities"
@@ -22,16 +31,16 @@ REMINDERS_FILE = DATA_DIR / "reminders.json"
 NOTIFICATIONS_FILE = DATA_DIR / "notifications.json"
 PORT = int(os.environ.get("OLA_PORT") or "8765")
 HOST = os.environ.get("OLA_HOST") or "127.0.0.1"
-MAX_STEPS = 12
+MAX_STEPS = 30  # 自主多步任务：自己规划连续执行，最多 30 步
 LOCK = threading.RLock()
 
 
 def _read_version():
     try:
         v = (APP_HOME / "VERSION").read_text(encoding="utf-8").strip()
-        return v or "12.16.0.1"
+        return v or "12.16.0.2"
     except Exception:
-        return "12.16.0.1"
+        return "12.16.0.2"
 
 
 VERSION = _read_version()
@@ -101,7 +110,7 @@ CHANNELS = [
     {"id": "feishu_webhook", "label": "飞书群 webhook（往群里发消息）"},
     {"id": "feishu_bot", "label": "飞书机器人（事件回调接收+回复）"},
     {"id": "telegram", "label": "Telegram 机器人（长轮询收发）"},
-    {"id": "discord", "label": "Discord（webhook 发送+Bot 预留）"},
+    {"id": "discord", "label": "Discord（webhook 发送+Bot 网关接收）"},
     {"id": "wecom", "label": "企业微信群 webhook（往群里发消息）"},
     {"id": "dingtalk", "label": "钉钉群 webhook（往群里发消息）"},
     {"id": "whatsapp", "label": "WhatsApp（插件式通道，配置入口预留）"},
@@ -134,6 +143,10 @@ DEFAULT_CONFIG = {
     "dingtalk_secret": "",
     "feishu_encrypt_key": "",
     "discord_bot_token": "",
+    "discord_allowed_channels": [],
+    "discord_allowed_users": [],
+    "feishu_allowed_chats": [],
+    "telegram_require_mention": False,
     "whatsapp_token": "",
     "wechat_app_id": "",
     "wechat_app_secret": "",
@@ -143,7 +156,89 @@ DEFAULT_CONFIG = {
     "stt_model": "whisper-1",
     "mcp_servers": {},
     "learning": True,
+    # 自由度三档：high（默认，放开手脚）/ medium / low（保守）。
+    # 切自由度会同步下面两项；也可单独改下面两项微调。
+    "freedom": "high",
+    # 电脑操控：文件能碰多大范围 sandbox（仅 workspace）/ home（用户目录）
+    # / full（全盘，默认）。系统关键目录写入在任何模式下都拦截。
+    "file_access": "full",
+    # 命令/桌面敏感动作确认：always（每次都问）/ dangerous（只有危险才问，默认）
+    # / never（不问；但危险命令永远问）。
+    "command_confirm": "dangerous",
+    # 客户端外观与系统集成（网页仪表盘和 Electron 共用）。
+    "theme": "light",
+    "desktop_hotkey": "Alt+Space",
+    "desktop_autostart": False,
+    "close_to_tray": True,
+    # 重型版：模型思考档位 / 联网搜索 / 图像生成 / TTS / 出网策略。
+    "thinking": "auto",  # off/low/medium/high/auto
+    "search_provider": "duckduckgo",  # duckduckgo/brave/tavily/serpapi/custom
+    "search_api_key": "",
+    "search_base_url": "",
+    "image_base_url": "",
+    "image_api_key": "",
+    "image_model": "dall-e-3",
+    "image_size": "1024x1024",
+    "tts_base_url": "",
+    "tts_api_key": "",
+    "tts_model": "tts-1",
+    "tts_voice": "alloy",
+    "egress_mode": "off",  # off=不限制 / allowlist=只放行名单域名
+    "egress_allowlist": [],
+    "heavy_preset": False,
 }
+
+FILE_ACCESS_MODES = [
+    {"id": "sandbox", "label": "只在 workspace 里（最保守）"},
+    {"id": "home", "label": "我的用户目录：桌面/文档/下载等（推荐）"},
+    {"id": "full", "label": "全盘任意位置（系统目录写入仍拦截）"},
+]
+
+COMMAND_CONFIRM_MODES = [
+    {"id": "always", "label": "每次都先问我（最稳妥）"},
+    {"id": "dangerous", "label": "只有危险操作才问我"},
+    {"id": "never", "label": "不用问，直接做（危险命令仍会问）"},
+]
+
+
+FREEDOM_MODES = [
+    {"id": "high", "label": "高自由（推荐）：全盘文件、普通操作直接做，只有真危险才问"},
+    {"id": "medium", "label": "中自由：用户目录内文件，敏感操作先问"},
+    {"id": "low", "label": "低自由（保守）：只在 workspace，命令和桌面动作都先问"},
+]
+
+# 自由度 → (file_access, command_confirm) 的联动映射
+FREEDOM_PRESETS = {
+    "high": ("full", "dangerous"),
+    "medium": ("home", "always"),
+    "low": ("sandbox", "always"),
+}
+
+
+def freedom_mode(cfg=None):
+    cfg = cfg if cfg is not None else load_config()
+    mode = str(cfg.get("freedom") or "high").strip().lower()
+    return mode if mode in FREEDOM_PRESETS else "high"
+
+
+def apply_freedom(cfg, mode):
+    """切自由度时同步文件权限与确认策略。返回生效的 mode。"""
+    mode = mode if mode in FREEDOM_PRESETS else "high"
+    cfg["freedom"] = mode
+    cfg["file_access"], cfg["command_confirm"] = FREEDOM_PRESETS[mode]
+    return mode
+
+
+def file_access_mode(cfg=None):
+    cfg = cfg if cfg is not None else load_config()
+    mode = str(cfg.get("file_access") or "full").strip().lower()
+    return mode if mode in ("sandbox", "home", "full") else "full"
+
+
+def command_confirm_mode(cfg=None):
+    cfg = cfg if cfg is not None else load_config()
+    mode = str(cfg.get("command_confirm") or "dangerous").strip().lower()
+    return mode if mode in ("always", "dangerous", "never") else "dangerous"
 
 
 def provider_by_id(pid):
@@ -165,6 +260,151 @@ def version_channel_label(vid):
         if vc["id"] == vid:
             return vc["label"]
     return vid
+
+
+
+# ---------- 本机密钥派生加密（config.json 里的凭证不落明文） ----------
+# 格式 enc:v1:<nonce b64>:<ciphertext b64>:<tag b64>。Python/Node 双版同算法：
+# 本机标识 + 当前用户派生主密钥，HMAC-SHA256 流加密 + encrypt-then-MAC。
+# 这防的是 config.json 单独泄露/误传；本机已登录用户仍能通过程序使用凭证。
+SECRET_CONFIG_KEYS = {
+    "api_key", "feishu_webhook", "feishu_app_secret",
+    "feishu_verification_token", "feishu_encrypt_key",
+    "telegram_bot_token", "discord_webhook", "discord_bot_token",
+    "wecom_webhook", "dingtalk_webhook", "dingtalk_secret",
+    "whatsapp_token", "wechat_app_secret", "stt_api_key",
+    "search_api_key", "image_api_key", "tts_api_key",
+}
+_ENCRYPTED_PREFIX = "enc:v1:"
+
+
+def _machine_identity():
+    override = os.environ.get("OLA_MACHINE_SECRET") or ""
+    if override:
+        return override
+    pieces = []
+    try:
+        if os.name == "nt":
+            import winreg
+            with winreg.OpenKey(
+                    winreg.HKEY_LOCAL_MACHINE,
+                    r"SOFTWARE\Microsoft\Cryptography") as key:
+                pieces.append(str(winreg.QueryValueEx(key, "MachineGuid")[0]))
+        elif platform.system() == "Darwin":
+            out = subprocess.run(
+                ["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"],
+                capture_output=True, text=True, timeout=3)
+            for line in out.stdout.splitlines():
+                if "IOPlatformUUID" in line:
+                    pieces.append(line.split("=", 1)[-1].strip().strip('"'))
+                    break
+        else:
+            for candidate in (Path("/etc/machine-id"),
+                              Path("/var/lib/dbus/machine-id")):
+                if candidate.exists():
+                    pieces.append(candidate.read_text(
+                        encoding="utf-8", errors="ignore").strip())
+                    break
+    except Exception:
+        pass
+    try:
+        user = getpass.getuser()
+    except Exception:
+        user = os.environ.get("USERNAME") or os.environ.get("USER") or ""
+    pieces.extend([platform.node(), user, str(USER_HOME)])
+    return "|".join(x for x in pieces if x) or "olaagent-local-machine"
+
+
+def _secret_master_key():
+    material = ("olaagent-secret-v1|" + _machine_identity()).encode("utf-8")
+    return hashlib.pbkdf2_hmac("sha256", material,
+                               b"olaagent-config-v1", 120000, dklen=32)
+
+
+def _hmac_bytes(key, data):
+    return hmac.new(key, data, hashlib.sha256).digest()
+
+
+def _xor_stream(key, nonce, data):
+    out = bytearray()
+    counter = 0
+    while len(out) < len(data):
+        out.extend(_hmac_bytes(key, nonce + counter.to_bytes(4, "big")))
+        counter += 1
+    return bytes(a ^ b for a, b in zip(data, out))
+
+
+def is_encrypted_secret(value):
+    return isinstance(value, str) and value.startswith(_ENCRYPTED_PREFIX)
+
+
+def encrypt_secret(value):
+    value = "" if value is None else str(value)
+    if not value or is_encrypted_secret(value):
+        return value
+    master = _secret_master_key()
+    enc_key = _hmac_bytes(master, b"enc")
+    mac_key = _hmac_bytes(master, b"mac")
+    nonce = _secrets.token_bytes(16)
+    ciphertext = _xor_stream(enc_key, nonce, value.encode("utf-8"))
+    tag = _hmac_bytes(mac_key, nonce + ciphertext)
+    return _ENCRYPTED_PREFIX + ":".join(
+        base64.b64encode(x).decode("ascii")
+        for x in (nonce, ciphertext, tag))
+
+
+def decrypt_secret(value):
+    if not is_encrypted_secret(value):
+        return value
+    try:
+        nonce_b64, ciphertext_b64, tag_b64 = value[len(_ENCRYPTED_PREFIX):].split(":", 2)
+        nonce = base64.b64decode(nonce_b64)
+        ciphertext = base64.b64decode(ciphertext_b64)
+        tag = base64.b64decode(tag_b64)
+        master = _secret_master_key()
+        mac_key = _hmac_bytes(master, b"mac")
+        expected = _hmac_bytes(mac_key, nonce + ciphertext)
+        if not hmac.compare_digest(tag, expected):
+            return ""
+        enc_key = _hmac_bytes(master, b"enc")
+        return _xor_stream(enc_key, nonce, ciphertext).decode("utf-8")
+    except Exception:
+        return ""
+
+
+def encrypted_config_copy(cfg):
+    out = dict(cfg or {})
+    # 原 config 里是 secret:// 引用且值没被改过时，保存仍保留引用不落明文。
+    try:
+        raw = load_json(CONFIG_FILE, {})
+        if isinstance(raw, dict):
+            from .vault import is_secret_ref, resolve_secret_ref
+            for key, value in raw.items():
+                if is_secret_ref(value) and out.get(key) == resolve_secret_ref(value):
+                    out[key] = value
+    except Exception:
+        pass
+    for key in SECRET_CONFIG_KEYS:
+        if out.get(key) and not str(out[key]).startswith("secret://"):
+            out[key] = encrypt_secret(out[key])
+    return out
+
+
+def config_secret_status():
+    raw = load_json(CONFIG_FILE, {})
+    if not isinstance(raw, dict):
+        raw = {}
+    encrypted, plaintext, empty = [], [], []
+    for key in sorted(SECRET_CONFIG_KEYS):
+        value = raw.get(key) or ""
+        if not value:
+            empty.append(key)
+        elif is_encrypted_secret(value) or str(value).startswith("secret://"):
+            encrypted.append(key)
+        else:
+            plaintext.append(key)
+    return {"encrypted": encrypted, "plaintext": plaintext, "empty": empty,
+            "ok": not plaintext}
 
 
 def ensure_dirs():
@@ -193,11 +433,22 @@ def load_config():
     saved = load_json(CONFIG_FILE, {})
     if isinstance(saved, dict):
         cfg.update({k: v for k, v in saved.items() if k in DEFAULT_CONFIG})
+    for key in SECRET_CONFIG_KEYS:
+        if cfg.get(key):
+            cfg[key] = decrypt_secret(cfg[key])
+    # Secrets 保险箱引用 secret://name：运行时才解密，config 不落明文。
+    try:
+        from .vault import is_secret_ref, resolve_secret_ref
+        for key, value in list(cfg.items()):
+            if is_secret_ref(value):
+                cfg[key] = resolve_secret_ref(value)
+    except Exception:
+        pass
     return cfg
 
 
 def save_config(cfg):
-    save_json(CONFIG_FILE, cfg)
+    save_json(CONFIG_FILE, encrypted_config_copy(cfg))
     try:
         os.chmod(CONFIG_FILE, 0o600)
     except Exception:
@@ -229,6 +480,39 @@ def public_settings(cfg):
         "has_feishu_webhook": bool(cfg["feishu_webhook"]),
         "feishu_webhook_masked": mask_secret(cfg["feishu_webhook"]),
         "has_feishu_bot": bool(cfg.get("feishu_app_id")),
+        "freedom": freedom_mode(cfg),
+        "file_access": file_access_mode(cfg),
+        "command_confirm": command_confirm_mode(cfg),
+        "tts_provider": cfg.get("tts_provider", "browser"),
+        "stt_base_url": cfg.get("stt_base_url", ""),
+        "stt_model": cfg.get("stt_model", "whisper-1"),
+        "has_stt_key": bool(cfg.get("stt_api_key")),
+        "stt_api_key_masked": mask_secret(cfg.get("stt_api_key", "")),
+        "theme": cfg.get("theme", "light"),
+        "desktop_hotkey": cfg.get("desktop_hotkey", "Alt+Space"),
+        "desktop_autostart": bool(cfg.get("desktop_autostart")),
+        "close_to_tray": bool(cfg.get("close_to_tray", True)),
+        "has_telegram": bool(cfg.get("telegram_bot_token")),
+        "telegram_bot_token_masked": mask_secret(cfg.get("telegram_bot_token", "")),
+        "has_discord": bool(cfg.get("discord_webhook") or cfg.get("discord_bot_token")),
+        "discord_webhook_masked": mask_secret(cfg.get("discord_webhook", "")),
+        "discord_bot_token_masked": mask_secret(cfg.get("discord_bot_token", "")),
+        "has_wecom": bool(cfg.get("wecom_webhook")),
+        "wecom_webhook_masked": mask_secret(cfg.get("wecom_webhook", "")),
+        "has_dingtalk": bool(cfg.get("dingtalk_webhook")),
+        "dingtalk_webhook_masked": mask_secret(cfg.get("dingtalk_webhook", "")),
+        "secrets_encrypted": config_secret_status()["ok"],
+        "thinking": cfg.get("thinking", "auto"),
+        "search_provider": cfg.get("search_provider", "duckduckgo"),
+        "has_search_key": bool(cfg.get("search_api_key")),
+        "image_model": cfg.get("image_model", "dall-e-3"),
+        "tts_model": cfg.get("tts_model", "tts-1"),
+        "tts_voice": cfg.get("tts_voice", "alloy"),
+        "egress_mode": cfg.get("egress_mode", "off"),
+        "egress_allowlist": cfg.get("egress_allowlist") or [],
+        "heavy_preset": bool(cfg.get("heavy_preset")),
+        "user_home": str(USER_HOME),
+        "workspace": str(WORKSPACE),
     }
 
 
@@ -254,18 +538,240 @@ def load_allowlist():
 
 
 def save_allowlist(items):
-    save_json(APPROVALS_FILE, {"allowlist": items})
+    data = load_json(APPROVALS_FILE, {})
+    if not isinstance(data, dict):
+        data = {}
+    data["allowlist"] = items
+    save_json(APPROVALS_FILE, data)
 
 
-def command_decision(command):
-    """返回 allow（直接执行）/ confirm（问你）/ deny（拒绝）。"""
+# ---------- exec 审批：allow-once / allow-always ----------
+def _approvals_data():
+    data = load_json(APPROVALS_FILE, {})
+    return data if isinstance(data, dict) else {}
+
+
+def grant_exec_approval(command, scope="once"):
+    """主人批准一条命令：once 只放行下一次完全相同的命令；
+    always 把命令前缀加入长期白名单。危险命令不走这里（永远确认）。"""
+    cmd = str(command or "").strip()
+    if not cmd or is_dangerous_command(cmd):
+        return False
+    data = _approvals_data()
+    if scope == "always":
+        items = data.get("allowlist") or []
+        if cmd not in items:
+            items.append(cmd)
+        data["allowlist"] = items
+    else:
+        once = data.get("allow_once") or []
+        once.append({"command": cmd, "ts": __import__("time").time()})
+        data["allow_once"] = once[-100:]
+    save_json(APPROVALS_FILE, data)
+    return True
+
+
+def consume_exec_allow_once(command):
+    cmd = str(command or "").strip()
+    data = _approvals_data()
+    once = data.get("allow_once") or []
+    for i, item in enumerate(once):
+        if isinstance(item, dict) and item.get("command") == cmd:
+            del once[i]
+            data["allow_once"] = once
+            save_json(APPROVALS_FILE, data)
+            return True
+    return False
+
+
+def exec_approvals_status():
+    data = _approvals_data()
+    return {"allowlist": data.get("allowlist") or [],
+            "allow_once_pending": len(data.get("allow_once") or [])}
+
+
+# ---------- 出网域名 allowlist ----------
+def egress_allowed(url, cfg=None):
+    """egress_mode=allowlist 时只放行名单域名（含子域名/通配 *.example.com）。
+    本机地址永远放行（本地服务/模型）。返回 (bool, 说明)。"""
+    cfg = cfg if cfg is not None else load_config()
+    if str(cfg.get("egress_mode") or "off").lower() != "allowlist":
+        return True, ""
+    from urllib.parse import urlparse
+    host = (urlparse(str(url or "")).hostname or "").lower()
+    if host in ("localhost", "127.0.0.1", "::1"):
+        return True, ""
+    for pattern in cfg.get("egress_allowlist") or []:
+        pattern = str(pattern).strip().lower()
+        if not pattern:
+            continue
+        if pattern.startswith("*."):
+            if host == pattern[2:] or host.endswith(pattern[1:]):
+                return True, ""
+        elif host == pattern or host.endswith("." + pattern):
+            return True, ""
+    return False, ("出网策略拦截：域名 %s 不在 allowlist 里。"
+                   "在设置里把域名加入 egress_allowlist，或把 egress_mode 改回 off。"
+                   % (host or url))
+
+
+TOOL_POLICY_FILE = DATA_DIR / "tool_policy.json"
+TOOL_POLICY_VALUES = ("allow", "ask", "deny")
+
+
+def load_tool_policy(agent_id=None):
+    data = load_json(TOOL_POLICY_FILE, {})
+    if not isinstance(data, dict):
+        return {}
+    if agent_id:
+        agents = data.get("agents") if isinstance(data.get("agents"), dict) else {}
+        tools = (agents.get(str(agent_id)) or {}).get("tools") \
+            if isinstance(agents.get(str(agent_id)), dict) else {}
+    else:
+        tools = data.get("tools")
+    if not isinstance(tools, dict):
+        return {}
+    return {str(k): v for k, v in tools.items()
+            if v in TOOL_POLICY_VALUES}
+
+
+def load_all_tool_policies():
+    data = load_json(TOOL_POLICY_FILE, {})
+    return data if isinstance(data, dict) else {}
+
+
+def save_tool_policy(tools, agent_id=None):
+    clean = {str(k): v for k, v in (tools or {}).items()
+             if v in TOOL_POLICY_VALUES}
+    data = load_all_tool_policies()
+    if agent_id:
+        agents = data.get("agents") if isinstance(data.get("agents"), dict) else {}
+        agents[str(agent_id)] = {"tools": clean}
+        data["agents"] = agents
+    else:
+        data["tools"] = clean
+    save_json(TOOL_POLICY_FILE, data)
+    return clean
+
+
+def tool_policy_for(name, agent_id=None):
+    """按工具策略过滤：agent 专属优先于全局；精确名优先于通配。"""
+    if agent_id:
+        policy = load_tool_policy(agent_id)
+        if name in policy:
+            return policy[name]
+        best = None
+        for pattern, value in policy.items():
+            if pattern.endswith("*") and name.startswith(pattern[:-1]):
+                if best is None or len(pattern) > len(best[0]):
+                    best = (pattern, value)
+        if best:
+            return best[1]
+    policy = load_tool_policy()
+    if name in policy:
+        return policy[name]
+    best = None
+    for pattern, value in policy.items():
+        if pattern.endswith("*") and name.startswith(pattern[:-1]):
+            if best is None or len(pattern) > len(best[0]):
+                best = (pattern, value)
+    return best[1] if best else None
+
+
+import re as _re
+
+# 危险命令清单：命中任何一条，无论确认策略如何都必须先问主人。
+DANGEROUS_COMMAND_PATTERNS = [
+    r"\bformat\s+[a-z]:", r"\bmkfs\b", r"\bdd\s+.*of=/dev/",
+    r"\brm\s+(-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r)\s+(/|~|\$home|[a-z]:\\?\s*$)",
+    r"\b(del|erase|rd|rmdir)\b.*\s/[sq]\b.*(system32|windows|program files)",
+    r"\b(remove-item|ri)\b.*(-recurse).*(system32|windows|program files|c:\\\\?\s*$)",
+    r"\b(shutdown|restart-computer|stop-computer)\b",
+    r"\breg\s+(delete|add)\b.*(hklm|hkey_local_machine)",
+    r"\b(bcdedit|diskpart|vssadmin\s+delete|wbadmin\s+delete)\b",
+    r"\b(net\s+user|net\s+localgroup)\b.*(/add|/delete)",
+    r":\(\)\s*\{.*\};\s*:", r">\s*/dev/(sd|nvme|hd)",
+    r"\bchmod\s+-r\s+777\s+/", r"\bchown\s+-r\b.*\s/\s*$",
+    r"\b(cipher\s+/w|syskey)\b",
+]
+
+
+def is_dangerous_command(command):
+    cmd = str(command or "").strip().lower()
+    if not cmd:
+        return False
+    return any(_re.search(p, cmd) for p in DANGEROUS_COMMAND_PATTERNS)
+
+
+def command_decision(command, cfg=None, agent_id=None):
+    """返回 allow（直接执行）/ confirm（问你）/ deny（拒绝）。
+
+    危险命令永远 confirm；其余按 command_confirm 配置
+    （always 每次问 / dangerous 只有危险问 / never 不问），
+    并兼容旧 exec-policy（deny 全拒、allowlist 只放行名单内）。
+    """
+    if tool_policy_for("run_command", agent_id) == "deny":
+        return "deny"
     policy = load_policy()
     if policy == "deny":
         return "deny"
     cmd = str(command or "").strip()
+    if is_dangerous_command(cmd):
+        return "confirm"
+    if consume_exec_allow_once(cmd):
+        return "allow"
+    explicit = tool_policy_for("run_command", agent_id)
+    if explicit == "ask":
+        return "confirm"
+    if explicit == "allow":
+        return "allow"
     for prefix in load_allowlist():
         if prefix and cmd.startswith(prefix):
             return "allow"
     if policy == "allowlist":
         return "deny"
+    mode = command_confirm_mode(cfg)
+    if mode in ("dangerous", "never"):
+        return "allow"
     return "confirm"
+
+
+# 需要主人点头的敏感桌面动作（command_confirm=always 时逐个确认）。
+SENSITIVE_DESKTOP_TOOLS = {
+    "mouse_click", "mouse_drag", "keyboard_type", "keyboard_hotkey",
+    "open_app", "open_target", "visual_click", "focus_window",
+    "clipboard_set", "set_volume",
+    "set_brightness", "kill_process",
+}
+
+
+def tool_decision(name, args=None, cfg=None, agent_id=None):
+    """某个工具这次调用要不要确认：allow / confirm / deny。
+
+    优先级：工具策略 deny > 危险命令/永久删除永远 confirm >
+    工具策略 ask/allow > 自由度默认。显式 allow 也不能绕过危险底线。
+    """
+    args = args or {}
+    explicit = tool_policy_for(name, agent_id)
+    if explicit == "deny":
+        return "deny"
+    if name == "run_command":
+        return command_decision(args.get("command", ""), cfg, agent_id)
+    if name == "delete_file" and args.get("permanent"):
+        return "confirm"
+    if explicit == "ask":
+        return "confirm"
+    if explicit == "allow":
+        return "allow"
+    if name == "delete_file":
+        return "allow"
+    if name in SENSITIVE_DESKTOP_TOOLS:
+        if load_policy() == "deny":
+            return "deny"
+        return "confirm" if command_confirm_mode(cfg) == "always" else "allow"
+    if name in ("browser_click", "browser_type"):
+        return "allow" if freedom_mode(cfg) == "high" else "confirm"
+    if name in ("self_update", "send_feishu", "send_channel",
+                "spawn_subagent"):
+        return "allow" if freedom_mode(cfg) == "high" else "confirm"
+    return "allow"

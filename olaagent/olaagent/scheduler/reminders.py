@@ -1,52 +1,33 @@
 # -*- coding: utf-8 -*-
-"""定时提醒后台：每 2 秒检查一次，到点的提醒生成通知给界面显示。"""
+"""后台调度：提醒、cron 表达式、watcher、心跳统一在这里跑。"""
 import time
 import uuid
 
-from ..core.config import (DATA_DIR, LOCK, NOTIFICATIONS_FILE, REMINDERS_FILE,
+from ..core.config import (LOCK, NOTIFICATIONS_FILE, REMINDERS_FILE,
                            load_json, save_json)
 
+_last_heartbeat = 0
+_last_automation = 0
 
-def _cron_tick():
-    """到点的定时任务自动运行（每分钟任务/每天定点）。"""
+
+def _automation_tick():
+    global _last_automation
+    now = time.time()
+    if now - _last_automation < 5:
+        return
+    _last_automation = now
     try:
-        from datetime import datetime
-        data = load_json(DATA_DIR / "cron.json", {"jobs": [], "runs": []})
-        now = time.time()
-        changed = False
-        for job in data.get("jobs", []):
-            if not job.get("enabled"):
-                continue
-            due = False
-            if job.get("every_minutes"):
-                last = job.get("last_run") or job.get("created_at") or now
-                due = now - last >= float(job["every_minutes"]) * 60
-            elif job.get("at"):
-                hhmm = datetime.now().strftime("%H:%M")
-                last_day = job.get("last_run_day")
-                today = datetime.now().strftime("%Y-%m-%d")
-                due = hhmm == job["at"] and last_day != today
-                if due:
-                    job["last_run_day"] = today
-            if due:
-                job["last_run"] = now
-                changed = True
-                from ..cli.extra import run_cron_job
-                run_cron_job(job)
-                data = load_json(DATA_DIR / "cron.json", data)
-        if changed:
-            save_json(DATA_DIR / "cron.json", data)
+        from ..core.automation import automation_tick
+        automation_tick(now)
     except Exception:
         pass
-
-
-_last_heartbeat = 0
 
 
 def _heartbeat_tick():
     """主动心跳：每 30 分钟检查一次（system heartbeat 可开关）。"""
     global _last_heartbeat
     try:
+        from ..core.config import DATA_DIR
         data = load_json(DATA_DIR / "system.json", {})
         if not data.get("heartbeat_enabled", True):
             return
@@ -63,7 +44,7 @@ def _heartbeat_tick():
 def reminder_worker():
     while True:
         try:
-            _cron_tick()
+            _automation_tick()
             _heartbeat_tick()
             now = time.time()
             with LOCK:

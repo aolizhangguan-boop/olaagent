@@ -209,7 +209,7 @@ def suite(label, runner, home, port):
                inp=BASE + "/webhook/wecom2\nn\n")
     cfg = json.loads((home / "config.json").read_text(encoding="utf-8"))
     check("%s channels add 向导保存" % label,
-          cfg.get("wecom_webhook", "").endswith("wecom2"), r.stdout)
+          cfg.get("wecom_webhook", "").startswith("enc:v1:"), r.stdout)
     # telegram 配对批准
     (home / "data" / "telegram_pairing.json").write_text(
         json.dumps({"pending": {"654321": 222}}), encoding="utf-8")
@@ -233,7 +233,9 @@ def suite(label, runner, home, port):
     check("%s 更新保留记忆" % label,
           "我的宝贵记忆" in (home / "memory.md").read_text(encoding="utf-8"))
     cfg = json.loads((home / "config.json").read_text(encoding="utf-8"))
-    check("%s 更新保留配置" % label, cfg.get("api_key") == "mock-key")
+    check("%s 更新保留配置（密文）" % label,
+          cfg.get("api_key", "").startswith("enc:v1:")
+          and "mock-key" not in json.dumps(cfg))
     # doctor --fix 修非法配置
     cfg["provider"] = "不存在的服务商"
     cfg["channels"] = ["web", "假通道"]

@@ -174,8 +174,9 @@ def test_runtime(runtime, svc_port):
     expect("channels login telegram", ["channels", "login", "telegram"],
            "Telegram", inp="mock-telegram-token\n")
     expect("channels add discord", ["channels", "add", "discord"])
-    expect("channels login discord 预留",
-           ["channels", "login", "discord"], "预留", inp="mock-token\n")
+    expect("channels login discord 网关",
+           ["channels", "login", "discord"], "Gateway",
+           inp="mock-token\n\n")
     run(["config", "set", "feishu_app_id=mock-app"])
     run(["config", "set", "feishu_app_secret=mock-secret"])
     run(["channels", "add", "feishu_bot"])

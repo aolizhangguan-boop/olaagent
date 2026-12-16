@@ -23,7 +23,10 @@ from ..core.config import (ABILITIES_DIR, APP_HOME, CHANNELS, CONFIG_FILE,
                            ensure_dirs, load_allowlist, load_config, load_json,
                            load_policy, mask_secret, provider_by_id,
                            save_allowlist, save_config, save_json,
-                           save_policy, version_channel_label)
+                           save_policy, version_channel_label,
+                           SECRET_CONFIG_KEYS, config_secret_status,
+                           encrypted_config_copy, load_tool_policy,
+                           save_tool_policy)
 from ..core.loop import resolve_approval, start_chat
 from ..core.sessions import load_sessions, save_session_message
 from ..memory.store import append_memory, read_text_file
@@ -96,7 +99,7 @@ def cmd_config_full(args):
                 print("没有这个配置键：%s" % key)
                 return 1
             value = cfg[key]
-            if key in ("api_key", "feishu_webhook", "feishu_app_secret"):
+            if key in SECRET_CONFIG_KEYS:
                 value = mask_secret(str(value)) or "（未填）"
             print(json.dumps(value, ensure_ascii=False) if not isinstance(value, str) else value)
             return 0
@@ -111,7 +114,8 @@ def cmd_config_full(args):
             return 1
         cfg[key] = DEFAULT_CONFIG[key]
         save_config(cfg)
-        print("已恢复默认：%s = %s" % (key, json.dumps(cfg[key], ensure_ascii=False)))
+        shown = mask_secret(str(cfg[key])) if key in SECRET_CONFIG_KEYS else cfg[key]
+        print("已恢复默认：%s = %s" % (key, json.dumps(shown, ensure_ascii=False)))
         return 0
     if sub == "patch":
         if not rest:
@@ -138,7 +142,7 @@ def cmd_config_full(args):
         return 0
     if sub == "schema":
         schema = {k: {"type": type(v).__name__, "default": v if k not in
-                      ("api_key", "feishu_app_secret") else ""}
+                      SECRET_CONFIG_KEYS else ""}
                   for k, v in DEFAULT_CONFIG.items()}
         _print_json(schema)
         return 0
@@ -589,7 +593,7 @@ def cmd_gateway_full(args):
             return 0
         if method == "status":
             from ..channels.web import build_status
-            _print_json(build_status())
+            _print_json(build_status(refresh_update=False))
             return 0
         if method == "chat":
             text = " ".join(rest[1:]).strip()
@@ -688,7 +692,7 @@ def cmd_status_full(args):
     pos, opts = _opts(args)
     if opts.get("json"):
         from ..channels.web import build_status
-        st = build_status()
+        st = build_status(refresh_update=False)
         st["service_running"] = bool(service_running())
         _print_json(st)
         return 0
@@ -784,11 +788,11 @@ def cmd_triage(args):
     dest = WORKSPACE / ("olaagent-triage-%s.zip" % stamp)
     cfg = load_config()
     masked = dict(cfg)
-    for k in ("api_key", "feishu_webhook", "feishu_app_secret"):
+    for k in SECRET_CONFIG_KEYS:
         masked[k] = mask_secret(str(masked.get(k, "")))
     from ..channels.web import build_status
     with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("status.json", json.dumps(build_status(), ensure_ascii=False, indent=2))
+        z.writestr("status.json", json.dumps(build_status(refresh_update=False), ensure_ascii=False, indent=2))
         z.writestr("config-masked.json", json.dumps(masked, ensure_ascii=False, indent=2))
         from .gateway import LOG_FILE
         if LOG_FILE.exists():
@@ -807,15 +811,16 @@ _CHANNEL_GUIDE = {
         "开机器人能力与 im.message.receive_v1 事件订阅。"),
     "telegram": ("Telegram 机器人",
         "在 Telegram 找 @BotFather，发 /newbot 按提示建机器人，拿到 Bot Token。"),
-    "discord": ("Discord 频道 webhook",
-        "Discord 服务器 → 频道设置 → 整合 → Webhook → 新建，复制 URL。"),
+    "discord": ("Discord（Bot 网关接收 + webhook 发送）",
+        "Discord 开发者后台建应用与 Bot，拿 Bot Token 并开启 Message Content Intent；"
+        "webhook 在频道设置 → 整合里建。"),
     "wecom": ("企业微信群机器人",
         "企业微信群 → 群设置 → 群机器人 → 添加，复制 webhook 地址。"),
     "dingtalk": ("钉钉群机器人",
         "钉钉群 → 群设置 → 智能群助手 → 添加机器人（自定义），复制 webhook，"
         "安全设置选加签时把密钥也填上。"),
-    "whatsapp": ("WhatsApp（预留）", "需 WhatsApp Business 账号与审核，先存 token。"),
-    "wechat": ("微信（预留）", "需公众号/企业微信资质与审核，先存凭证。"),
+    "whatsapp": ("WhatsApp（资质限制）", "需 WhatsApp Business 账号、号码与模板审核；替代方案：飞书/企业微信/Telegram。"),
+    "wechat": ("微信（资质限制）", "个人微信无官方机器人接口；替代方案：飞书/企业微信/Telegram。"),
 }
 
 
@@ -834,10 +839,11 @@ def _channel_wizard(cfg, channel=None):
         "feishu_webhook": [("feishu_webhook", "粘贴飞书群 webhook 地址", True)],
         "feishu_bot": [("feishu_app_id", "App ID", False),
                        ("feishu_app_secret", "App Secret", True),
-                       ("feishu_verification_token", "Verification Token（没设可回车跳过）", True)],
+                       ("feishu_verification_token", "Verification Token（没设可回车跳过）", True),
+                       ("feishu_encrypt_key", "Encrypt Key（开了事件加密才填，可回车跳过）", True)],
         "telegram": [("telegram_bot_token", "粘贴 Bot Token", True)],
         "discord": [("discord_webhook", "粘贴 Discord Webhook URL", True),
-                    ("discord_bot_token", "Bot Token（接收预留，可回车跳过）", True)],
+                    ("discord_bot_token", "Bot Token（Gateway 长连接接收，可回车跳过）", True)],
         "wecom": [("wecom_webhook", "粘贴企业微信群 webhook 地址", True)],
         "dingtalk": [("dingtalk_webhook", "粘贴钉钉群 webhook 地址", True),
                      ("dingtalk_secret", "加签密钥（没开加签可回车跳过）", True)],
@@ -959,6 +965,32 @@ def cmd_channels_full(args):
             save_config(cfg)
             print("Telegram 凭证已存本机，服务运行时自动长轮询收消息。")
             return 0
+        if channel == "discord":
+            token = _ask_secret("Discord Bot Token（回车保留已有）：")
+            if token:
+                cfg["discord_bot_token"] = token
+            hook = _ask("Discord webhook 地址（回车保留已有/跳过）：")
+            if hook:
+                cfg["discord_webhook"] = hook
+            if "discord" not in cfg["channels"]:
+                cfg["channels"].append("discord")
+            save_config(cfg)
+            print("Discord 凭证已加密存本机，服务运行时 Gateway 长连接接收"
+                  "（记得开启 Message Content Intent）。")
+            return 0
+        if channel in ("wecom", "dingtalk"):
+            hook = _ask("%s webhook 地址（回车保留已有）：" % channel_label(channel))
+            if hook:
+                cfg[channel + "_webhook"] = hook
+            if channel == "dingtalk":
+                secret = _ask_secret("钉钉加签 Secret（回车保留已有/跳过）：")
+                if secret:
+                    cfg["dingtalk_secret"] = secret
+            if channel not in cfg["channels"]:
+                cfg["channels"].append(channel)
+            save_config(cfg)
+            print("%s webhook 已加密存本机。" % channel_label(channel))
+            return 0
         from ..channels.im import PLUGIN_CHANNELS
         if channel in PLUGIN_CHANNELS:
             info = PLUGIN_CHANNELS[channel]
@@ -986,6 +1018,8 @@ def cmd_channels_full(args):
             cfg[WEBHOOK_CHANNELS[channel]["config_key"]] = ""
             if channel == "dingtalk":
                 cfg["dingtalk_secret"] = ""
+            if channel == "discord":
+                cfg["discord_bot_token"] = ""
         elif channel in ("whatsapp", "wechat"):
             from ..channels.im import PLUGIN_CHANNELS
             cfg[PLUGIN_CHANNELS[channel]["config_key"]] = ""
@@ -999,13 +1033,16 @@ def cmd_channels_full(args):
             "web": ["聊天", "仪表盘", "设置", "提醒通知"],
             "terminal": ["聊天", "命令确认"],
             "feishu_webhook": ["往飞书群发消息"],
-            "feishu_bot": ["事件回调接收", "应用 API 回复", "群 webhook 回复"],
-            "telegram": ["Bot API 长轮询接收", "sendMessage 回复"],
-            "discord": ["webhook 往频道发消息", "Bot Gateway 接收预留"],
-            "wecom": ["webhook 往企业微信群发消息"],
-            "dingtalk": ["webhook 往钉钉群发消息（支持加签）"],
-            "whatsapp": ["插件式预留（配置入口）"],
-            "wechat": ["插件式预留（配置入口）"],
+            "feishu_bot": ["事件回调接收（含加密事件）", "群聊话题回复",
+                           "卡片按钮", "发图片/文件", "应用 API 回复"],
+            "telegram": ["Bot API 长轮询接收", "按钮回调", "图片/文件消息",
+                         "命令菜单", "配对白名单"],
+            "discord": ["Bot Gateway 长连接接收", "频道/用户白名单",
+                        "webhook 往频道发消息"],
+            "wecom": ["webhook 往企业微信群发消息（接收需企业应用回调资质）"],
+            "dingtalk": ["webhook 往钉钉群发消息（支持加签；接收需企业应用回调资质）"],
+            "whatsapp": ["需 Business 账号/号码/模板审核；替代：飞书/企业微信/Telegram"],
+            "wechat": ["个人微信无官方机器人接口；替代：飞书/企业微信/Telegram"],
         }
         for ch in CHANNELS:
             print("%s（%s）：%s" % (ch["label"], ch["id"], "、".join(caps[ch["id"]])))
@@ -1268,8 +1305,10 @@ def cmd_agents(args):
     agents = data["agents"]
     if sub == "list":
         for a in agents:
-            print("  %s  %s（绑定：%s）" % (a["id"], a["name"],
-                  "、".join(a.get("bindings") or []) or "无"))
+            print("  %s  %s（绑定：%s；模型：%s；thinking：%s）" % (
+                  a["id"], a["name"],
+                  "、".join(a.get("bindings") or []) or "无",
+                  a.get("model") or "跟随全局", a.get("thinking") or "跟随全局"))
         return 0
     if sub == "add":
         if not rest:
@@ -1286,7 +1325,8 @@ def cmd_agents(args):
         cfg = load_config()
         cfg["name"] = name
         (home / "config.json").write_text(
-            json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+            json.dumps(encrypted_config_copy(cfg), ensure_ascii=False, indent=2),
+            encoding="utf-8")
         for fname, template in [
                 ("identity.md", "# 我是谁\n\n我是 {{AGENT_NAME}}，你的智能体。\n"),
                 ("owner.md", "# 我的主人\n\n- 名字：（填你的名字）\n"),
@@ -1306,7 +1346,7 @@ def cmd_agents(args):
         return 0
     if sub in ("bind", "unbind"):
         if len(rest) < 2:
-            print("用法：olaagent agents %s <智能体id> <通道id>" % sub)
+            print("用法：olaagent agents %s <智能体id> <绑定>，如 telegram:12345 或 feishu_bot" % sub)
             return 1
         for a in agents:
             if a["id"] == rest[0]:
@@ -1341,7 +1381,101 @@ def cmd_agents(args):
                 return 0
         print("没有这个智能体：%s" % rest[0])
         return 1
-    print("agents 用法：olaagent agents list|add|delete|bind|unbind|bindings|set-identity")
+    if sub == "set-model":
+        if len(rest) < 2:
+            print("用法：olaagent agents set-model <智能体id> <模型> [--provider 服务商] [--thinking off|low|medium|high|auto]")
+            return 1
+        pos, opts = _opts(rest[1:])
+        from ..core.tasks import save_agent_config
+        item = save_agent_config(
+            rest[0], model=pos[0] if pos else None,
+            provider=str(opts.get("provider") or "") or None,
+            thinking=str(opts.get("thinking") or "") or None)
+        print("智能体模型已设置：%s -> %s（thinking %s）" % (
+            item["id"], item.get("model"), item.get("thinking") or "跟随全局"))
+        return 0
+    if sub == "collect":
+        from ..core.tasks import collect_subagents
+        result = collect_subagents(rest or None)
+        print(result["summary"])
+        print("汇总：完成 %d / 失败 %d / 进行中 %d" % (
+            result["done"], result["failed"], result["running"]))
+        return 0
+    if sub == "route":
+        if len(rest) < 2:
+            print("用法：olaagent agents route <通道> <外部id> [消息]")
+            print("绑定格式：telegram:12345、feishu_bot、discord:频道id；消息也可 @智能体名 开头临时路由")
+            return 1
+        from ..core.tasks import route_agent
+        agent_id, routed = route_agent(rest[0], rest[1], " ".join(rest[2:]))
+        print("路由到智能体：%s；消息：%s" % (agent_id, routed))
+        return 0
+    if sub == "spawn":
+        pos, opts = _opts(rest)
+        task = " ".join(pos).strip()
+        if not task:
+            print("用法：olaagent agents spawn <任务> [--hidden] [--model 模型] [--thinking high] [--agent id]")
+            return 1
+        from ..core.tasks import spawn_subagent
+        item = spawn_subagent(
+            task, agent_id=str(opts.get("agent") or "main"),
+            visibility="hidden" if opts.get("hidden") else "visible",
+            model=str(opts.get("model") or ""),
+            provider=str(opts.get("provider") or ""),
+            thinking=str(opts.get("thinking") or ""))
+        print("子代理已后台开始：%s（%s）" % (item["title"], item["id"]))
+        print("看进度：olaagent agents tasks；取消：olaagent agents cancel %s" % item["id"])
+        return 0
+    if sub == "tasks":
+        from ..core.tasks import list_subagents
+        items = list_subagents()
+        if not items:
+            print("还没有子代理任务。派一个：olaagent agents spawn <任务>")
+        for item in items:
+            print("  %s [%s %s%%] %s" % (item["id"], item["status"],
+                  item.get("progress", 0), item["title"]))
+            if item.get("result"):
+                print("    结果：%s" % item["result"][:200])
+        return 0
+    if sub == "cancel":
+        if not rest:
+            print("用法：olaagent agents cancel <子代理id>")
+            return 1
+        from ..core.tasks import cancel_subagent
+        item = cancel_subagent(rest[0])
+        print("已请求取消：%s" % rest[0] if item else "没找到子代理：%s" % rest[0])
+        return 0 if item else 1
+    if sub == "goals":
+        from ..core.tasks import create_goal, delete_goal, list_goals, update_goal
+        action = rest[0] if rest else "list"
+        if action == "add":
+            title = " ".join(rest[1:]).strip()
+            if not title:
+                print("用法：olaagent agents goals add <目标>")
+                return 1
+            goal = create_goal(title)
+            print("目标已创建：%s（%s）" % (goal["title"], goal["id"]))
+            return 0
+        if action == "update" and len(rest) >= 3:
+            goal = update_goal(rest[1], progress=float(rest[2]))
+            print("目标进度已更新" if goal else "没找到目标")
+            return 0 if goal else 1
+        if action in ("done", "delete", "rm") and len(rest) >= 2:
+            if action == "done":
+                goal = update_goal(rest[1], status="done", progress=100)
+                print("目标已完成" if goal else "没找到目标")
+                return 0 if goal else 1
+            ok = delete_goal(rest[1])
+            print("目标已删除" if ok else "没找到目标")
+            return 0 if ok else 1
+        goals = list_goals()
+        if not goals:
+            print("还没有目标。添加：olaagent agents goals add <目标>")
+        for goal in goals:
+            print("  %s [%s %s%%] %s" % (goal["id"], goal["status"],
+                  goal.get("progress", 0), goal["title"]))
+        return 0
+    print("agents 用法：olaagent agents list|add|delete|bind|unbind|bindings|set-identity|set-model|route|spawn|tasks|collect|cancel|goals")
     return 1
 
 
@@ -1359,28 +1493,51 @@ def cmd_memory(args):
         if not keyword:
             print("用法：olaagent memory search <关键词>")
             return 1
-        hits = [l for l in text.splitlines() if keyword in l]
-        for h in hits:
-            print("  " + h.strip())
-        try:
-            from ..core import learning
-            for item in learning.search_experience(keyword):
-                print("  [经验] %s（方法：%s）" % (
-                    item.get("task", "")[:80], item.get("method", "")))
-                hits.append(item)
-            for item in learning.lessons(50):
-                if keyword in item.get("lesson", ""):
-                    print("  [教训] %s" % item["lesson"][:100])
-                    hits.append(item)
-        except Exception:
-            pass
-        if not hits:
+        from ..core.memory_search import search_memory
+        results = search_memory(keyword)
+        for item in results:
+            label = {"long_term": "长期记忆", "owner": "主人资料",
+                     "daily": "每日笔记", "session": "会话",
+                     "experience": "经验", "lesson": "教训",
+                     "ability": "本事"}.get(item["source"], item["source"])
+            print("  [%s %.2f] %s" % (label, item["score"], item["text"][:160]))
+        if not results:
             print("记忆里没找到：%s" % keyword)
         return 0
     if sub == "index":
-        print("记忆索引（共 %d 条）：" % len(lines))
-        for i, l in enumerate(lines, 1):
-            print("  %d. %s" % (i, l.strip()[:100]))
+        from ..core.memory_search import build_index
+        index = build_index()
+        documents = index.get("documents", []) if isinstance(index, dict) else index
+        print("记忆索引已重建：%d 条（长期/每日/会话/经验/教训/本事分层）"
+              % len(documents))
+        for item in documents[:30]:
+            print("  [%s] %s" % (item["source"], item["text"][:100]))
+        return 0
+    if sub == "daily":
+        from ..core.memory_search import append_daily_note, list_daily_notes
+        if rest and rest[0] == "add":
+            note = " ".join(rest[1:]).strip()
+            if not note:
+                print("用法：olaagent memory daily add <内容>")
+                return 1
+            path = append_daily_note(note)
+            print("已写入每日笔记：%s" % path)
+            return 0
+        notes = list_daily_notes()
+        if not notes:
+            print("还没有每日笔记。添加：olaagent memory daily add <内容>")
+        for note in notes:
+            print("  %s（%d 字符）" % (note["date"], note["chars"]))
+        return 0
+    if sub == "organize":
+        from ..core.memory_search import organize_memory
+        result = organize_memory()
+        layers = result.get("layers") or {}
+        print("记忆分层整理完成：长期 %d、每日笔记 %d、会话 %d、经验 %d、教训 %d、本事 %d；索引 %d 条"
+              % (layers.get("长期记忆", 0), layers.get("每日笔记", 0),
+                 layers.get("会话", 0), layers.get("经验", 0),
+                 layers.get("教训", 0), layers.get("本事", 0),
+                 result.get("documents", 0)))
         return 0
     if sub == "forget":
         keyword = " ".join(rest).strip()
@@ -1403,7 +1560,7 @@ def cmd_memory(args):
             "# 长期记忆\n\n这里记重要的事情。\n", encoding="utf-8")
         print("长期记忆已清空，备份在：%s" % backup)
         return 0
-    print("memory 用法：olaagent memory status|search|index|forget|reset")
+    print("memory 用法：olaagent memory status|search|index|daily|organize|forget|reset")
     return 1
 
 
@@ -1417,6 +1574,71 @@ def cmd_sessions(args):
         for s in sorted(sessions.values(), key=lambda x: x.get("created_at", 0), reverse=True):
             print("  %s  %s（%d 条）" % (s["id"], s.get("title", "新对话"),
                                          len(s.get("messages", []))))
+        return 0
+    if sub == "create":
+        from ..core.sessions import create_session
+        sess = create_session(" ".join(rest).strip() or "新对话")
+        print("新对话已创建：%s（%s）" % (sess["title"], sess["id"]))
+        return 0
+    if sub == "search":
+        from ..core.sessions import search_sessions
+        query = " ".join(rest).strip()
+        items = search_sessions(query)
+        if not items:
+            print("没找到含「%s」的对话。" % query)
+        for item in items:
+            print("  %s  [%s] %s（%d 处）%s" % (
+                item["id"], item["group"] or "未分组", item["title"],
+                item["matches"],
+                (" - " + item["snippets"][0][:80]) if item["snippets"] else ""))
+        return 0
+    if sub in ("group", "pin", "unpin", "unarchive"):
+        if not rest:
+            print("用法：olaagent sessions %s <id> [组名]" % sub)
+            return 1
+        from ..core.sessions import (archive_session, pin_session,
+                                     set_session_group)
+        if sub == "group":
+            sess = set_session_group(rest[0], " ".join(rest[1:]))
+        elif sub == "unarchive":
+            sess = archive_session(rest[0], False)
+        else:
+            sess = pin_session(rest[0], sub == "pin")
+        print("已更新会话：%s" % rest[0] if sess else "没找到对话：%s" % rest[0])
+        return 0 if sess else 1
+    if sub == "groups":
+        from ..core.sessions import session_groups
+        for group in session_groups():
+            print("  %s：%d 个（归档 %d）" % (
+                group["name"] or "未分组", group["count"],
+                group["archived_count"]))
+        return 0
+    if sub == "rename":
+        if len(rest) < 2:
+            print("用法：olaagent sessions rename <id> <新标题>")
+            return 1
+        from ..core.sessions import rename_session
+        sess = rename_session(rest[0], " ".join(rest[1:]))
+        print("已重命名：%s" % sess["title"] if sess else "没找到对话：%s" % rest[0])
+        return 0 if sess else 1
+    if sub in ("delete", "remove", "rm"):
+        if not rest:
+            print("用法：olaagent sessions delete <id>")
+            return 1
+        from ..core.sessions import delete_session
+        ok = delete_session(rest[0])
+        print("对话已删除：%s" % rest[0] if ok else "没找到对话：%s" % rest[0])
+        return 0 if ok else 1
+    if sub == "show":
+        sid = rest[0] if rest else ""
+        sess = sessions.get(sid)
+        if not sess:
+            print("没找到对话：%s" % sid)
+            return 1
+        print("%s（%s，%d 条）" % (sess.get("title", "新对话"), sid,
+              len(sess.get("messages", []))))
+        for m in sess.get("messages", []):
+            print("%s：%s" % (m["role"], m["content"]))
         return 0
     if sub == "tail":
         sid = rest[0] if rest else None
@@ -1434,6 +1656,11 @@ def cmd_sessions(args):
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(json.dumps(sessions, ensure_ascii=False, indent=2), encoding="utf-8")
         print("对话已导出：%s" % dest)
+        return 0
+    if sub == "archive" and rest and rest[0] in sessions:
+        from ..core.sessions import archive_session
+        archive_session(rest[0], True)
+        print("对话已归档：%s（sessions unarchive %s 可恢复）" % (rest[0], rest[0]))
         return 0
     if sub == "archive":
         dest = WORKSPACE / ("sessions-archive-%s.json" %
@@ -1454,7 +1681,7 @@ def cmd_sessions(args):
         print("清理完成：保留最近 %d 个对话，删除 %d 个。" %
               (len(kept), len(sessions) - len(kept)))
         return 0
-    print("sessions 用法：olaagent sessions list|tail|export|archive|cleanup")
+    print("sessions 用法：olaagent sessions list|create|search|rename|delete|show|tail|export|group|groups|pin|unpin|archive|unarchive|cleanup")
     return 1
 
 
@@ -1464,35 +1691,9 @@ def _cron_data():
 
 
 def run_cron_job(job):
-    """执行一个定时任务：发提醒通知 / 跑命令 / 让智能体做一句话。"""
-    record = {"job_id": job["id"], "ts": time.time(), "ok": True, "detail": ""}
-    try:
-        if job.get("command"):
-            proc = subprocess.run(job["command"], shell=True, cwd=str(WORKSPACE),
-                                  capture_output=True, timeout=60)
-            record["detail"] = (proc.stdout.decode("utf-8", errors="replace") or
-                                proc.stderr.decode("utf-8", errors="replace"))[:500]
-            record["ok"] = proc.returncode == 0
-        elif job.get("message"):
-            result = start_chat("cron-" + job["id"], job["message"])
-            while result.get("status") == "pending_approval":
-                result = resolve_approval(result["approval_id"], False)
-            record["detail"] = str(result.get("reply", ""))[:500]
-        else:
-            from ..core.config import NOTIFICATIONS_FILE
-            notes = load_json(NOTIFICATIONS_FILE, [])
-            notes.append({"id": uuid.uuid4().hex[:8], "text": job.get("text", "定时提醒"),
-                          "ts": time.time(), "read": False})
-            save_json(NOTIFICATIONS_FILE, notes)
-            record["detail"] = "已生成提醒通知"
-    except Exception as e:
-        record["ok"] = False
-        record["detail"] = str(e)
-    data = _cron_data()
-    data.setdefault("runs", []).append(record)
-    _save_data("cron.json", data)
-    return record
-
+    """执行定时任务（统一走自动化引擎，含失败告警与运行记录）。"""
+    from ..core.automation import run_cron_job as _run
+    return _run(job)
 
 def cmd_cron(args):
     sub = args[0] if args else "list"
@@ -1509,21 +1710,41 @@ def cmd_cron(args):
             "at": str(opts["at"]) if opts.get("at") else None,
             "command": str(opts["command"]) if opts.get("command") else None,
             "message": str(opts["message"]) if opts.get("message") else None,
+            "expr": str(opts["expr"]) if opts.get("expr") else None,
+            "expression": str(opts["expr"]) if opts.get("expr") else None,
+            "action_type": str(opts.get("action-type") or
+                               ("command" if opts.get("command") else
+                                "message" if opts.get("message") else "notify")),
+            "action": str(opts.get("action") or opts.get("command") or
+                          opts.get("message") or text or "定时提醒"),
+            "alert": str(opts["alert"]) if opts.get("alert") else None,
+            "alert_channel": str(opts["alert"]) if opts.get("alert") else None,
             "enabled": True,
             "created_at": time.time(),
             "last_run": None,
+            "timezone": str(opts.get("tz") or opts.get("timezone") or "") or None,
+            "every_seconds": float(opts["every-seconds"]) if opts.get("every-seconds") else None,
+            "trigger_type": str(opts.get("trigger") or "") or None,
+            "stream": ({"type": str(opts.get("stream-type") or "url"),
+                        "target": str(opts.get("stream") or "")}
+                       if opts.get("stream") else None),
+            "condition_regex": str(opts.get("condition") or "") or None,
+            "condition_script": str(opts.get("condition-script") or "") or None,
+            "dedupe_window_seconds": float(opts.get("dedupe") or 0),
+            "interval_seconds": float(opts.get("interval") or 60),
         }
         jobs.append(job)
         _save_data("cron.json", data)
         print("定时任务已添加：%s（%s）" % (job["text"], job["id"]))
         print("用法示例：olaagent cron add --every 60 --text 喝水；"
-              "olaagent cron add --at 09:00 --message \"给我今日简报\"")
+              "olaagent cron add --expr \"0 9 * * 1-5\" --message \"给我今日简报\" --alert feishu_webhook")
         return 0
     if sub == "list":
         if not jobs:
             print("还没有定时任务。添加：olaagent cron add --every 60 --text 喝水")
         for j in jobs:
-            when = ("每 %s 分钟" % j["every_minutes"]) if j.get("every_minutes") else \
+            when = ("cron " + j["expr"]) if j.get("expr") else \
+                   ("每 %s 分钟" % j["every_minutes"]) if j.get("every_minutes") else \
                    ("每天 %s" % j["at"]) if j.get("at") else "手动"
             print("  %s  %s（%s，%s）" % (j["id"], j["text"], when,
                   "开启" if j.get("enabled") else "关闭"))
@@ -1573,6 +1794,14 @@ def cmd_cron(args):
                 job["command"] = str(opts["command"])
             if opts.get("message"):
                 job["message"] = str(opts["message"])
+            if opts.get("expr"):
+                job["expr"] = job["expression"] = str(opts["expr"])
+            if opts.get("alert"):
+                job["alert"] = job["alert_channel"] = str(opts["alert"])
+            if opts.get("action"):
+                job["action"] = str(opts["action"])
+            if opts.get("action-type"):
+                job["action_type"] = str(opts["action-type"])
             print("定时任务已更新：%s" % job["text"])
         _save_data("cron.json", data)
         return 0
@@ -1585,7 +1814,50 @@ def cmd_cron(args):
                 datetime.fromtimestamp(r["ts"]).strftime("%Y-%m-%d %H:%M:%S"),
                 "成功" if r.get("ok") else "失败", str(r.get("detail", ""))[:100]))
         return 0
-    print("cron 用法：olaagent cron add|list|edit|run|runs|enable|disable|rm|status")
+    if sub == "watchers":
+        from ..core.automation import (add_watcher, check_watcher,
+                                       list_watchers, remove_watcher)
+        action = rest[0] if rest else "list"
+        if action == "add":
+            pos, opts = _opts(rest[1:])
+            kind = str(opts.get("type") or ("url" if pos and pos[0].startswith("http") else "file"))
+            target = str(opts.get("target") or " ".join(pos)).strip()
+            if not target:
+                print("用法：olaagent cron watchers add <文件或网址> [--type file|url] [--action-type message|command|notify] [--action 动作] [--alert 通道]")
+                return 1
+            item = add_watcher(str(opts.get("name") or target), kind, target,
+                               action_type=str(opts.get("action-type") or "notify"),
+                               action=str(opts.get("action") or ""),
+                               alert_channel=str(opts.get("alert") or ""),
+                               interval_seconds=float(opts.get("interval") or 60),
+                               condition_regex=str(opts.get("condition") or ""),
+                               condition_script=str(opts.get("condition-script") or ""),
+                               dedupe_window_seconds=float(opts.get("dedupe") or 0),
+                               adaptive=not bool(opts.get("no-adaptive")),
+                               max_interval_seconds=float(opts.get("max-interval") or 3600))
+            print("watcher 已添加：%s %s（%s，首次只建基线，变化才触发）"
+                  % (item["type"], item["target"], item["id"]))
+            return 0
+        if action in ("remove", "rm") and len(rest) > 1:
+            ok = remove_watcher(rest[1])
+            print("watcher 已删除" if ok else "没找到 watcher")
+            return 0 if ok else 1
+        if action == "check" and len(rest) > 1:
+            watcher = next((w for w in list_watchers() if w.get("id") == rest[1]), None)
+            if not watcher:
+                print("没找到 watcher：%s" % rest[1])
+                return 1
+            result = check_watcher(dict(watcher), force=True)
+            print("检查完成：%s" % json.dumps(result or {"ok": True, "detail": "已建基线或无变化"}, ensure_ascii=False))
+            return 0 if not result or result.get("ok") else 1
+        items = list_watchers()
+        if not items:
+            print("还没有 watcher。添加：olaagent cron watchers add <文件或网址>")
+        for item in items:
+            print("  %s [%s] %s（%s）" % (item["id"], item["type"],
+                  item["target"], "开启" if item.get("enabled") else "关闭"))
+        return 0
+    print("cron 用法：olaagent cron add|list|edit|run|runs|enable|disable|rm|status|watchers")
     return 1
 
 
@@ -1618,7 +1890,22 @@ def cmd_hooks(args):
         _save_data("hooks.json", data)
         print("钩子已删除：%s" % rest[0])
         return 0
-    print("hooks 用法：olaagent hooks list|add|remove")
+    if sub == "trigger":
+        if not rest:
+            print("用法：olaagent hooks trigger <事件> [JSON数据]")
+            return 1
+        payload = {}
+        if len(rest) > 1:
+            try:
+                payload = json.loads(" ".join(rest[1:]))
+            except Exception:
+                payload = {"text": " ".join(rest[1:])}
+        from ..core.automation import trigger_hooks
+        results = trigger_hooks(rest[0], payload)
+        print("钩子已触发 %d 个：%s" % (len(results),
+              json.dumps(results, ensure_ascii=False)[:300]))
+        return 0
+    print("hooks 用法：olaagent hooks list|add|remove|trigger（动作可加 command:/message: 前缀）")
     return 1
 
 
@@ -1632,16 +1919,29 @@ def cmd_webhooks(args):
             print("还没有 webhook。添加：olaagent webhooks add <名字>，"
                   "然后外部 POST 到 %s/hooks/<名字>" % dashboard_url())
         for h in hooks:
-            print("  %s  %s/hooks/%s" % (h["name"], dashboard_url(), h["name"]))
+            print("  %s  %s/hooks/%s（动作 %s，token %s）" % (
+                h["name"], dashboard_url(), h["name"],
+                h.get("action_type", "notify"),
+                "已设" if h.get("token") else "未设"))
         return 0
     if sub == "add":
         if not rest:
-            print("用法：olaagent webhooks add <名字>")
+            print("用法：olaagent webhooks add <名字> [--token 令牌] [--action-type message|command|notify] [--action 动作] [--alert 通道]")
             return 1
-        name = rest[0]
-        if not any(h["name"] == name for h in hooks):
-            hooks.append({"name": name, "created_at": time.time()})
-            _save_data("webhooks.json", data)
+        pos, opts = _opts(rest)
+        name = pos[0] if pos else rest[0]
+        entry = {"name": name, "created_at": time.time(),
+                 "token": str(opts.get("token") or ""),
+                 "action_type": str(opts.get("action-type") or "notify"),
+                 "action": str(opts.get("action") or ""),
+                 "alert": str(opts.get("alert") or "") or None,
+                 "alert_channel": str(opts.get("alert") or "") or None}
+        existing = next((h for h in hooks if h["name"] == name), None)
+        if existing:
+            existing.update(entry)
+        else:
+            hooks.append(entry)
+        _save_data("webhooks.json", data)
         print("webhook 已添加：POST %s/hooks/%s" % (dashboard_url(), name))
         return 0
     if sub in ("remove", "rm"):
@@ -1704,6 +2004,17 @@ def cmd_skills(args):
         print("技能市场共 %d 个技能：olaagent skills library 看全部，"
               "olaagent skills install <名字> 安装。" % total)
         return 0
+    if sub == "audit":
+        from ..core.security import skill_security_audit
+        result = skill_security_audit()
+        print("技能/插件安全审计：扫描 %d 个文件，%d 个含风险模式" % (
+            result["scanned"], result["flagged"]))
+        for item in result["items"][:50]:
+            print("  [%s] %s：%s" % (item["level"], item["name"],
+                                     "、".join(item["risks"])))
+        if not result["items"]:
+            print("  没发现高风险模式。")
+        return 0 if result["ok"] else 1
     if sub == "library":
         entries = ecosystem.load_registry("skills")
         print("技能市场（共 %d 个，olaagent skills install <名字> 安装）：" % len(entries))
@@ -2256,25 +2567,14 @@ def cmd_security(args):
     if sub != "audit":
         print("security 用法：olaagent security audit")
         return 1
-    cfg = load_config()
-    checks = []
-    checks.append(("服务只监听本机 127.0.0.1", True))
-    checks.append(("命令执行策略：" + load_policy(), load_policy() != "allowlist"
-                   or bool(load_allowlist())))
-    checks.append(("API Key 只存本机且掩码显示", True))
-    if CONFIG_FILE.exists() and not sys.platform.startswith("win"):
-        mode = oct(CONFIG_FILE.stat().st_mode)[-3:]
-        checks.append(("配置文件权限 %s（建议 600）" % mode, mode == "600"))
-    checks.append(("日志不记录 Key", True))
-    from ..core.mcp import get_servers
-    checks.append(("MCP server %d 个（外部工具，确认来源可信）" % len(get_servers()), True))
-    ok_all = True
+    from ..core.security import security_audit
+    result = security_audit(load_config())
     print("安全审计：")
-    for label, ok in checks:
-        ok_all = ok_all and ok
-        print("  %s %s" % ("[好]" if ok else "[注意]", label))
-    print("结论：%s" % ("没有发现明显风险。" if ok_all else "有上面标 [注意] 的项，建议处理。"))
-    return 0 if ok_all else 1
+    for check in result["checks"]:
+        print("  %s %s" % ("[好]" if check["ok"] else "[注意]", check["label"]))
+    print("结论：%s" % ("没有发现明显风险。" if result["ok"]
+                        else "有上面标 [注意] 的项，建议处理。"))
+    return 0 if result["ok"] else 1
 
 
 def cmd_approvals(args):
@@ -2283,6 +2583,8 @@ def cmd_approvals(args):
     if sub == "get":
         print("命令确认策略：%s" % load_policy())
         print("免确认白名单：%s" % ("、".join(load_allowlist()) or "（空）"))
+        tools = load_tool_policy()
+        print("工具策略：%s" % ("、".join("%s=%s" % kv for kv in sorted(tools.items())) or "按自由度默认"))
         return 0
     if sub == "allowlist":
         action = rest[0] if rest else "list"
@@ -2302,7 +2604,56 @@ def cmd_approvals(args):
         print("免确认白名单：%s" % ("、".join(items) or "（空）"))
         print("添加：olaagent approvals allowlist add <命令前缀>")
         return 0
-    print("approvals 用法：olaagent approvals get|allowlist add|remove")
+    if sub == "exec":
+        action = rest[0] if rest else "status"
+        from ..core.config import exec_approvals_status, grant_exec_approval
+        if action in ("allow-once", "allow-always") and len(rest) > 1:
+            command = " ".join(rest[1:])
+            ok = grant_exec_approval(
+                command, "always" if action == "allow-always" else "once")
+            print("已批准（%s）：%s" % (action, command) if ok else
+                  "危险命令不能预批准，每次都要确认。")
+            return 0 if ok else 1
+        status = exec_approvals_status()
+        print("exec 审批：allow-always %d 条，allow-once 待用 %d 条" % (
+            len(status["allowlist"]), status["allow_once_pending"]))
+        print("用法：olaagent approvals exec allow-once|allow-always <命令>")
+        return 0
+    if sub == "tools":
+        action = rest[0] if rest else "list"
+        # 按 agent 策略：approvals tools --agent <id> list|set|unset
+        agent_id = None
+        if "--agent" in rest:
+            idx = rest.index("--agent")
+            if idx + 1 < len(rest):
+                agent_id = rest[idx + 1]
+                rest = rest[:idx] + rest[idx + 2:]
+                action = rest[0] if rest else "list"
+        tools = load_tool_policy(agent_id)
+        if action == "list":
+            if not tools:
+                print("工具审批策略：全部按自由度默认（未单独配置）")
+            for name, decision in sorted(tools.items()):
+                print("  %s = %s" % (name, decision))
+            print("设置：olaagent approvals tools set <工具或通配> allow|ask|deny")
+            return 0
+        if action == "set" and len(rest) >= 3:
+            if rest[2] not in ("allow", "ask", "deny"):
+                print("只能选 allow（直接做）/ ask（先问）/ deny（禁止）")
+                return 1
+            tools[rest[1]] = rest[2]
+            save_tool_policy(tools, agent_id)
+            print("工具策略已设置：%s = %s（危险底线仍永远确认）"
+                  % (rest[1], rest[2]))
+            return 0
+        if action == "unset" and len(rest) >= 2:
+            tools.pop(rest[1], None)
+            save_tool_policy(tools, agent_id)
+            print("工具策略已恢复默认：%s" % rest[1])
+            return 0
+        print("用法：olaagent approvals tools list|set <工具> allow|ask|deny|unset <工具>")
+        return 1
+    print("approvals 用法：olaagent approvals get|allowlist add|remove|exec allow-once|allow-always|tools [--agent id] list|set|unset")
     return 1
 
 
@@ -2322,7 +2673,14 @@ def cmd_exec_policy(args):
 def cmd_sandbox(args):
     sub = args[0] if args else "explain"
     if sub == "list":
-        print("沙箱目录：%s" % WORKSPACE)
+        from ..core.config import USER_HOME, file_access_mode
+        print("文件权限：%s（full 全盘 / home 用户目录 / sandbox 仅 workspace）"
+              % file_access_mode())
+        print("  workspace：%s" % WORKSPACE)
+        print("  用户目录：%s" % USER_HOME)
+        print("  系统关键目录写入在任何模式下都拦截。改权限："
+              "olaagent config set freedom=high|medium|low")
+        print("workspace 里有：")
         if WORKSPACE.exists():
             for p in sorted(WORKSPACE.iterdir()):
                 print("  %s" % p.name)
@@ -2336,8 +2694,10 @@ def cmd_sandbox(args):
         WORKSPACE.mkdir(parents=True, exist_ok=True)
         print("沙箱已重建：%s" % WORKSPACE)
         return 0
-    print("沙箱说明：智能体的文件工具只能读写 workspace 文件夹（%s），" % WORKSPACE)
-    print("路径穿越会被拦截；运行电脑命令仍需你确认（见 exec-policy）。")
+    print("电脑操控说明：文件工具按 file_access 权限操作（默认全盘，系统目录写入拦截）；")
+    print("run_command 普通命令直接执行、危险命令先确认；桌面截图/鼠标/键盘可用；")
+    print("所有操作留痕在仪表盘「电脑」页；Key 只存本机 config.json。")
+    print("详见 docs/computer-control.md。")
     return 0
 
 
@@ -2357,11 +2717,48 @@ def cmd_secrets(args):
         else:
             print("保持不变。")
         return 0
+    if sub == "vault":
+        from ..core.vault import vault_list, vault_remove, vault_set
+        action = args[1] if len(args) > 1 else "list"
+        if action == "set":
+            if len(args) < 3:
+                print("用法：olaagent secrets vault set <名字>（随后掩码录入）")
+                return 1
+            value = _ask_secret("粘贴凭证（不显示）：")
+            if not value:
+                print("没输入，取消。")
+                return 1
+            item = vault_set(args[2], value)
+            print("已存入保险箱：%s（%s）。配置里写 %s 引用，明文不落 config。"
+                  % (item["name"], item["masked"], item["ref"]))
+            return 0
+        if action in ("remove", "rm") and len(args) > 2:
+            ok = vault_remove(args[2])
+            print("已从保险箱删除：%s" % args[2] if ok else "保险箱里没有：%s" % args[2])
+            return 0 if ok else 1
+        items = vault_list()
+        print("Secrets 保险箱（只看掩码）：")
+        for item in items:
+            print("  %s  %s  %s" % (item["name"], item["masked"], item["ref"]))
+        if not items:
+            print("  （空）添加：olaagent secrets vault set <名字>")
+        return 0
+    if sub in ("status", "encrypt"):
+        if sub == "encrypt":
+            save_config(cfg)
+            print("凭证已用本机密钥派生加密保存（config.json 里是密文）。")
+        status = config_secret_status()
+        print("密钥状态（只看有没有与是否加密，不露明文）：")
+        for key in sorted(SECRET_CONFIG_KEYS):
+            state = ("已填，已加密" if key in status["encrypted"] else
+                     "已填，仍是明文（运行 secrets encrypt）" if key in status["plaintext"] else "未填")
+            print("  %s：%s" % (key, state))
+        return 0
     print("密钥审计（只看有没有，不露明文）：")
-    for key in ("api_key", "feishu_webhook", "feishu_app_id", "feishu_app_secret"):
+    for key in sorted(SECRET_CONFIG_KEYS):
         print("  %s：%s" % (key, "已填（" + mask_secret(str(cfg.get(key, ""))) + "）"
                             if cfg.get(key) else "未填"))
-    print("密钥只存在本机 config.json，日志和界面都只显示掩码。")
+    print("密钥在本机 config.json 里加密保存，日志和界面只显示掩码；secrets encrypt 可迁移旧明文。")
     return 0
 
 

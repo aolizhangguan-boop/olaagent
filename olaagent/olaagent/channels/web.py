@@ -20,13 +20,13 @@ from ..core.config import (APP_HOME, CHANNELS, CONFIG_FILE, DATA_DIR, HOST, LOCK
                            save_json, version_channel_label)
 from ..memory.store import read_text_file
 from ..core.loop import resolve_approval, start_chat
-from ..core.sessions import load_sessions
+from ..core.sessions import list_sessions, load_sessions
 from ..scheduler.reminders import reminder_worker
 from ..ui.page import HTML_PAGE
 
 
 
-def build_status():
+def build_status(refresh_update=True):
     """仪表盘状态概览：模型/通道/版本、记忆条数、本事、提醒、会话、健康。"""
     cfg = load_config()
     prov = provider_by_id(cfg.get("provider", "deepseek"))
@@ -69,6 +69,131 @@ def build_status():
                              {"running": False, "step": "空闲", "url": ""}),
         "channels_detail": _channels_detail(cfg),
         "heartbeat": _heartbeat_status(),
+        "computer": _computer_status(cfg),
+        "update": _update_status(refresh=refresh_update),
+        "tasks": _tasks_status(),
+        "automation": _automation_status(),
+        "security": _security_status(cfg),
+    }
+
+
+def _computer_status(cfg):
+    from ..core.activity import recent_computer_actions
+    from ..core.config import (USER_HOME, WORKSPACE, command_confirm_mode,
+                               file_access_mode, freedom_mode)
+    shot = load_json(DATA_DIR / "last_screenshot.json", {})
+    try:
+        from ..core.takeover import takeover_state
+        takeover = takeover_state()
+    except Exception:
+        takeover = {}
+    try:
+        from ..tools.desktop import mouse_position
+        pos = mouse_position()
+        if pos:
+            takeover["mouse"] = pos
+    except Exception:
+        pass
+    return {
+        "freedom": freedom_mode(cfg),
+        "file_access": file_access_mode(cfg),
+        "command_confirm": command_confirm_mode(cfg),
+        "user_home": str(USER_HOME),
+        "workspace": str(WORKSPACE),
+        "actions": recent_computer_actions(50),
+        "last_screenshot": shot if isinstance(shot, dict) else {},
+        "takeover": takeover,
+    }
+
+
+def _update_status(refresh=True):
+    """当前版本 + 新版提示（结果缓存 6 小时，过期后台刷新不阻塞页面）。"""
+    import time as _time
+    cache_file = DATA_DIR / "update_check.json"
+    cache = load_json(cache_file, {})
+    if not isinstance(cache, dict):
+        cache = {}
+    fresh = _time.time() - float(cache.get("checked_at") or 0) < 6 * 3600
+    if refresh and not fresh:
+        def _refresh():
+            try:
+                from ..core.updater import check_update
+                result = check_update(timeout=10)
+                result["checked_at"] = _time.time()
+                save_json(cache_file, result)
+            except Exception:
+                pass
+        threading.Thread(target=_refresh, daemon=True).start()
+    return {
+        "current": VERSION,
+        "latest": cache.get("latest") or "",
+        "has_update": bool(cache.get("has_update")),
+        "notes": cache.get("notes") or "",
+        "error": cache.get("error") or "",
+        "checked_at": cache.get("checked_at") or 0,
+        "repo": "https://github.com/aolizhangguan-boop/olaagent",
+    }
+
+
+def _tasks_status():
+    try:
+        from ..core.tasks import tasks_summary
+        summary = tasks_summary()
+        try:
+            from ..core.loop import pending_questions
+            summary["questions"] = pending_questions()
+        except Exception:
+            summary["questions"] = []
+        return summary
+    except Exception as e:
+        return {"ok": False, "subagents": [], "goals": [], "agents": [],
+                "error": str(e)}
+
+
+def _automation_status():
+    try:
+        from ..core.automation import automation_summary
+        return automation_summary()
+    except Exception as e:
+        return {"cron": [], "watchers": [], "webhooks": [], "hooks": {},
+                "runs": [], "error": str(e)}
+
+
+def _security_status(cfg):
+    try:
+        from ..core.security import security_audit
+        return security_audit(cfg)
+    except Exception as e:
+        return {"ok": False, "checks": [], "error": str(e)}
+
+
+def _models_payload(cfg=None):
+    cfg = cfg or load_config()
+    prov = provider_by_id(cfg.get("provider"))
+    from ..core.config import mask_secret
+    fallbacks = []
+    try:
+        from ..core.brain import load_fallbacks
+        fallbacks = load_fallbacks()
+    except Exception:
+        fallbacks = []
+    return {
+        "ok": True,
+        "current": {
+            "provider": prov["id"], "provider_label": prov["label"],
+            "model": cfg.get("model", ""), "base_url": cfg.get("base_url", ""),
+            "has_key": bool(cfg.get("api_key")),
+            "api_key_masked": mask_secret(cfg.get("api_key") or ""),
+            "need_key": bool(prov.get("need_key")),
+        },
+        "providers": [{
+            "id": item["id"], "label": item["label"],
+            "group": item.get("group", ""), "base_url": item.get("base_url", ""),
+            "need_key": bool(item.get("need_key")),
+            "models": item.get("models", []),
+            "default_model": item.get("default_model", ""),
+        } for item in PROVIDERS],
+        "fallbacks": fallbacks,
     }
 
 
@@ -84,7 +209,7 @@ _CHANNEL_DETAIL_DEFS = [
     ("telegram", "Telegram 机器人", [("telegram_bot_token",)],
      "还没填 Telegram 机器人 Token，填了就能在 Telegram 里聊天"),
     ("discord", "Discord", [("discord_webhook",), ("discord_bot_token",)],
-     "还没填 Discord 频道 webhook，填了 ola 就能往频道发消息（Bot 接收预留）"),
+     "还没填 Discord webhook 或 Bot Token；Bot Token 可长连接接收，webhook 可发送"),
     ("wecom", "企业微信",
      [("wecom_webhook",), ("wecom_corp_id", "wecom_corp_secret")],
      "还没填企业微信群 webhook，填了 ola 就能往群里发消息"),
@@ -92,9 +217,9 @@ _CHANNEL_DETAIL_DEFS = [
      [("dingtalk_webhook",), ("dingtalk_app_key", "dingtalk_app_secret")],
      "还没填钉钉群 webhook，填了 ola 就能往群里发消息"),
     ("whatsapp", "WhatsApp", [("whatsapp_token",)],
-     "还没填 WhatsApp Token；这是预留通道，需 Business 账号与审核"),
+     "WhatsApp 需 Business 账号、号码与模板审核；替代方案：飞书/企业微信/Telegram"),
     ("wechat", "微信", [("wechat_app_id", "wechat_app_secret")],
-     "还没填微信 AppID 和 Secret；这是预留通道，需公众号/企业微信资质与审核"),
+     "个人微信无官方机器人接口；替代方案：飞书/企业微信/Telegram"),
 ]
 
 
@@ -283,6 +408,53 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return {}
 
+
+    def _stream_chat(self, path, body):
+        """NDJSON 真流式：delta/tool/approval/done/error 逐行推送。"""
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+
+        def emit(event):
+            try:
+                self.wfile.write((json.dumps(event, ensure_ascii=False)
+                                  + "\n").encode("utf-8"))
+                self.wfile.flush()
+            except Exception:
+                pass
+
+        try:
+            if path == "/api/chat/stream":
+                message = str(body.get("message", "")).strip()
+                image = str(body.get("image", "")).strip() or None
+                if not message and not image:
+                    emit({"type": "error", "reply": "你还没说话呢。"})
+                    return
+                result = start_chat(str(body.get("session_id", "")),
+                                    message, image=image, on_event=emit)
+            else:
+                result = resolve_approval(
+                    str(body.get("approval_id", "")),
+                    bool(body.get("approved")), on_event=emit,
+                    scope=str(body.get("scope") or "once"))
+            if result.get("status") == "approval":
+                emit({"type": "approval",
+                      "approval_id": result.get("approval_id", ""),
+                      "command": result.get("command", ""),
+                      "session_id": result.get("session_id", ""),
+                      "tool_events": result.get("tool_events", [])})
+            elif result.get("status") == "error":
+                emit({"type": "error", "reply": result.get("reply", ""),
+                      "session_id": result.get("session_id", "")})
+            else:
+                emit({"type": "done", "status": result.get("status", "ok"),
+                      "session_id": result.get("session_id", ""),
+                      "reply": result.get("reply", ""),
+                      "tool_events": result.get("tool_events", [])})
+        except Exception as e:
+            emit({"type": "error", "reply": "流式对话失败：%s" % e})
+
     def do_GET(self):
         parsed = urlparse(self.path)
         path = parsed.path
@@ -300,14 +472,32 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/settings":
             self.send_json(public_settings(load_config()))
         elif path == "/api/sessions":
-            sessions = load_sessions()
-            items = [
-                {"id": s["id"], "title": s.get("title", "新对话"),
-                 "created_at": s.get("created_at", 0), "count": len(s.get("messages", []))}
-                for s in sessions.values()
-            ]
-            items.sort(key=lambda x: x["created_at"], reverse=True)
-            self.send_json({"sessions": items})
+            qs = parse_qs(parsed.query)
+            query = (qs.get("q") or [""])[0]
+            group = (qs.get("group") or [None])[0]
+            archived_raw = (qs.get("archived") or [""])[0]
+            archived = None if archived_raw in ("", "all") else \
+                archived_raw in ("1", "true", "yes")
+            from ..core.sessions import search_sessions, session_groups
+            self.send_json({
+                "ok": True,
+                "sessions": list_sessions(query, group=group,
+                                          archived=archived),
+                "groups": session_groups(),
+                "search_hits": search_sessions(query) if query else [],
+            })
+        elif path == "/api/models":
+            self.send_json(_models_payload())
+        elif path == "/api/tasks":
+            summary = _tasks_status()
+            summary["automations"] = _automation_status()
+            summary["ok"] = True
+            summary["tasks"] = dict(summary)
+            self.send_json(summary)
+        elif path == "/api/memory/search":
+            query = (parse_qs(parsed.query).get("q") or [""])[0]
+            from ..core.memory_search import search_memory
+            self.send_json({"ok": True, "results": search_memory(query)})
         elif path == "/api/session":
             sid = (parse_qs(parsed.query).get("id") or [""])[0]
             sess = load_sessions().get(sid)
@@ -321,6 +511,45 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/learning":
             from ..core import learning
             self.send_json(learning.learning_status())
+        elif path == "/api/computer":
+            self.send_json({"ok": True, "computer": _computer_status(load_config()),
+                            "update": _update_status(), "version": VERSION})
+        elif path == "/api/computer/screenshot":
+            import base64 as _b64
+            import time as _time
+            query = parse_qs(parsed.query)
+            if (query.get("refresh") or [""])[0] in ("1", "true"):
+                shot0 = load_json(DATA_DIR / "last_screenshot.json", {})
+                last_ts = float(shot0.get("ts") or 0) if isinstance(shot0, dict) else 0
+                if _time.time() - last_ts > 1.0:
+                    try:
+                        from ..tools.desktop import capture_screen
+                        capture_screen(max_width=1280, live=True)
+                    except Exception:
+                        pass
+            shot = load_json(DATA_DIR / "last_screenshot.json", {})
+            shot_path = str(shot.get("path") or "") if isinstance(shot, dict) else ""
+            data_url = ""
+            try:
+                from pathlib import Path as _P
+                from ..core.config import WORKSPACE as _WS
+                sp = _P(shot_path)
+                if shot_path and sp.exists() and str(sp.resolve()).startswith(
+                        str(_WS.resolve())):
+                    data_url = "data:image/png;base64," + _b64.b64encode(
+                        sp.read_bytes()).decode()
+            except Exception:
+                data_url = ""
+            try:
+                from ..core.takeover import takeover_state
+                takeover = takeover_state()
+            except Exception:
+                takeover = {}
+            self.send_json({"ok": bool(data_url), "data_url": data_url,
+                            "path": shot_path, "takeover": takeover,
+                            "width": shot.get("width") if isinstance(shot, dict) else 0,
+                            "height": shot.get("height") if isinstance(shot, dict) else 0,
+                            "screen": shot.get("screen") if isinstance(shot, dict) else {}})
         elif path == "/api/market":
             query = (parse_qs(parsed.query).get("q") or [""])[0]
             try:
@@ -364,9 +593,171 @@ class Handler(BaseHTTPRequestHandler):
                 cfg["feishu_app_id"] = str(body["feishu_app_id"]).strip()
             if body.get("feishu_app_secret"):
                 cfg["feishu_app_secret"] = str(body["feishu_app_secret"]).strip()
+            # 客户端完整设置：自由度/语音/主题/桌面/通道凭证（只写不回显明文）
+            if body.get("freedom") in ("high", "medium", "low"):
+                from ..core.config import apply_freedom
+                apply_freedom(cfg, body["freedom"])
+            if body.get("file_access") in ("sandbox", "home", "full"):
+                cfg["file_access"] = body["file_access"]
+            if body.get("command_confirm") in ("always", "dangerous", "never"):
+                cfg["command_confirm"] = body["command_confirm"]
+            for key in ("tts_provider", "stt_base_url", "stt_model", "theme",
+                        "desktop_hotkey", "telegram_bot_token",
+                        "discord_bot_token", "discord_webhook",
+                        "wecom_webhook", "dingtalk_webhook",
+                        "dingtalk_secret", "feishu_verification_token",
+                        "feishu_encrypt_key"):
+                if body.get(key):
+                    cfg[key] = str(body[key]).strip()
+            if body.get("stt_api_key"):
+                cfg["stt_api_key"] = str(body["stt_api_key"]).strip()
+            if isinstance(body.get("desktop_autostart"), bool):
+                cfg["desktop_autostart"] = body["desktop_autostart"]
+            if isinstance(body.get("close_to_tray"), bool):
+                cfg["close_to_tray"] = body["close_to_tray"]
+            # 重型版设置：thinking/搜索/图像/TTS/出网（密钥只写不回显）
+            if body.get("thinking") in ("off", "low", "medium", "high", "auto"):
+                cfg["thinking"] = body["thinking"]
+            if body.get("search_provider") in (
+                    "duckduckgo", "brave", "tavily", "serpapi", "custom"):
+                cfg["search_provider"] = body["search_provider"]
+            for key in ("search_base_url", "image_base_url", "image_model",
+                        "image_size", "tts_base_url", "tts_model", "tts_voice"):
+                if body.get(key):
+                    cfg[key] = str(body[key]).strip()
+            for key in ("search_api_key", "image_api_key", "tts_api_key"):
+                if body.get(key):
+                    cfg[key] = str(body[key]).strip()
+            if body.get("egress_mode") in ("off", "allowlist"):
+                cfg["egress_mode"] = body["egress_mode"]
+            if isinstance(body.get("egress_allowlist"), list):
+                cfg["egress_allowlist"] = [
+                    str(x).strip() for x in body["egress_allowlist"] if str(x).strip()]
+            if isinstance(body.get("heavy_preset"), bool):
+                cfg["heavy_preset"] = body["heavy_preset"]
+            if body.get("fallback_model") is not None:
+                fallback = str(body.get("fallback_model") or "").strip()
+                if fallback:
+                    if ":" in fallback:
+                        f_provider, f_model = fallback.split(":", 1)
+                    else:
+                        f_provider, f_model = cfg.get("provider", ""), fallback
+                    f_prov = provider_by_id(f_provider)
+                    save_json(DATA_DIR / "models.json", {"fallbacks": [{
+                        "provider": f_prov["id"], "model": f_model.strip(),
+                        "base_url": f_prov.get("base_url", ""),
+                        "api_key": cfg.get("api_key", "")
+                        if f_prov["id"] == cfg.get("provider") else "",
+                    }]})
+                else:
+                    save_json(DATA_DIR / "models.json", {"fallbacks": []})
             with LOCK:
                 save_config(cfg)
             self.send_json(public_settings(cfg))
+        elif path == "/api/sessions/action":
+            from ..core.sessions import (archive_session, create_session,
+                                         delete_session, pin_session,
+                                         rename_session, session_groups,
+                                         set_session_group)
+            action = str(body.get("action") or "")
+            sid = str(body.get("id") or "")
+            if action == "create":
+                sess = create_session(str(body.get("title") or "新对话"),
+                                      group=str(body.get("group") or ""))
+                self.send_json({"ok": True, "session": {
+                    "id": sess["id"], "title": sess["title"],
+                    "created_at": sess["created_at"],
+                    "updated_at": sess["updated_at"], "count": 0,
+                    "preview": ""}, "sessions": list_sessions()})
+            elif action == "rename":
+                sess = rename_session(sid, str(body.get("title") or ""))
+                self.send_json({"ok": bool(sess),
+                                "message": "已重命名" if sess else "没找到这个对话",
+                                "sessions": list_sessions()})
+            elif action == "delete":
+                ok = delete_session(sid)
+                self.send_json({"ok": ok,
+                                "message": "已删除" if ok else "没找到这个对话",
+                                "sessions": list_sessions(),
+                                "groups": session_groups()})
+            elif action in ("group", "archive", "unarchive", "pin", "unpin"):
+                if action == "group":
+                    sess = set_session_group(sid, str(body.get("group") or ""))
+                    message = "已移动到分组" if sess else "没找到这个对话"
+                elif action in ("archive", "unarchive"):
+                    sess = archive_session(sid, action == "archive")
+                    message = "已归档" if action == "archive" else "已取消归档"
+                else:
+                    sess = pin_session(sid, action == "pin")
+                    message = "已置顶" if action == "pin" else "已取消置顶"
+                self.send_json({"ok": bool(sess),
+                                "message": message if sess else "没找到这个对话",
+                                "sessions": list_sessions(archived=None),
+                                "groups": session_groups()})
+            else:
+                self.send_json({"ok": False, "error": "未知会话动作"}, 400)
+        elif path == "/api/tasks/action":
+            from ..core.tasks import (cancel_subagent, collect_subagents,
+                                      create_goal, delete_goal,
+                                      spawn_subagent, update_goal)
+            action = str(body.get("action") or "")
+            try:
+                if action == "spawn":
+                    item = spawn_subagent(
+                        str(body.get("task") or body.get("message") or ""),
+                        title=str(body.get("title") or ""),
+                        agent_id=str(body.get("agent_id") or "main"),
+                        goal_id=str(body.get("goal_id") or ""),
+                        visibility=str(body.get("visibility") or "visible"),
+                        model=str(body.get("model") or ""),
+                        provider=str(body.get("provider") or ""),
+                        thinking=str(body.get("thinking") or ""))
+                    result = {"ok": True, "subagent": item,
+                              "message": "子代理已在后台开始干活"}
+                elif action == "collect":
+                    collect = collect_subagents(body.get("ids") or None)
+                    result = {"ok": True, "collect": collect,
+                              "message": collect["summary"]}
+                elif action == "cancel":
+                    item = cancel_subagent(str(body.get("id") or ""))
+                    result = {"ok": bool(item), "subagent": item,
+                              "message": "已请求取消" if item else "没找到子代理"}
+                elif action == "goal-create":
+                    item = create_goal(str(body.get("title") or ""),
+                                       str(body.get("note") or body.get("notes") or ""))
+                    result = {"ok": True, "goal": item, "message": "目标已创建"}
+                elif action == "goal-update":
+                    item = update_goal(
+                        str(body.get("id") or ""),
+                        title=body.get("title"), status=body.get("status"),
+                        progress=body.get("progress"), notes=body.get("note") or body.get("notes"))
+                    result = {"ok": bool(item), "goal": item,
+                              "message": "目标已更新" if item else "没找到目标"}
+                elif action == "goal-delete":
+                    ok = delete_goal(str(body.get("id") or ""))
+                    result = {"ok": ok,
+                              "message": "目标已删除" if ok else "没找到目标"}
+                else:
+                    result = {"ok": False, "error": "未知任务动作"}
+            except Exception as e:
+                result = {"ok": False, "error": str(e)}
+            summary = _tasks_status()
+            result.update({"subagents": summary.get("subagents", []),
+                           "goals": summary.get("goals", []),
+                           "board": summary.get("board", {}),
+                           "questions": summary.get("questions", []),
+                           "tasks": summary,
+                           "automations": _automation_status()})
+            self.send_json(result, 200 if result.get("ok") else 400)
+        elif path in ("/api/chat/stream", "/api/approve/stream"):
+            self._stream_chat(path, body)
+        elif path == "/api/update/apply":
+            from ..core.updater import self_update
+            result = self_update()
+            self.send_json({"ok": bool(result.get("ok")),
+                            "message": result.get("message", ""),
+                            "error": result.get("error", ""),
+                            "update": _update_status()})
         elif path == "/api/chat":
             message = str(body.get("message", "")).strip()
             image = str(body.get("image", "")).strip() or None
@@ -377,7 +768,9 @@ class Handler(BaseHTTPRequestHandler):
                                       message, image=image))
         elif path == "/api/approve":
             self.send_json(resolve_approval(
-                str(body.get("approval_id", "")), bool(body.get("approved"))))
+                str(body.get("approval_id", "")),
+                bool(body.get("approved", body.get("approve"))),
+                scope=str(body.get("scope") or "once")))
         elif path == "/channels/feishu/event":
             from .im import handle_feishu_event
             status, payload = handle_feishu_event(body)
@@ -416,6 +809,38 @@ class Handler(BaseHTTPRequestHandler):
                         else ("检查失败：" + result["error"]) if result.get("error") \
                         else "已是最新版本"
             self.send_json({"ok": True, "message": message})
+        elif path == "/api/computer":
+            from ..core.config import apply_freedom
+            cfg = load_config()
+            action = str(body.get("action") or "")
+            if action in ("pause", "resume", "stop"):
+                from ..core.takeover import (pause_takeover, resume_takeover,
+                                             stop_takeover)
+                state = {"pause": pause_takeover, "resume": resume_takeover,
+                         "stop": stop_takeover}[action]()
+                self.send_json({"ok": True, "computer": _computer_status(cfg),
+                                "takeover": state,
+                                "message": state.get("step", "")})
+                return
+            if body.get("freedom") in ("high", "medium", "low"):
+                apply_freedom(cfg, body["freedom"])
+            if body.get("file_access") in ("sandbox", "home", "full"):
+                cfg["file_access"] = body["file_access"]
+            if body.get("command_confirm") in ("always", "dangerous", "never"):
+                cfg["command_confirm"] = body["command_confirm"]
+            with LOCK:
+                save_config(cfg)
+            self.send_json({"ok": True, "computer": _computer_status(cfg),
+                            "message": "电脑操控权限已更新：自由度 %s，文件权限 %s，确认策略 %s"
+                                       % (cfg.get("freedom"), cfg.get("file_access"),
+                                          cfg.get("command_confirm"))})
+        elif path == "/api/update/check":
+            from ..core.updater import check_update
+            result = check_update(timeout=15)
+            import time as _time
+            result["checked_at"] = _time.time()
+            save_json(DATA_DIR / "update_check.json", result)
+            self.send_json({"ok": True, "update": _update_status()})
         elif path == "/api/market/install":
             with LOCK:
                 self.send_json(_market_install(body.get("kind"),
@@ -435,16 +860,10 @@ class Handler(BaseHTTPRequestHandler):
             save_json(DATA_DIR / "browser_state.json", state)
             self.send_json({"ok": True, "browser": state})
         elif path.startswith("/hooks/"):
+            from ..core.automation import handle_webhook
             name = path[len("/hooks/"):]
-            data = load_json(DATA_DIR / "webhooks.json", {"webhooks": [], "events": []})
-            known = [h.get("name") for h in data.get("webhooks", [])]
-            if name not in known:
-                self.send_json({"error": "unknown webhook"}, 404)
-                return
-            data.setdefault("events", []).append(
-                {"name": name, "body": body, "ts": __import__("time").time()})
-            save_json(DATA_DIR / "webhooks.json", data)
-            self.send_json({"ok": True, "webhook": name})
+            status, payload = handle_webhook(name, body, dict(self.headers))
+            self.send_json(payload, status)
         elif path == "/api/notifications/read":
             with LOCK:
                 notes = load_json(NOTIFICATIONS_FILE, [])

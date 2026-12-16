@@ -321,7 +321,7 @@ def main():
                             "lessons.json", [])
         check("纠错记入教训库", len(lessons) == 1, lessons)
         rc, out = run_py(home, ["memory", "search", "查时间"])
-        check("memory search 能搜经验", "[经验]" in out, out)
+        check("memory search 能搜经验", "[经验 " in out, out)
         rc, out = run_py(home, ["learn", "review"])
         check("learn review 看成果", "经验" in out and "教训" in out, out)
         log = read_json(home / "data" / "learning" / "log.json", [])

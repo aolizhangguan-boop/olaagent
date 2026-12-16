@@ -3,10 +3,11 @@
 import urllib.error
 import urllib.request
 
-from ..core.config import (CHANNELS, PROVIDER_GROUPS, PROVIDERS, VERSION,
-                           VERSION_CHANNELS, channel_label, ensure_dirs,
-                           load_config, provider_by_id, save_config,
-                           search_providers)
+from ..core.config import (CHANNELS, DATA_DIR, FREEDOM_MODES, PROVIDER_GROUPS,
+                           PROVIDERS, VERSION, VERSION_CHANNELS,
+                           apply_freedom, channel_label, ensure_dirs,
+                           freedom_mode, load_config, provider_by_id,
+                           save_config, save_json, search_providers)
 from .prompts import _ask, _ask_secret, _choose
 
 
@@ -200,6 +201,33 @@ def cmd_setup():
         if secret:
             cfg["feishu_app_secret"] = secret
         print("  说明：凭证先存本机；事件订阅地址 /channels/feishu/event，开通步骤见 docs/channels.md。")
+    if "telegram" in cfg["channels"]:
+        token = _ask_secret("  Telegram Bot Token（回车保留已有/跳过）：")
+        if token:
+            cfg["telegram_bot_token"] = token
+        print("  说明：服务启动后长轮询收发；陌生人先配对，白名单见 docs/channels.md。")
+    if "discord" in cfg["channels"]:
+        token = _ask_secret("  Discord Bot Token（回车保留已有/跳过；网关接收用）：")
+        if token:
+            cfg["discord_bot_token"] = token
+        hook = _ask("  Discord webhook 地址（回车保留已有/跳过；只发送可用）：")
+        if hook:
+            cfg["discord_webhook"] = hook
+        print("  说明：Bot 接收需在开发者后台开启 Message Content Intent。")
+    if "wecom" in cfg["channels"]:
+        hook = _ask("  企业微信群 webhook 地址（回车保留已有/跳过）：")
+        if hook:
+            cfg["wecom_webhook"] = hook
+    if "dingtalk" in cfg["channels"]:
+        hook = _ask("  钉钉群 webhook 地址（回车保留已有/跳过）：")
+        if hook:
+            cfg["dingtalk_webhook"] = hook
+        secret = _ask_secret("  钉钉加签 Secret（回车保留已有/跳过）：")
+        if secret:
+            cfg["dingtalk_secret"] = secret
+    if "whatsapp" in cfg["channels"] or "wechat" in cfg["channels"]:
+        print("  说明：WhatsApp 需 Business 账号与模板审核，个人微信无官方机器人接口；"
+              "日常双向聊天建议飞书/企业微信/Telegram。")
     print("  已选通道：%s" % "、".join(channel_label(c) for c in cfg["channels"]))
 
     # 第 5 步：版本通道
@@ -213,6 +241,101 @@ def cmd_setup():
     if name:
         cfg["name"] = name[:40]
 
+    # 第 7 步：自由度（能操作电脑到什么程度）
+    print("\n它能操作你的电脑：建文件夹、整理文件、运行命令、点鼠标打字。")
+    print("  危险操作（格式化/关机/删系统等）永远会先问你，所有操作都有记录可查。")
+    fdefault = [f["id"] for f in FREEDOM_MODES].index(freedom_mode(cfg)) + 1
+    fmode = FREEDOM_MODES[_choose("\n第 7 步：选自由度",
+                                  [f["label"] for f in FREEDOM_MODES], fdefault)]
+    apply_freedom(cfg, fmode["id"])
+
+
+    # 第 8 步：备用模型（主模型失败自动切换，可跳过）
+    fallback_raw = _ask("\n第 8 步：备用模型（可跳过；填 模型名 或 服务商id:模型名，如 deepseek:deepseek-chat）：")
+    fallback_label = "未设置（可之后在设置页补）"
+    if fallback_raw:
+        if ":" in fallback_raw:
+            f_provider, f_model = fallback_raw.split(":", 1)
+        else:
+            f_provider, f_model = cfg["provider"], fallback_raw
+        f_prov = provider_by_id(f_provider.strip())
+        save_json(DATA_DIR / "models.json", {"fallbacks": [{
+            "provider": f_prov["id"], "model": f_model.strip(),
+            "base_url": f_prov.get("base_url", ""),
+            "api_key": cfg.get("api_key", "")
+            if f_prov["id"] == cfg["provider"] else "",
+        }]})
+        fallback_label = "%s · %s" % (f_prov["label"], f_model.strip())
+        if f_prov["id"] != cfg["provider"]:
+            print("  提醒：备用服务商与主服务商不同，它的 Key 需在设置页或 models 命令里补。")
+
+    # 第 9 步：语音（默认浏览器朗读/识别，可配 Whisper 兼容 STT）
+    voice_idx = _choose("\n第 9 步：选语音方式", [
+        "浏览器自带朗读与语音输入（推荐，零配置）",
+        "配置 Whisper 兼容语音识别服务（STT）",
+        "先不用语音",
+    ], 1)
+    if voice_idx == 0:
+        cfg["tts_provider"] = "browser"
+    elif voice_idx == 1:
+        cfg["tts_provider"] = "browser"
+        stt_base = _ask("  STT 接口地址（如 https://api.openai.com/v1，回车跳过）：")
+        if stt_base:
+            cfg["stt_base_url"] = stt_base.rstrip("/")
+        stt_key = _ask_secret("  STT API Key（回车保留已有/跳过）：")
+        if stt_key:
+            cfg["stt_api_key"] = stt_key
+        stt_model = _ask("  STT 模型名（回车用 whisper-1）：")
+        cfg["stt_model"] = stt_model or cfg.get("stt_model") or "whisper-1"
+    else:
+        cfg["tts_provider"] = "off"
+
+    # 第 10 步：客户端外观与桌面集成（都可回车用默认）
+    theme_idx = _choose("\n第 10 步：选客户端主题", ["浅色（推荐）", "深色", "跟随系统"], 1)
+    cfg["theme"] = ("light", "dark", "system")[theme_idx]
+    hotkey = _ask("  桌面全局快捷键（回车用 %s）："
+                  % (cfg.get("desktop_hotkey") or "Alt+Space"))
+    if hotkey:
+        cfg["desktop_hotkey"] = hotkey
+    autostart = _ask("  开机自动启动桌面客户端吗？(y/N)：").lower()
+    cfg["desktop_autostart"] = autostart in ("y", "yes")
+
+    # 第 11 步：重型预设（装常用技能插件 + 搜索/thinking，装完即重型可用）
+    heavy_idx = _choose("\n第 11 步：要重型预设吗", [
+        "重型版（推荐）：装常用技能插件、联网搜索、thinking auto、子代理/自动化/看板全开",
+        "轻量版：只用基础功能，之后随时在市场装",
+    ], 1)
+    heavy_label = "轻量版"
+    if heavy_idx == 0:
+        cfg["heavy_preset"] = True
+        cfg["thinking"] = cfg.get("thinking") or "auto"
+        cfg["search_provider"] = cfg.get("search_provider") or "duckduckgo"
+        installed = []
+        try:
+            from ..core import ecosystem
+            for skill_id in ("daily-briefing", "english-coach",
+                             "file-organizer", "web-research",
+                             "writing-assistant", "code-assistant"):
+                entry = ecosystem.find_registry_entry("skills", skill_id)
+                if entry:
+                    ecosystem.install_skill_entry(entry)
+                    installed.append(entry.get("name") or skill_id)
+            for plugin_id in ("calculator", "notes", "todo", "weather",
+                              "calendar", "rss-reader", "web-title"):
+                entry = ecosystem.find_registry_entry("plugins", plugin_id)
+                if entry:
+                    ecosystem.install_plugin_entry(entry)
+                    installed.append(entry.get("name") or plugin_id)
+        except Exception as e:
+            print("  常用技能插件安装有几项没成（%s），之后在市场里补装。" % e)
+        heavy_label = "重型版（已装 %s）" % ("、".join(installed) or "常用技能插件")
+        if not fallback_raw:
+            print("  提醒：重型版建议配备用模型，之后在设置页补也可以。")
+        if len(cfg.get("channels") or []) <= 2:
+            print("  提醒：还没配飞书/Telegram 等通道，之后 channels add 向导可补。")
+    else:
+        cfg["heavy_preset"] = False
+
     save_config(cfg)
     print("\n" + "=" * 52)
     print("  配置好了！摘要：")
@@ -220,6 +343,19 @@ def cmd_setup():
     print("    大脑：%s · 模型 %s" % (prov["label"], cfg["model"]))
     print("    通道：%s" % "、".join(channel_label(c) for c in cfg["channels"]))
     print("    版本通道：%s（当前版本 v%s）" % (vc["label"].split("（")[0], VERSION))
+    print("    自由度：%s（文件权限 %s，确认策略 %s）"
+          % (fmode["label"].split("：")[0], cfg["file_access"],
+             cfg["command_confirm"]))
+    print("    备用模型：%s" % fallback_label)
+    print("    语音：%s%s" % (cfg.get("tts_provider", "browser"),
+          " + STT " + cfg.get("stt_base_url", "") if cfg.get("stt_base_url") else ""))
+    print("    凭证：已用本机密钥派生加密保存，界面只显示掩码")
+    print("    预设：%s；联网搜索 %s；thinking %s" % (
+        heavy_label, cfg.get("search_provider", "duckduckgo"),
+        cfg.get("thinking", "auto")))
+    print("    客户端：主题 %s，快捷键 %s，开机自启 %s" % (
+        cfg.get("theme", "light"), cfg.get("desktop_hotkey", "Alt+Space"),
+        "开" if cfg.get("desktop_autostart") else "关"))
     print("  下一步：")
     print("    olaagent start   打开聊天窗口")
     print("    olaagent chat    在终端里聊天")

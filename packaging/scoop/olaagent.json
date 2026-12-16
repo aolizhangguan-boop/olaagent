@@ -6,7 +6,7 @@
   "checkver": {
     "github": "https://github.com/aolizhangguan-boop/olaagent"
   },
-  "description": "属于你自己的智能体（浅蓝猫头鹰）：Python/Node 双运行时，终端+网页仪表盘+桌面三窗口，支持 MCP",
+  "description": "属于你自己的智能体（白底黑图小女孩面对笔记本）：Python/Node 双运行时，终端+网页仪表盘+桌面三窗口，支持 MCP",
   "hash": "0000000000000000000000000000000000000000000000000000000000000000",
   "homepage": "https://github.com/aolizhangguan-boop/olaagent",
   "installer": {
@@ -48,6 +48,6 @@
     "Node.js": "nodejs-lts",
     "Python": "python"
   },
-  "url": "https://github.com/aolizhangguan-boop/olaagent/releases/download/v12.16.0.1/olaagent-12.16.0.1.zip",
-  "version": "12.16.0.1"
+  "url": "https://github.com/aolizhangguan-boop/olaagent/releases/download/v12.16.0.2/olaagent-12.16.0.2.zip",
+  "version": "12.16.0.2"
 }

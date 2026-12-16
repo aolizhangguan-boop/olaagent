@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""大脑调用：按服务商协议发请求，统一返回 OpenAI 风格消息。
+"""大脑调用：按服务商协议发请求，统一返回 OpenAI 风格消息；支持真流式。
 
 协议：openai/ollama 走 /chat/completions；anthropic 走原生
 /v1/messages；gemini 走原生 :generateContent；cloud（Bedrock/Vertex）
@@ -64,6 +64,60 @@ def _record(cfg, usage):
         pass
 
 
+
+def _iter_sse_json(url, payload, headers):
+    """POST 后逐行读 SSE，yield JSON 对象；非 SSE 的 JSON 也兼容。"""
+    headers = dict(headers)
+    headers["Content-Type"] = "application/json"
+    headers["Accept"] = "text/event-stream"
+    req = urllib.request.Request(
+        url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            for raw in resp:
+                line = raw.decode("utf-8", errors="replace").strip()
+                if not line or line.startswith(":") or line.startswith("event:"):
+                    continue
+                if line.startswith("data:"):
+                    line = line[5:].strip()
+                if line == "[DONE]":
+                    break
+                try:
+                    yield json.loads(line)
+                except Exception:
+                    continue
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", errors="replace")[:500]
+        raise LLMError(friendly_http(e.code)
+                       + ("（原始信息：%s）" % body[:200] if body else ""))
+    except urllib.error.URLError as e:
+        raise LLMError(friendly_network(e.reason))
+    except LLMError:
+        raise
+    except Exception as e:
+        raise LLMError("调用大脑时出错：%s" % e)
+
+
+THINKING_LEVELS = ("off", "low", "medium", "high", "auto")
+
+
+def thinking_level(cfg):
+    level = str((cfg or {}).get("thinking") or "auto").strip().lower()
+    return level if level in THINKING_LEVELS else "auto"
+
+
+def thinking_params(cfg):
+    """thinking 档位 -> 温度/输出上限/推理强度（各协议按需取用）。"""
+    return {
+        "off": {"temperature": 0.7, "max_tokens": 2048, "effort": None},
+        "low": {"temperature": 0.5, "max_tokens": 4096, "effort": "low"},
+        "medium": {"temperature": 0.4, "max_tokens": 8192, "effort": "medium"},
+        "high": {"temperature": 0.2, "max_tokens": 16384, "effort": "high"},
+        "auto": {"temperature": 0.7, "max_tokens": 4096, "effort": None},
+    }[thinking_level(cfg)]
+
+
 # ---------- OpenAI 兼容（含 Ollama /v1） ----------
 def _call_openai(cfg, messages):
     base = (cfg.get("base_url") or "https://api.deepseek.com").rstrip("/")
@@ -73,8 +127,11 @@ def _call_openai(cfg, messages):
         "messages": messages,
         "tools": tool_definitions(cfg),
         "tool_choice": "auto",
-        "temperature": 0.7,
+        "temperature": thinking_params(cfg)["temperature"],
     }
+    _effort = thinking_params(cfg)["effort"]
+    if _effort:
+        payload["reasoning_effort"] = _effort
     headers = {}
     key = _api_key_for(cfg)
     if key:
@@ -150,13 +207,20 @@ def build_anthropic_payload(cfg, messages):
                       "description": func.get("description", ""),
                       "input_schema": func.get("parameters")
                       or {"type": "object", "properties": {}}})
+    _think = thinking_params(cfg)
     payload = {
         "model": cfg.get("model") or "claude-sonnet-4-5",
-        "max_tokens": 4096,
+        "max_tokens": _think["max_tokens"],
         "messages": converted,
         "tools": tools,
-        "temperature": 0.7,
+        "temperature": _think["temperature"],
     }
+    if _think["effort"] in ("medium", "high"):
+        payload["thinking"] = {
+            "type": "enabled",
+            "budget_tokens": 4096 if _think["effort"] == "medium" else 10240,
+        }
+        payload["temperature"] = 1.0  # Anthropic 开 thinking 时要求温度 1
     if system_parts:
         payload["system"] = "\n".join(system_parts)
     return payload
@@ -284,7 +348,10 @@ def build_gemini_payload(cfg, messages):
     payload = {
         "contents": contents,
         "tools": [{"functionDeclarations": declarations}],
-        "generationConfig": {"temperature": 0.7},
+        "generationConfig": {
+            "temperature": thinking_params(cfg)["temperature"],
+            "maxOutputTokens": thinking_params(cfg)["max_tokens"],
+        },
     }
     if system_parts:
         payload["systemInstruction"] = {
@@ -331,6 +398,181 @@ def _call_gemini(cfg, messages):
         raise LLMError("大脑返回的内容看不懂：%s"
                        % json.dumps(data, ensure_ascii=False)[:500])
     return parse_gemini_response(data)
+
+
+
+# ---------- 真流式（客户端逐字输出；工具调用照常累积） ----------
+def _call_openai_stream(cfg, messages, on_delta):
+    base = (cfg.get("base_url") or "https://api.deepseek.com").rstrip("/")
+    url = base if base.endswith("/chat/completions") else base + "/chat/completions"
+    payload = {
+        "model": cfg.get("model") or "deepseek-chat",
+        "messages": messages,
+        "tools": tool_definitions(cfg),
+        "tool_choice": "auto",
+        "temperature": thinking_params(cfg)["temperature"],
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
+    headers = {}
+    key = _api_key_for(cfg)
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    content_parts, tool_calls, usage = [], {}, None
+    saw_chunk = False
+    for data in _iter_sse_json(url, payload, headers):
+        saw_chunk = True
+        if data.get("usage"):
+            usage = data["usage"]
+        choices = data.get("choices") or []
+        if not choices:
+            # 有些兼容服务商忽略 stream 直接回完整 JSON。
+            try:
+                msg = choices[0]["message"]
+            except Exception:
+                msg = None
+            if msg:
+                if msg.get("content"):
+                    on_delta(msg["content"])
+                return msg
+            continue
+        delta = choices[0].get("delta") or choices[0].get("message") or {}
+        text = delta.get("content") or ""
+        if text:
+            content_parts.append(text)
+            on_delta(text)
+        for tc in delta.get("tool_calls") or []:
+            idx = tc.get("index", len(tool_calls))
+            current = tool_calls.setdefault(idx, {
+                "id": tc.get("id") or "call_%s" % idx,
+                "type": "function",
+                "function": {"name": "", "arguments": ""},
+            })
+            if tc.get("id"):
+                current["id"] = tc["id"]
+            func = tc.get("function") or {}
+            if func.get("name"):
+                current["function"]["name"] += func["name"]
+            if func.get("arguments"):
+                current["function"]["arguments"] += func["arguments"]
+    if not saw_chunk:
+        raise LLMError("大脑流式接口没有返回内容。")
+    _record(cfg, usage)
+    message = {"role": "assistant", "content": "".join(content_parts)}
+    if tool_calls:
+        message["tool_calls"] = [tool_calls[k] for k in sorted(tool_calls)]
+    return message
+
+
+def _call_anthropic_stream(cfg, messages, on_delta):
+    base = (cfg.get("base_url") or "https://api.anthropic.com").rstrip("/")
+    if base.endswith("/v1"):
+        base = base[:-3]
+    payload = build_anthropic_payload(cfg, messages)
+    payload["stream"] = True
+    headers = {"x-api-key": _api_key_for(cfg),
+               "anthropic-version": "2023-06-01"}
+    content_parts, blocks, usage = [], {}, {}
+    saw_chunk = False
+    for data in _iter_sse_json(base + "/v1/messages", payload, headers):
+        saw_chunk = True
+        kind = data.get("type")
+        if kind == "message_start":
+            usage.update((data.get("message") or {}).get("usage") or {})
+        elif kind == "content_block_start":
+            block = data.get("content_block") or {}
+            blocks[data.get("index", len(blocks))] = {
+                "type": block.get("type"), "id": block.get("id"),
+                "name": block.get("name", ""), "text": block.get("text", ""),
+                "arguments": "",
+            }
+            if block.get("type") == "text" and block.get("text"):
+                content_parts.append(block["text"])
+                on_delta(block["text"])
+        elif kind == "content_block_delta":
+            idx = data.get("index", 0)
+            block = blocks.setdefault(idx, {"type": "text", "text": "",
+                                            "arguments": ""})
+            delta = data.get("delta") or {}
+            if delta.get("type") == "text_delta" and delta.get("text"):
+                block["text"] = block.get("text", "") + delta["text"]
+                content_parts.append(delta["text"])
+                on_delta(delta["text"])
+            elif delta.get("type") == "input_json_delta":
+                block["arguments"] = block.get("arguments", "") + \
+                    str(delta.get("partial_json") or "")
+        elif kind == "message_delta":
+            usage.update(data.get("usage") or {})
+        elif kind == "error":
+            raise LLMError("大脑流式接口出错：%s" % json.dumps(
+                data.get("error") or data, ensure_ascii=False)[:300])
+    if not saw_chunk:
+        raise LLMError("大脑流式接口没有返回内容。")
+    _record(cfg, {"prompt_tokens": usage.get("input_tokens", 0),
+                  "completion_tokens": usage.get("output_tokens", 0)})
+    message = {"role": "assistant", "content": "".join(content_parts)}
+    tool_calls = []
+    for idx in sorted(blocks):
+        block = blocks[idx]
+        if block.get("type") == "tool_use":
+            tool_calls.append({
+                "id": block.get("id") or "call_%s" % idx,
+                "type": "function",
+                "function": {"name": block.get("name", ""),
+                             "arguments": block.get("arguments") or "{}"},
+            })
+    if tool_calls:
+        message["tool_calls"] = tool_calls
+    return message
+
+
+def _call_gemini_stream(cfg, messages, on_delta):
+    base = (cfg.get("base_url")
+            or "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
+    if base.endswith("/openai"):
+        base = base[:-7]
+    model = cfg.get("model") or "gemini-2.5-flash"
+    url = "%s/models/%s:streamGenerateContent?alt=sse" % (base, model)
+    headers = {"x-goog-api-key": _api_key_for(cfg)}
+    content_parts, tool_calls, usage = [], [], {}
+    saw_chunk = False
+    for data in _iter_sse_json(url, build_gemini_payload(cfg, messages), headers):
+        saw_chunk = True
+        usage = data.get("usageMetadata") or usage
+        candidates = data.get("candidates") or []
+        parts = ((candidates[0].get("content") or {}).get("parts")
+                 if candidates else []) or []
+        for part in parts:
+            if part.get("text"):
+                content_parts.append(part["text"])
+                on_delta(part["text"])
+            elif part.get("functionCall"):
+                call = part["functionCall"] or {}
+                tool_calls.append({
+                    "id": "call_%d" % len(tool_calls), "type": "function",
+                    "function": {"name": call.get("name", ""),
+                                 "arguments": json.dumps(
+                                     call.get("args") or {},
+                                     ensure_ascii=False)}})
+    if not saw_chunk:
+        raise LLMError("大脑流式接口没有返回内容。")
+    _record(cfg, {"prompt_tokens": usage.get("promptTokenCount", 0),
+                  "completion_tokens": usage.get("candidatesTokenCount", 0)})
+    message = {"role": "assistant", "content": "".join(content_parts)}
+    if tool_calls:
+        message["tool_calls"] = tool_calls
+    return message
+
+
+def _call_once_stream(cfg, messages, on_delta):
+    protocol = provider_protocol(cfg)
+    if protocol == "anthropic":
+        return _call_anthropic_stream(cfg, messages, on_delta)
+    if protocol == "gemini":
+        return _call_gemini_stream(cfg, messages, on_delta)
+    if protocol == "cloud":
+        return _call_once(cfg, messages)
+    return _call_openai_stream(cfg, messages, on_delta)
 
 
 def _call_once(cfg, messages):
@@ -404,6 +646,35 @@ def call_llm(cfg, messages):
             return _call_once(attempt, messages)
         except LLMError as e:
             last_error = e
+            continue
+    if len(chain) > 1:
+        raise LLMError("主模型和 %d 个备用模型都失败了。最后的错误：%s"
+                       % (len(chain) - 1, last_error))
+    raise last_error
+
+
+def call_llm_stream(cfg, messages, on_delta):
+    """真流式调用：on_delta(text) 逐段回调；备用链只在尚未输出时切换。"""
+    primary = dict(cfg)
+    primary["model"] = resolve_model_name(cfg.get("model") or "")
+    if not primary.get("api_key"):
+        primary["api_key"] = _api_key_for(primary)
+    chain = [primary] + _fallback_configs(cfg)
+    last_error = None
+    for attempt in chain:
+        emitted = {"value": False}
+
+        def _emit(text, _emitted=emitted):
+            if text:
+                _emitted["value"] = True
+                on_delta(text)
+
+        try:
+            return _call_once_stream(attempt, messages, _emit)
+        except LLMError as e:
+            last_error = e
+            if emitted["value"]:
+                raise
             continue
     if len(chain) > 1:
         raise LLMError("主模型和 %d 个备用模型都失败了。最后的错误：%s"

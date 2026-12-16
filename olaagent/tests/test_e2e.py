@@ -48,6 +48,9 @@ class MockBrain(BaseHTTPRequestHandler):
                 tool_call("c1", "write_file", {"path": "hello.txt", "content": "你好，我是 ola。"}),
                 tool_call("c2", "remember", {"content": "用户测试时说他喜欢喝咖啡"}),
             ]}
+        elif "危险命令测试" in last_user:
+            msg = {"role": "assistant", "content": "", "tool_calls": [
+                tool_call("c1", "run_command", {"command": "shutdown /s"})]}
         elif "命令测试" in last_user:
             msg = {"role": "assistant", "content": "", "tool_calls": [
                 tool_call("c1", "run_command", {"command": "echo hello-ola"})]}
@@ -101,7 +104,7 @@ def main():
     proc = start_app(home)
     try:
         page = http("/")
-        check("页面冒烟：标题 olaagent + 猫头鹰 logo + 浅蓝", "olaagent" in page and "data:image/png;base64" in page and "#5aa9f5" in page)
+        check("页面冒烟：标题 olaagent + 新版 logo + 浅蓝", "olaagent" in page and "data:image/png;base64" in page and "#5aa9f5" in page)
         check("页面无绿色系配色", "green" not in page.lower() and "#2e7d32" not in page)
 
         s = http("/api/settings")
@@ -130,13 +133,14 @@ def main():
         check("工具结果回喂模型", "已写入文件" in r["reply"] and "长期记忆" in r["reply"], r)
 
         r = http("/api/chat", {"session_id": sid, "message": "命令测试"})
-        check("命令先弹窗确认（pending）", r["status"] == "pending_approval" and r["command"] == "echo hello-ola", r)
-        r = http("/api/approve", {"approval_id": r["approval_id"], "approved": True})
-        check("批准后命令真执行", r["status"] == "done" and "hello-ola" in r["reply"], r)
+        check("高自由普通命令直接执行不弹窗",
+              r["status"] == "done" and "hello-ola" in r["reply"], r)
 
-        r = http("/api/chat", {"session_id": sid, "message": "命令测试"})
+        r = http("/api/chat", {"session_id": sid, "message": "危险命令测试"})
+        check("危险命令先弹窗确认（pending）",
+              r["status"] == "pending_approval" and r["command"] == "shutdown /s", r)
         r = http("/api/approve", {"approval_id": r["approval_id"], "approved": False})
-        check("拒绝后不执行且拒绝结果回喂", "拒绝" in r["reply"] and "hello-ola" not in r["reply"].split("工具结果：")[-1], r)
+        check("拒绝后不执行且拒绝结果回喂", "拒绝" in r["reply"], r)
 
         r = http("/api/chat", {"session_id": sid, "message": "穿越测试"})
         check("路径穿越被沙箱拦截", "拦截" in r["reply"] and "长期记忆" not in r["reply"], r)
