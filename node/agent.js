@@ -63,8 +63,8 @@ const MAX_STEPS = 30; // 自主多步任务：自己规划连续执行，最多 
 function readVersion() {
   try {
     const v = fs.readFileSync(path.join(APP_HOME, "VERSION"), "utf8").trim();
-    return v || "12.16.0.7";
-  } catch (_) { return "12.16.0.7"; }
+    return v || "12.16.0.8";
+  } catch (_) { return "12.16.0.8"; }
 }
 const VERSION = readVersion();
 
@@ -1697,6 +1697,8 @@ function learningStatus() {
   return { enabled: learningEnabled(),
     experience_count: loadListFile(EXPERIENCE_FILE).length,
     lesson_count: loadListFile(LESSONS_FILE).length,
+    experiences: loadListFile(EXPERIENCE_FILE).slice(-50).reverse(),
+    lessons: loadListFile(LESSONS_FILE).slice(-50).reverse(),
     self_skills: selfSkills(), recent: learningLog(20),
     upgrade: loadJson(UPGRADE_FILE, {}) };
 }
@@ -3144,6 +3146,72 @@ async function automationTick(now) {
     if (record) records.push(record);
   }
   return records;
+}
+
+function automationAction(body) {
+  const action = String((body && body.action) || "");
+  const ident = String((body && body.id) || "");
+  try {
+    if (action.startsWith("cron-")) {
+      const data = loadCronData();
+      data.jobs = data.jobs || [];
+      if (action === "cron-create") {
+        const text = String(body.text || "").trim();
+        if (!text) return { ok: false, error: "任务内容不能为空" };
+        const expr = String(body.expr || "").trim() || null;
+        if (expr) parseCronExpression(expr);
+        const every = body.every_minutes ? Number(body.every_minutes) : null;
+        const at = String(body.at || "").trim() || null;
+        if (!expr && !every && !at)
+          return { ok: false, error: "要填 cron 表达式、间隔分钟或每天时间" };
+        const message = String(body.message || "").trim() || null;
+        const job = { id: crypto.randomBytes(4).toString("hex"), text,
+          expr, expression: expr, every_minutes: every, at, message,
+          action_type: message ? "message" : "notify",
+          action: message || text, enabled: true,
+          created_at: Date.now() / 1000, last_run: null };
+        data.jobs.push(job); saveJson(CRON_FILE, data);
+        return { ok: true, job, message: "定时任务已添加" };
+      }
+      const job = data.jobs.find(j => String(j.id) === ident);
+      if (!job) return { ok: false, error: "没找到这个定时任务" };
+      if (action === "cron-toggle") {
+        job.enabled = body.enabled != null ? !!body.enabled : !job.enabled;
+        saveJson(CRON_FILE, data);
+        return { ok: true, job, message: job.enabled ? "已开启" : "已关闭" };
+      }
+      if (action === "cron-delete") {
+        data.jobs = data.jobs.filter(j => String(j.id) !== ident);
+        saveJson(CRON_FILE, data);
+        return { ok: true, message: "定时任务已删除" };
+      }
+    }
+    if (action === "watcher-delete") {
+      const ok = removeWatcher(ident);
+      return { ok: !!ok, message: ok ? "监听已删除" : "没找到这个监听" };
+    }
+    if (action.startsWith("reminder-")) {
+      let reminders = loadJson(REMINDERS_FILE, []);
+      if (!Array.isArray(reminders)) reminders = [];
+      if (action === "reminder-create") {
+        const text = String(body.text || "").trim();
+        const due = Number(body.due_at || 0);
+        if (!text || !due) return { ok: false, error: "提醒内容和时间都要填" };
+        const item = { id: crypto.randomBytes(4).toString("hex"), text,
+          due_at: due, fired: false, created_at: Date.now() / 1000 };
+        reminders.push(item); saveJson(REMINDERS_FILE, reminders);
+        return { ok: true, reminder: item, message: "提醒已添加" };
+      }
+      if (action === "reminder-delete") {
+        const before = reminders.length;
+        reminders = reminders.filter(r => String(r.id) !== ident);
+        saveJson(REMINDERS_FILE, reminders);
+        return { ok: reminders.length !== before,
+          message: reminders.length !== before ? "提醒已删除" : "没找到这个提醒" };
+      }
+    }
+    return { ok: false, error: "未知自动任务动作" };
+  } catch (e) { return { ok: false, error: e.message || String(e) }; }
 }
 function automationSummary() {
   const cron = loadCronData();
@@ -9378,6 +9446,13 @@ function serve() {
       catch (e) { sendJson(res, { ok: false, error: e.message, skills: [], plugins: [] }); }
     } else if (req.method === "GET" && p === "/api/reminders") {
       sendJson(res, { reminders: loadJson(REMINDERS_FILE, []) });
+    } else if (req.method === "GET" && p === "/api/automation") {
+      const payload = automationSummary();
+      payload.ok = !payload.error;
+      payload.reminders = loadJson(REMINDERS_FILE, []);
+      sendJson(res, payload);
+    } else if (req.method === "POST" && p === "/api/automation/action") {
+      readBody(body => sendJson(res, automationAction(body)));
     } else if (req.method === "POST" && p === "/api/models/live") {
       readBody(async body => {
         const c = loadConfig();
@@ -13800,7 +13875,7 @@ module.exports = {
   parseCronField, parseCronExpression, cronMatches, nextCronRun,
   renderTemplate, runAction, runCronJob, cronDue, alertFailure,
   addWatcher, listWatchers, removeWatcher, checkWatcher,
-  triggerHooks, handleWebhook, automationTick, automationSummary,
+  triggerHooks, handleWebhook, automationTick, automationSummary, automationAction,
   normalizeFallback, loadFallbacks, fallbackConfigs,
   callLLM, callLLMStream, callLLMOnceStream, httpStreamLines, iterSseJson,
   createOpenAIStreamParser, createAnthropicStreamParser,

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""12.16.0.7 黑客主题控制台测试：左侧导航不为空/可点、原创命名、
+"""12.16.0.8 黑客主题控制台测试：左侧导航不为空/可点、原创命名、
 黑底蓝光默认主题、新 logo、能力库真数据（106 技能+30 插件）。"""
 import base64
 import re
@@ -23,11 +23,11 @@ html = (ROOT / "olaagent/olaagent/ui/index.html").read_text(encoding="utf-8")
 # ---- 左侧导航：真实内容、每项可点进对应页面 ----
 nav = re.search(r'<nav class="side-nav">(.*?)</nav>', html, re.S).group(1)
 for label, view in [("对话", "chat"), ("控制台", "status"), ("能力库", "market"),
-                    ("自动任务", "tasks"), ("学习中心", "learn"),
+                    ("自动任务", "automation"), ("学习中心", "learn"),
                     ("电脑接管", "computer"), ("任务看板", "tasks")]:
     check(f"导航「{label}」可点进 {view}",
           label in nav and f"showView('{view}')" in nav)
-check("导航有设置入口", "openSettings()" in nav)
+check("导航有设置入口", "showView('settings')" in nav)
 check("无重复双入口（插件/市场旧名已去）",
       ">插件<" not in nav and ">市场<" not in nav and "navPlugin" not in html)
 check("能力库徽章存在", 'id="marketBadge"' in nav)
@@ -155,8 +155,8 @@ check("能力库 106 技能", len(data["skills"]) == 106, len(data["skills"]))
 check("能力库 30 插件", len(data["plugins"]) == 30, len(data["plugins"]))
 
 # ---- 版本 ----
-check("版本 12.16.0.7",
-      (ROOT / "olaagent/VERSION").read_text().strip() == "12.16.0.7")
+check("版本 12.16.0.8",
+      (ROOT / "olaagent/VERSION").read_text().strip() == "12.16.0.8")
 
 
 # ---- 直角 + 思考面板 ----

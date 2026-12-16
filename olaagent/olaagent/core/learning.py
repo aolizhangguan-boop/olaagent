@@ -483,6 +483,8 @@ def learning_status():
         "enabled": learning_enabled(cfg),
         "experience_count": len(_load_list(EXPERIENCE_FILE)),
         "lesson_count": len(_load_list(LESSONS_FILE)),
+        "experiences": list(reversed(_load_list(EXPERIENCE_FILE)[-50:])),
+        "lessons": list(reversed(_load_list(LESSONS_FILE)[-50:])),
         "self_skills": self_skills(),
         "recent": learning_log(20),
         "upgrade": load_json(UPGRADE_FILE, {}),

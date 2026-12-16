@@ -418,6 +418,87 @@ def _transcribe(body):
         return {"ok": False, "error": "语音识别失败：%s" % e}
 
 
+def _automation_action(body):
+    """自动任务页真操作：cron 增删启停、提醒增删、watcher 删除。"""
+    import time as _time
+    import uuid as _uuid
+    from ..core.automation import (CRON_FILE, parse_cron_expression,
+                                   remove_watcher)
+    action = str(body.get("action") or "")
+    ident = str(body.get("id") or "")
+    try:
+        with LOCK:
+            if action.startswith("cron-"):
+                data = load_json(CRON_FILE, {"jobs": [], "runs": []})
+                if not isinstance(data, dict):
+                    data = {"jobs": [], "runs": []}
+                jobs = data.setdefault("jobs", [])
+                if action == "cron-create":
+                    text = str(body.get("text") or "").strip()
+                    if not text:
+                        return {"ok": False, "error": "任务内容不能为空"}
+                    expr = str(body.get("expr") or "").strip() or None
+                    if expr:
+                        parse_cron_expression(expr)
+                    every = body.get("every_minutes")
+                    at = str(body.get("at") or "").strip() or None
+                    if not expr and not every and not at:
+                        return {"ok": False, "error": "要填 cron 表达式、间隔分钟或每天时间"}
+                    message = str(body.get("message") or "").strip() or None
+                    job = {"id": _uuid.uuid4().hex[:8], "text": text,
+                           "expr": expr, "expression": expr,
+                           "every_minutes": float(every) if every else None,
+                           "at": at, "message": message,
+                           "action_type": "message" if message else "notify",
+                           "action": message or text, "enabled": True,
+                           "created_at": _time.time(), "last_run": None}
+                    jobs.append(job)
+                    save_json(CRON_FILE, data)
+                    return {"ok": True, "job": job, "message": "定时任务已添加"}
+                job = next((j for j in jobs if str(j.get("id")) == ident), None)
+                if not job:
+                    return {"ok": False, "error": "没找到这个定时任务"}
+                if action == "cron-toggle":
+                    job["enabled"] = bool(body.get("enabled", not job.get("enabled")))
+                    save_json(CRON_FILE, data)
+                    return {"ok": True, "job": job,
+                            "message": "已开启" if job["enabled"] else "已关闭"}
+                if action == "cron-delete":
+                    data["jobs"] = [j for j in jobs if str(j.get("id")) != ident]
+                    save_json(CRON_FILE, data)
+                    return {"ok": True, "message": "定时任务已删除"}
+            if action == "watcher-delete":
+                ok = remove_watcher(ident)
+                return {"ok": bool(ok),
+                        "message": "监听已删除" if ok else "没找到这个监听"}
+            if action.startswith("reminder-"):
+                reminders = load_json(REMINDERS_FILE, [])
+                if not isinstance(reminders, list):
+                    reminders = []
+                if action == "reminder-create":
+                    text = str(body.get("text") or "").strip()
+                    due = float(body.get("due_at") or 0)
+                    if not text or not due:
+                        return {"ok": False, "error": "提醒内容和时间都要填"}
+                    item = {"id": _uuid.uuid4().hex[:8], "text": text,
+                            "due_at": due, "fired": False,
+                            "created_at": _time.time()}
+                    reminders.append(item)
+                    save_json(REMINDERS_FILE, reminders)
+                    return {"ok": True, "reminder": item, "message": "提醒已添加"}
+                if action == "reminder-delete":
+                    before = len(reminders)
+                    reminders = [r for r in reminders
+                                 if str(r.get("id")) != ident]
+                    save_json(REMINDERS_FILE, reminders)
+                    return {"ok": len(reminders) != before,
+                            "message": "提醒已删除" if len(reminders) != before
+                            else "没找到这个提醒"}
+        return {"ok": False, "error": "未知自动任务动作"}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass  # 不往窗口刷日志，更不会记录 Key
@@ -539,6 +620,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(_usage_summary())
         elif path == "/api/reminders":
             self.send_json({"reminders": load_json(REMINDERS_FILE, [])})
+        elif path == "/api/automation":
+            payload = _automation_status()
+            payload["ok"] = "error" not in payload
+            payload["reminders"] = load_json(REMINDERS_FILE, [])
+            self.send_json(payload)
         elif path == "/api/learning":
             from ..core import learning
             self.send_json(learning.learning_status())
@@ -961,6 +1047,8 @@ class Handler(BaseHTTPRequestHandler):
             name = path[len("/hooks/"):]
             status, payload = handle_webhook(name, body, dict(self.headers))
             self.send_json(payload, status)
+        elif path == "/api/automation/action":
+            self.send_json(_automation_action(body))
         elif path == "/api/notifications/read":
             with LOCK:
                 notes = load_json(NOTIFICATIONS_FILE, [])

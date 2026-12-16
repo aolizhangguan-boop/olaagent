@@ -522,6 +522,12 @@ code.cmd{display:block;background:var(--code-bg);border:1px solid var(--line);
   .mini-select{max-width:150px}
 }
 
+.sess-group-head{min-height:34px;cursor:pointer;position:relative;z-index:2}
+.sess-group-head>*{pointer-events:none}
+.sess-menu-btn{opacity:.75!important;min-width:32px;min-height:32px}
+.page-error{border:1px solid #7f1d1d;background:#160607;color:#fecaca;padding:14px;margin:12px 0;font-family:var(--mono)}
+.page-error button{margin-left:12px}
+html[data-theme="dark"] .page-error{border-radius:0;box-shadow:0 0 12px rgba(248,113,113,.25)}
 /* ---------- 能力库：能力扩展 / 技能库 / 我的本事 ---------- */
 .market-view{max-width:1040px}
 .market-tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:26px}
@@ -742,12 +748,12 @@ html[data-theme="dark"] .subagent-status-line{background:rgba(5,11,18,.94)}
   <nav class="side-nav">
     <button class="nav-item nav-on" id="navChat" onclick="showView('chat')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12.5h5"/></svg>对话</button>
     <button class="nav-item" id="navStatus" onclick="showView('status')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/></svg>控制台</button>
-    <button class="nav-item" id="navMarket" onclick="showView('market')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.2 4.6L19 9l-3.5 3.3.9 4.9L12 14.8l-4.4 2.4.9-4.9L5 9l4.8-1.4z"/></svg>能力库<span class="nav-badge" id="marketBadge">136</span></button>
-    <button class="nav-item" id="navAutomation" onclick="showView('tasks')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></svg>自动任务</button>
+    <button class="nav-item" id="navMarket" onclick="showView('market')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.2 4.6L19 9l-3.5 3.3.9 4.9L12 14.8l-4.4 2.4.9-4.9L5 9l4.8-1.4z"/></svg>能力库<span class="nav-badge" id="marketBadge" hidden></span></button>
+    <button class="nav-item" id="navAutomation" onclick="showView('automation')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></svg>自动任务</button>
     <button class="nav-item" id="navLearn" onclick="showView('learn')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4c-2-1.6-5-2-8-2v16c3 0 6 .4 8 2 2-1.6 5-2 8-2V2c-3 0-6 .4-8 2z"/><path d="M12 4v16"/></svg>学习中心</button>
     <button class="nav-item" id="navComputer" onclick="showView('computer')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4M7 9l3 2-3 2M12.5 13H17"/></svg>电脑接管</button>
     <button class="nav-item" id="navTasks" onclick="showView('tasks')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="5" height="16" rx="1"/><rect x="10" y="4" width="5" height="10" rx="1"/><rect x="17" y="4" width="5" height="13" rx="1"/></svg>任务看板</button>
-    <button class="nav-item" onclick="openSettings()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7h9M18 7h1M5 12h3M12 12h7M5 17h11M20 17h-1"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="17" r="2"/></svg>设置</button>
+    <button class="nav-item" id="navSettings" onclick="showView('settings')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7h9M18 7h1M5 12h3M12 12h7M5 17h11M20 17h-1"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="17" r="2"/></svg>设置</button>
   </nav>
   <div class="side-scroll">
     <div class="side-label"><span>会话</span></div>
@@ -842,6 +848,7 @@ html[data-theme="dark"] .subagent-status-line{background:rgba(5,11,18,.94)}
         <button class="btn btn-primary" id="applyUpdateBtn" onclick="applyUpdateNow()">一键更新</button>
       </div>
     </div>
+    <div class="panel"><h2>健康检查</h2><div id="healthChecks"><div class="empty">正在读取…</div></div><h3>安全审计</h3><div id="securityChecks"><div class="empty">正在读取…</div></div></div>
     <div class="panel">
       <h2>通道状态</h2>
       <p class="sub">ola 能从哪些地方跟你说话。凭证只存在你这台电脑上。</p>
@@ -918,7 +925,7 @@ html[data-theme="dark"] .subagent-status-line{background:rgba(5,11,18,.94)}
         <button class="btn" onclick="learnAction('upgrade-check')">检查升级</button>
       </div>
       <div id="learnMsg"></div>
-      <h3>自创技能</h3>
+      <h3>经验库</h3><div id="learnExperiences"></div><h3>教训库</h3><div id="learnLessons"></div><h3>自创技能</h3>
       <div id="learnSkills"></div>
       <h3>最近学了什么</h3>
       <div id="learnLog"></div>
@@ -991,13 +998,39 @@ html[data-theme="dark"] .subagent-status-line{background:rgba(5,11,18,.94)}
       <div class="btn-row"><button class="btn btn-primary" onclick="createGoal()">添加目标</button></div>
       <div id="goalList"><div class="empty">正在读取…</div></div>
     </div>
-    <div class="panel">
-      <h2>自动化</h2>
-      <p class="sub">定时任务、文件监听、Webhook 和最近运行记录的摘要。</p>
-      <div id="automationList"><div class="empty">正在读取…</div></div>
-    </div>
+    <div class="panel"><h2>自动任务</h2><p class="sub">定时任务与提醒在「自动任务」页管理。</p>
+      <div class="btn-row"><button class="btn" onclick="showView('automation')">去自动任务页</button></div></div>
    </section>
   
+   <section class="view" id="viewAutomation" hidden>
+    <h2 class="view-title">自动任务</h2>
+    <p class="view-sub">真实定时任务与提醒，保存在这台电脑上，可增删、启停。</p>
+    <div class="panel"><h2>新建定时任务</h2>
+      <div class="grid2">
+        <div class="field"><label>任务内容</label><input id="cronText" placeholder="比如：喝水 / 给我今日简报"></div>
+        <div class="field"><label>方式</label><select id="cronType"><option value="expr">cron 表达式</option><option value="every">每隔多少分钟</option><option value="at">每天几点（HH:MM）</option></select></div>
+        <div class="field"><label>时间 / 表达式</label><input id="cronWhen" placeholder="0 9 * * 1-5"></div>
+        <div class="field"><label>触发时让 ola 做什么（可选）</label><input id="cronMessage" placeholder="留空只提醒"></div>
+      </div>
+      <div class="btn-row"><button class="btn btn-primary" onclick="createCron()">添加定时任务</button><button class="btn" onclick="loadAutomation()">刷新</button></div>
+      <p class="msg-line" id="automationMsg"></p>
+      <h3>定时任务</h3><div id="cronList"><div class="empty">正在读取…</div></div>
+      <h3>文件 / 网页监听</h3><div id="watcherList"><div class="empty">正在读取…</div></div>
+      <h3>Webhook / Hooks</h3><div id="webhookList"><div class="empty">正在读取…</div></div>
+      <h3>最近运行</h3><div id="automationRuns"><div class="empty">正在读取…</div></div>
+    </div>
+    <div class="panel"><h2>提醒</h2>
+      <div class="grid2"><div class="field"><label>提醒内容</label><input id="reminderText" placeholder="比如：交电费"></div>
+      <div class="field"><label>时间</label><input id="reminderWhen" type="datetime-local"></div></div>
+      <div class="btn-row"><button class="btn btn-primary" onclick="createReminder()">添加提醒</button></div>
+      <div id="reminderList"><div class="empty">正在读取…</div></div>
+    </div>
+   </section>
+   <section class="view" id="viewSettings" hidden>
+    <h2 class="view-title">设置</h2>
+    <p class="view-sub">真实配置，保存后写入这台电脑的 config.json。</p>
+    <div id="settingsPageBox"><div class="empty">正在读取设置…</div></div>
+   </section>
   </main>
 </div>
 
@@ -1409,7 +1442,9 @@ async function api(path, body){
   const opt = body ? {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)} : {};
   const r = await fetch(path, opt);
   const text = await r.text();
-  try{ return JSON.parse(text); }catch(e){ return {ok:false, error:text || ("HTTP " + r.status)}; }
+  let data; try{ data = JSON.parse(text); }catch(e){ data = {ok:false, error:text || ("HTTP " + r.status)}; }
+  if (!r.ok && !(data && (data.error || data.message))) data.error = "HTTP " + r.status;
+  return data;
 }
 
 let sessionQuery = "", sessionTimer = null, sessionsData = [], sessionGroupsData = [];
@@ -1481,10 +1516,21 @@ async function loadSessions(){
     head.appendChild(el("span", "", collapsed ? "▸" : "▾"));
     head.appendChild(el("span", "gname", g || "未分组"));
     head.appendChild(el("span", "gcount", String(items.length)));
-    head.onclick = () => {
-      if (collapsedGroups.has(g)) collapsedGroups.delete(g); else collapsedGroups.add(g);
+    head.type = "button";
+    head.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    head.title = collapsed ? "展开这个分组" : "折叠这个分组";
+    head.onclick = ev => {
+      ev.preventDefault(); ev.stopPropagation();
+      const nowCollapsed = !collapsedGroups.has(g);
+      if (nowCollapsed) collapsedGroups.add(g); else collapsedGroups.delete(g);
       try{ localStorage.setItem("ola_collapsed_groups", JSON.stringify(Array.from(collapsedGroups))); }catch(e){}
-      loadSessions();
+      // 本地即时折叠/展开，不等接口重拉（接口慢时点了像没反应）
+      let body = wrap.querySelector(".sess-group-body");
+      if (nowCollapsed){ if (body) body.hidden = true; }
+      else if (body){ body.hidden = false; }
+      else { loadSessions(); return; }
+      head.setAttribute("aria-expanded", nowCollapsed ? "false" : "true");
+      head.firstChild.textContent = nowCollapsed ? "▸" : "▾";
     };
     wrap.appendChild(head);
     if (!collapsed){
@@ -1619,28 +1665,45 @@ function toggleSidebar(force){
   sb.classList.toggle("open", open); if (mask) mask.classList.toggle("show", open);
 }
 
-function showView(name){
-  ["chat", "status", "market", "learn", "computer", "tasks"].forEach(v => {
+const VIEWS = ["chat","status","market","automation","learn","computer","tasks","settings"];
+let currentView = "chat";
+function viewError(boxId, err, retryFn){
+  const box = document.getElementById(boxId); if (!box) return;
+  box.textContent = "";
+  const d = el("div", "page-error", "读取失败：" + ((err && err.message) || err || "连接断了"));
+  const b = el("button", "btn", "重试"); b.onclick = retryFn; d.appendChild(b); box.appendChild(d);
+}
+async function loadGuarded(boxId, fn){
+  try{ await fn(); }catch(e){ viewError(boxId, e, () => loadGuarded(boxId, fn)); }
+}
+function showView(name, pushHash){
+  if (!VIEWS.includes(name)) name = "chat";
+  currentView = name;
+  VIEWS.forEach(v => {
     const view = document.getElementById("view" + v[0].toUpperCase() + v.slice(1));
     const nav = document.getElementById("nav" + v[0].toUpperCase() + v.slice(1));
     if (view) view.hidden = v !== name;
-    if (nav) nav.classList.toggle("nav-on", v === name);
+    if (nav){ nav.classList.toggle("nav-on", v === name);
+      nav.setAttribute("aria-current", v === name ? "page" : "false"); }
   });
-  const alias = {tasks: "navAutomation"};
-  Object.values(alias).forEach(id => {
-    const n = document.getElementById(id);
-    if (n) n.classList.toggle("nav-on", alias[name] === id);
-  });
+  if (pushHash !== false && location.hash !== "#/" + name)
+    history.pushState(null, "", "#/" + name);
   if (window.innerWidth <= 720) toggleSidebar(false);
-  if (name === "status"){ loadStatus(); loadUsage(); }
-  if (name === "market" && (!marketLoaded || !(marketData.skills||[]).length)) loadMarket();
-  if (name === "learn") loadLearn();
-  if (name === "computer"){ loadComputer(); startTakeoverPoll(); }
+  if (name === "status") loadGuarded("dashboard", async () => { await loadStatus(); await loadUsage(); });
+  if (name === "market") loadGuarded("marketList", loadMarket);
+  if (name === "automation") loadGuarded("cronList", loadAutomation);
+  if (name === "learn") loadGuarded("learnSummary", loadLearn);
+  if (name === "computer"){ loadGuarded("computerSummary", loadComputer); startTakeoverPoll(); }
   else stopTakeoverPoll();
-  if (name === "tasks"){ loadTasks(); startTasksPoll(); }
+  if (name === "tasks"){ loadGuarded("subagentList", loadTasks); startTasksPoll(); }
   else stopTasksPoll();
+  if (name === "settings") loadGuarded("settingsPageBox", openSettings);
   scrollMain(false);
 }
+window.addEventListener("hashchange", () => {
+  const name = (location.hash || "").replace(/^#\//, "");
+  if (VIEWS.includes(name) && name !== currentView) showView(name, false);
+});
 function renderVersion(up, version){
   const box = document.getElementById("versionCard");
   if (!box) return;
@@ -1776,6 +1839,7 @@ async function takeoverAction(action){
 }
 async function loadComputer(){
   const data = await api("/api/computer");
+  if (!data || data.ok === false) throw new Error((data && data.error) || "电脑状态读不出来");
   const c = data.computer || {};
   renderTakeover(c, null);
   const box = document.getElementById("computerSummary");
@@ -1815,6 +1879,7 @@ async function setFreedom(mode){
 
 async function loadLearn(){
   const data = await api("/api/learning");
+  if (!data || data.ok === false) throw new Error((data && data.error) || "学习状态读不出来");
   const box = document.getElementById("learnSummary");
   box.innerHTML = "";
   const up = data.upgrade || {};
@@ -1823,6 +1888,16 @@ async function loadLearn(){
     " · 经验 " + data.experience_count + " 条 · 教训 " + data.lesson_count +
     " 条 · 自创技能 " + (data.self_skills || []).length + " 个" +
     (up.has_update ? " · 有新版 v" + up.latest + " 可升级（终端 olaagent learn upgrade）" : "")));
+  const renderLearnList = (id, items, emptyText) => {
+    const b = document.getElementById(id); if (!b) return; b.innerHTML = "";
+    if (!(items || []).length){ b.appendChild(el("div", "empty", emptyText)); return; }
+    items.forEach(it => { const row = el("div", "market-row");
+      row.appendChild(el("span", "", [it.title || it.task || it.text || it.summary || it.id || "",
+        it.detail || it.lesson || it.method || it.outcome || "",
+        it.ts ? fmtTime(it.ts) : ""].filter(Boolean).join(" — "))); b.appendChild(row); });
+  };
+  renderLearnList("learnExperiences", data.experiences, "还没有经验记录。让 ola 干几次活，这里会有真实复盘。");
+  renderLearnList("learnLessons", data.lessons, "还没有教训记录。你纠正 ola 时会自动记在这里。");
   document.getElementById("learnToggle").textContent =
     data.enabled ? "关闭学习" : "开启学习";
   const skills = document.getElementById("learnSkills");
@@ -2329,7 +2404,12 @@ async function modelChanged(sel){
   sel.disabled = false;
 }
 async function openSettings(){
-  document.getElementById("settingsModal").style.display = "flex";
+  const pageBox = document.getElementById("settingsPageBox");
+  const card = document.querySelector("#settingsModal .card");
+  if (pageBox && card && card.parentElement !== pageBox){
+    pageBox.textContent = ""; card.classList.add("panel"); pageBox.appendChild(card);
+  }
+  document.getElementById("settingsModal").style.display = "none";
   try{
     const [s] = await Promise.all([api("/api/settings"), loadModels()]);
     settingsData = s || {};
@@ -2384,7 +2464,7 @@ async function openSettings(){
     }
   }catch(e){}
 }
-function closeSettings(){ document.getElementById("settingsModal").style.display = "none"; }
+function closeSettings(){ document.getElementById("settingsModal").style.display = "none"; showView("chat"); }
 async function saveSettings(){
   const channels = checkedChannels("setChannel");
   const body = {
@@ -2516,9 +2596,7 @@ function fmtTokens(n){
   return n >= 10000 ? (n / 10000).toFixed(1) + "万"
     : n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n);
 }
-async function loadUsage(){
-  try{ renderUsage(await api("/api/usage")); }catch(e){}
-}
+async function loadUsage(){ const u = await api("/api/usage"); if (!u || u.ok === false) throw new Error((u && u.error) || "用量读不出来"); renderUsage(u); }
 function renderUsage(u){
   u = u || {};
   document.getElementById("usageSummary").textContent =
@@ -2640,8 +2718,9 @@ async function loadMarket(){
     marketData = await api("/api/market?q=");
     marketLoaded = !!((marketData.skills||[]).length || (marketData.plugins||[]).length);
     const badge = document.getElementById("marketBadge");
-    if (badge && marketLoaded) badge.textContent =
-      String((marketData.skills||[]).length + (marketData.plugins||[]).length);
+    if (badge){ badge.hidden = !marketLoaded;
+      if (marketLoaded) badge.textContent =
+        String((marketData.skills||[]).length + (marketData.plugins||[]).length); }
     if (marketData.ok === false)
       showMarketMsg(marketData.error || "市场读不出来。", true);
   }catch(e){
@@ -2827,6 +2906,7 @@ async function uninstallMarket(item, btn){
 async function loadStatus(){
   try{
     const st = await api("/api/status");
+    if (!st || st.ok === false || !st.version) throw new Error((st && st.error) || "状态接口没返回数据");
     const box = document.getElementById("dashboard");
     box.textContent = "";
     const row = (k, v) => {
@@ -2876,6 +2956,20 @@ async function loadStatus(){
     const wp = document.getElementById("workspacePath");
     if (wp && st.computer && st.computer.workspace)
       wp.textContent = st.computer.workspace;
+    const hc = document.getElementById("healthChecks");
+    if (hc){ hc.textContent = "";
+      ((st.health && st.health.checks) || []).forEach(c => {
+        const r = el("div", "kv"); r.appendChild(el("span", "", c.label));
+        r.appendChild(el("b", "", c.ok ? "正常" : "待处理")); hc.appendChild(r); });
+      if (!hc.children.length) hc.appendChild(el("div", "empty", "没有健康检查结果。")); }
+    const sc = document.getElementById("securityChecks");
+    if (sc){ sc.textContent = "";
+      const checks = (st.security && st.security.checks) || [];
+      checks.forEach(c => { const r = el("div", "kv");
+        r.appendChild(el("span", "", c.label || c.name || c.id || "检查项"));
+        r.appendChild(el("b", "", c.ok ? "正常" : (c.detail || c.message || "待处理"))); sc.appendChild(r); });
+      if (!checks.length) sc.appendChild(el("div", "empty",
+        (st.security && st.security.error) || "没有安全审计结果。")); }
     renderChannels(st.channels_detail);
     renderVersion(st.update, st.version);
     renderHeartbeat(st.heartbeat);
@@ -2885,6 +2979,7 @@ async function loadStatus(){
     if (dot) dot.className = "dot";
     const cl = document.getElementById("connLabel");
     if (cl) cl.textContent = "未连接";
+    throw e;
   }
 }
 
@@ -3193,12 +3288,7 @@ async function collectResults(){
 async function loadTasks(){
   let data;
   try{ data = await api("/api/tasks"); }
-  catch(e){
-    const box = document.getElementById("subagentList");
-    box.textContent = "";
-    box.appendChild(el("div", "empty", "任务读不出来，看看窗口还在不在。"));
-    return;
-  }
+  catch(e){ throw e; }
   const t = normalizeTasks(data);
   lastTasks = t;
   renderTaskWidgets(t);
@@ -3293,23 +3383,87 @@ async function loadTasks(){
     if (meta) card.appendChild(el("div", "body", "更新于 " + meta));
     goalBox.appendChild(card);
   });
-  const auto = t.automations || {};
-  const autoBox = document.getElementById("automationList"); autoBox.textContent = "";
-  [["定时任务", auto.cron], ["文件监听", auto.watchers],
-   ["Webhook", auto.webhooks], ["最近运行", auto.runs]].forEach(([label, items]) => {
-    items = items || [];
-    const row = el("div", "kv");
-    row.appendChild(el("span", "", label));
-    row.appendChild(el("b", "", items.length + " 个"));
-    autoBox.appendChild(row);
-    items.slice(0, 6).forEach(it => {
-      const text = typeof it === "string" ? it :
-        [it.title || it.name || it.id || "", it.schedule || it.cron || it.path || it.url || "",
-         it.status || "", fmtTime(it.next_run || it.last_run || it.updated_at || it.created_at || it.ts)]
-        .filter(Boolean).join(" · ");
-      if (text) autoBox.appendChild(el("div", "body", "· " + text));
-    });
+}
+async function automationAction(body, okText){
+  const msg = document.getElementById("automationMsg");
+  try{
+    const data = await api("/api/automation/action", body);
+    if (!data || data.ok === false) throw new Error((data && data.error) || "操作失败");
+    if (msg){ msg.className = "msg-line"; msg.textContent = data.message || okText || ""; }
+    if (okText) toast(okText);
+    await loadAutomation(); return data;
+  }catch(e){ if (msg){ msg.className = "msg-line err"; msg.textContent = "失败：" + (e.message || e); } return null; }
+}
+async function createCron(){
+  const text = document.getElementById("cronText").value.trim();
+  const type = document.getElementById("cronType").value;
+  const when = document.getElementById("cronWhen").value.trim();
+  if (!text || !when){ toast("任务内容和时间都要填"); return; }
+  const body = {action:"cron-create", text:text,
+    message: document.getElementById("cronMessage").value.trim()};
+  if (type === "expr") body.expr = when;
+  else if (type === "every") body.every_minutes = Number(when);
+  else body.at = when;
+  if (await automationAction(body, "定时任务已添加")){
+    document.getElementById("cronText").value = ""; document.getElementById("cronWhen").value = "";
+    document.getElementById("cronMessage").value = ""; }
+}
+async function createReminder(){
+  const text = document.getElementById("reminderText").value.trim();
+  const when = document.getElementById("reminderWhen").value;
+  if (!text || !when){ toast("提醒内容和时间都要填"); return; }
+  if (await automationAction({action:"reminder-create", text:text,
+      due_at: Math.floor(new Date(when).getTime() / 1000)}, "提醒已添加")){
+    document.getElementById("reminderText").value = ""; }
+}
+function autoRow(title, meta, buttons){
+  const row = el("div", "market-row");
+  row.appendChild(el("span", "", [title, meta].filter(Boolean).join(" · ")));
+  (buttons || []).forEach(([label, fn]) => {
+    const b = el("button", "btn", label); b.onclick = fn; row.appendChild(b); });
+  return row;
+}
+async function loadAutomation(){
+  const data = await api("/api/automation");
+  if (!data || data.ok === false) throw new Error((data && data.error) || "自动任务读不出来");
+  const cronBox = document.getElementById("cronList"); cronBox.textContent = "";
+  if (!(data.cron || []).length)
+    cronBox.appendChild(el("div", "empty", "还没有定时任务。用上面表单添加，或跟 ola 说「每天9点提醒我喝水」。"));
+  (data.cron || []).forEach(j => {
+    const when = j.expr || j.expression ? "cron " + (j.expr || j.expression)
+      : j.every_minutes ? "每 " + j.every_minutes + " 分钟"
+      : j.every_seconds ? "每 " + j.every_seconds + " 秒"
+      : j.at ? "每天 " + j.at : "手动";
+    cronBox.appendChild(autoRow(j.text || j.message || j.id,
+      [when, j.enabled === false ? "已关闭" : "开启中",
+       j.last_run ? "上次 " + fmtTime(j.last_run) : "还没运行过",
+       j.last_error ? "上次出错：" + j.last_error : ""].filter(Boolean).join(" · "),
+      [[j.enabled === false ? "开启" : "关闭", () => automationAction(
+          {action:"cron-toggle", id:j.id, enabled:j.enabled === false}, "已更新")],
+       ["删除", () => automationAction({action:"cron-delete", id:j.id}, "已删除")]]));
   });
+  const wBox = document.getElementById("watcherList"); wBox.textContent = "";
+  if (!(data.watchers || []).length)
+    wBox.appendChild(el("div", "empty", "还没有监听。跟 ola 说「盯着这个文件/网页，有变化告诉我」就能加。"));
+  (data.watchers || []).forEach(w => wBox.appendChild(autoRow(
+    w.name || w.target || w.id, [w.type, w.target, w.enabled === false ? "已关闭" : "开启中"].filter(Boolean).join(" · "),
+    [["删除", () => automationAction({action:"watcher-delete", id:w.id}, "已删除")]])));
+  const hBox = document.getElementById("webhookList"); hBox.textContent = "";
+  const hooks = (data.webhooks || []).concat(data.hooks || []);
+  if (!hooks.length) hBox.appendChild(el("div", "empty", "还没有 Webhook / Hooks。外部系统 POST 到 /hooks/<名字> 可触发 ola。"));
+  hooks.forEach(h => hBox.appendChild(autoRow(h.name || h.id || "hook",
+    [h.url || h.path || "", h.enabled === false ? "已关闭" : ""].filter(Boolean).join(" · "), [])));
+  const rBox = document.getElementById("automationRuns"); rBox.textContent = "";
+  if (!(data.runs || []).length) rBox.appendChild(el("div", "empty", "还没有运行记录。"));
+  (data.runs || []).slice(0, 20).forEach(r => rBox.appendChild(autoRow(
+    r.name || r.kind || "运行", [r.ok ? "成功" : "失败", r.detail || "", fmtTime(r.ts)].filter(Boolean).join(" · "), [])));
+  const remBox = document.getElementById("reminderList"); remBox.textContent = "";
+  const rems = (data.reminders || []).slice().sort((a,b) => (a.due_at||0) - (b.due_at||0));
+  if (!rems.length) remBox.appendChild(el("div", "empty", "还没有提醒。用上面表单添加，或跟 ola 说「明早9点提醒我」。"));
+  rems.forEach(r => remBox.appendChild(autoRow(r.text || "提醒",
+    [r.due_at ? new Date(r.due_at * 1000).toLocaleString("zh-CN", {hour12:false}) : "",
+     r.fired ? "已提醒" : "待提醒"].filter(Boolean).join(" · "),
+    [["删除", () => automationAction({action:"reminder-delete", id:r.id}, "已删除")]])));
 }
 function openWizard(){
   providerOptions(document.getElementById("wizProvider"),
@@ -3410,6 +3564,8 @@ function syncComposer(){
   loadStatus();
   loadUsage();
   setMarketTab("plugin");
+  const hashView = (location.hash || "").replace(/^#\//, "");
+  if (VIEWS.includes(hashView) && hashView !== "chat") showView(hashView, false);
   checkNotify();
   setInterval(checkNotify, 5000);
   setInterval(loadStatus, 15000);
