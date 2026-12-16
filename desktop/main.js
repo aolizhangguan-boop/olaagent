@@ -691,7 +691,7 @@ function createWindow(options) {
     icon: iconPath(),
     show: false,
     autoHideMenuBar: false,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? "#000000" : "#faf9f6",
+    backgroundColor: "#000000", // 黑客黑主题：窗口底色恒黑，不闪白
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       nodeIntegration: false,

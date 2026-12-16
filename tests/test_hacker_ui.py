@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""12.16.0.6 黑客主题控制台测试：左侧导航不为空/可点、原创命名、
+"""12.16.0.7 黑客主题控制台测试：左侧导航不为空/可点、原创命名、
 黑底蓝光默认主题、新 logo、能力库真数据（106 技能+30 插件）。"""
 import base64
 import re
@@ -89,6 +89,64 @@ check("停止按钮保留", "/api/chat/cancel" in html)
 check("进度条保留", 'id="runProgress"' in html and 'id="rpFill"' in html)
 check("能力库搜索保留", 'id="marketSearch"' in html and 'id="marketChips"' in html)
 
+# ---- 子代理看板归位：聊天区只留一行状态提示 ----
+chat_view = re.search(r'id="viewChat"(.*?)id="viewStatus"', html, re.S).group(1)
+tasks_view = re.search(r'id="viewTasks"(.*?)</main>', html, re.S).group(1)
+check("聊天区无子代理进度卡", "progressCards" not in html
+      and "progress-card" not in html and "renderProgressCards" not in html)
+check("聊天区一行状态提示", 'id="subagentStatusLine"' in chat_view
+      and 'id="subagentStatusText"' in chat_view
+      and "subagent-status-line" in chat_view)
+check("状态行默认隐藏、点击跳任务看板",
+      re.search(r'id="subagentStatusLine"[^>]*hidden', chat_view) is not None
+      and "onclick=\"showView('tasks')\"" in chat_view)
+check("完整看板在任务看板页", "子代理看板" in tasks_view
+      and 'id="subagentList"' in tasks_view and "子代理看板" not in chat_view)
+check("状态行渲染数量", "function renderSubagentStatus(subs)" in html
+      and "个子代理运行中" in html and "个排队中" in html
+      and "renderSubagentStatus(t.subagents)" in html)
+check("状态行直角蓝光", ".subagent-status-line{" in html
+      and "border-left:3px solid var(--accent)" in html
+      and "border-radius:2px" in html)
+check("状态行语言包", '"个子代理运行中":"subagent(s) running"' in html
+      and '"查看任务看板":"View task board"' in html)
+
+# ---- 全页黑客黑审计：每页/弹窗/下拉/滚动条/空状态 ----
+for vid in ["viewChat", "viewStatus", "viewMarket", "viewLearn",
+            "viewComputer", "viewTasks"]:
+    check(f"页面 {vid} 黑客黑规则", f'html[data-theme="dark"] #{vid}' in html)
+for sel in [".panel", ".card", ".modal .card", ".mitem", ".chan",
+            ".task-card", ".board-col", ".question-card", ".tool-card",
+            ".mem-result", ".sess-menu", ".browser-live"]:
+    check(f"卡片 {sel} 黑底", f'html[data-theme="dark"] {sel}' in html)
+check("color-scheme dark（原生下拉/滚动条黑）",
+      'html[data-theme="dark"]{color-scheme:dark' in html)
+check("滚动条黑底蓝光直角",
+      'html[data-theme="dark"] *::-webkit-scrollbar-track{background:#000}' in html
+      and 'html[data-theme="dark"] *::-webkit-scrollbar-thumb{background:#16425f' in html)
+check("下拉选项黑底", 'html[data-theme="dark"] select option' in html
+      and "background:#050b12;color:#e6f6ff" in html)
+check("弹窗遮罩纯黑", 'html[data-theme="dark"] .modal{background:rgba(0,0,0,.78)}' in html)
+check("空状态黑客风", 'html[data-theme="dark"] .empty{' in html
+      and "border:1px dashed #16425f" in html)
+check("主按钮无白底残留", 'html[data-theme="dark"] .btn-primary' in html
+      and 'html[data-theme="dark"] .chip.on' in html
+      and 'html[data-theme="dark"] .install-btn' in html
+      and 'html[data-theme="dark"] #send{' in html
+      and 'html[data-theme="dark"] #toast{' in html)
+dark_css = html.split("全页黑客黑审计", 1)[1].split("</style>")[0]
+check("审计块无浅色底", "#fff" not in dark_css and "#faf9f6" not in dark_css
+      and "#ffffff" not in dark_css)
+desktop_main = (ROOT / "desktop/main.js").read_text(encoding="utf-8")
+check("桌面窗口底色恒黑", 'backgroundColor: "#000000"' in desktop_main
+      and "#faf9f6" not in desktop_main)
+
+# ---- 模型列表平铺：无国内/国际分组 ----
+check("模型下拉无 optgroup 分组", 'createElement("optgroup")' not in html
+      and "<optgroup" not in html
+      and "groups[p.group" not in html)
+check("模型平铺服务商·模型名", 'o.textContent = p.label + " · " + m' in html)
+
 # ---- 能力库真数据 ----
 sys.path.insert(0, str(ROOT / "olaagent"))
 from olaagent.channels.web import _market_catalog  # noqa: E402
@@ -97,8 +155,8 @@ check("能力库 106 技能", len(data["skills"]) == 106, len(data["skills"]))
 check("能力库 30 插件", len(data["plugins"]) == 30, len(data["plugins"]))
 
 # ---- 版本 ----
-check("版本 12.16.0.6",
-      (ROOT / "olaagent/VERSION").read_text().strip() == "12.16.0.6")
+check("版本 12.16.0.7",
+      (ROOT / "olaagent/VERSION").read_text().strip() == "12.16.0.7")
 
 
 # ---- 直角 + 思考面板 ----

@@ -396,14 +396,26 @@ html[data-theme="dark"] .tok-fn{color:#67e8f9}
 .msg-line{font-size:13px;color:var(--ink-2);margin-top:10px;line-height:1.6}
 .msg-line.err{color:var(--danger)}
 
-/* ---------- 任务看板 / 进度卡 / 提问卡 ---------- */
-.progress-cards,.question-cards{display:flex;flex-direction:column;gap:10px;margin-bottom:18px}
-.progress-cards[hidden],.question-cards[hidden]{display:none}
-.progress-card,.question-card{border:1px solid var(--line);border-radius:14px;
+/* ---------- 任务看板 / 子代理状态行 / 提问卡 ---------- */
+.question-cards{display:flex;flex-direction:column;gap:10px;margin-bottom:18px}
+.question-cards[hidden]{display:none}
+.question-card{border:1px solid var(--line);border-radius:14px;
   background:var(--bg-elev);padding:15px 17px;box-shadow:var(--shadow-sm)}
-.progress-card .top{display:flex;align-items:center;gap:9px}
-.progress-card .title{font-weight:650;font-size:14px;flex:1;min-width:0}
-.progress-card .meta{font-size:12px;color:var(--ink-3);margin-top:5px;line-height:1.6}
+/* 聊天区只留一行小状态提示，完整看板在「任务看板」页 */
+.subagent-status-line{display:flex;align-items:center;gap:8px;width:100%;
+  margin:0 0 14px;padding:7px 12px;background:var(--bg-elev);
+  border:1px solid var(--line);border-left:3px solid var(--accent);
+  border-radius:2px;color:var(--ink-2);font-family:var(--mono);
+  font-size:12px;line-height:1.5;text-align:left;cursor:pointer}
+.subagent-status-line[hidden]{display:none}
+.subagent-status-line:hover{border-color:var(--accent);color:var(--ink)}
+.subagent-status-line .ssl-dot{flex:none;width:7px;height:7px;border-radius:50%;
+  background:var(--accent);box-shadow:0 0 6px var(--accent);
+  animation:sslPulse 1.4s ease-in-out infinite}
+@keyframes sslPulse{0%,100%{opacity:1}50%{opacity:.35}}
+.subagent-status-line .ssl-text{flex:1;min-width:0;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.subagent-status-line .ssl-go{flex:none;color:var(--accent)}
 .progress{height:6px;background:var(--bg-soft);border-radius:99px;overflow:hidden;margin-top:11px}
 .progress>div{height:100%;background:var(--accent);border-radius:99px;transition:width .3s ease}
 .question-card{border-left:3px solid var(--accent)}
@@ -645,6 +657,75 @@ html[data-theme="dark"] .think-panel{border-color:#1d5a7d;background:rgba(3,14,2
 .model-live-row{display:flex;align-items:center;gap:8px;margin-top:6px}
 .model-live-note{font-size:12px;color:var(--ink-3)}
 .model-live-note.err{color:var(--danger)}
+
+/* ===== 全页黑客黑审计：所有页面/弹窗/下拉/滚动条/空状态黑底蓝光直角 ===== */
+html[data-theme="dark"]{color-scheme:dark;scrollbar-color:#16425f #000}
+html[data-theme="dark"] *::-webkit-scrollbar{width:9px;height:9px}
+html[data-theme="dark"] *::-webkit-scrollbar-track{background:#000}
+html[data-theme="dark"] *::-webkit-scrollbar-thumb{background:#16425f;
+  border:2px solid #000;border-radius:2px;background-clip:padding-box}
+html[data-theme="dark"] *::-webkit-scrollbar-thumb:hover{background:#22d3ee}
+/* 每页容器与卡片：对话/控制台/能力库/自动任务/学习中心/电脑接管/任务看板/设置 */
+html[data-theme="dark"] .view,html[data-theme="dark"] #viewChat,
+html[data-theme="dark"] #viewStatus,html[data-theme="dark"] #viewMarket,
+html[data-theme="dark"] #viewLearn,html[data-theme="dark"] #viewComputer,
+html[data-theme="dark"] #viewTasks{background:transparent;color:var(--ink)}
+html[data-theme="dark"] .panel,html[data-theme="dark"] .card,
+html[data-theme="dark"] .modal .card,html[data-theme="dark"] .mitem,
+html[data-theme="dark"] .chan,html[data-theme="dark"] .dash .row2,
+html[data-theme="dark"] .task-card,html[data-theme="dark"] .board-col,
+html[data-theme="dark"] .question-card,html[data-theme="dark"] .tool-card,
+html[data-theme="dark"] .mem-result,html[data-theme="dark"] .sess-menu,
+html[data-theme="dark"] .browser-live,html[data-theme="dark"] #collectBox,
+html[data-theme="dark"] .takeover-step,html[data-theme="dark"] #notify{
+  background:rgba(5,11,18,.94);border-color:#0e2a3f;color:var(--ink);
+  border-radius:2px;box-shadow:0 0 18px rgba(34,211,238,.07)}
+html[data-theme="dark"] .micon{background:#07121d;border-color:#16425f;color:#67e8f9}
+html[data-theme="dark"] .empty{color:#5f93ad;background:transparent;
+  border:1px dashed #16425f;border-radius:2px;font-family:var(--mono)}
+html[data-theme="dark"] .board-col .empty,html[data-theme="dark"] .dash .empty{border:none}
+/* 按钮/标签：不许白底（--ink 在深色下是近白） */
+html[data-theme="dark"] .btn{background:#050b12;color:#9fd8f5;border-color:#16425f}
+html[data-theme="dark"] .btn:hover{background:#0a1a29;color:#ecfeff;border-color:#22d3ee}
+html[data-theme="dark"] .btn.nav-on,html[data-theme="dark"] .btn-primary,
+html[data-theme="dark"] .chip.on,html[data-theme="dark"] .install-btn,
+html[data-theme="dark"] #send{background:#06283a;color:#a5f3fc;
+  border:1px solid #22d3ee;box-shadow:0 0 14px rgba(34,211,238,.35)}
+html[data-theme="dark"] .btn-primary:hover,html[data-theme="dark"] .install-btn:hover,
+html[data-theme="dark"] #send:hover{background:#0a3a52;color:#ecfeff;opacity:1}
+html[data-theme="dark"] #send.running{background:#2a0f16;color:#fda4af;border-color:#f43f5e}
+html[data-theme="dark"] .chip{background:#050b12;color:#9fd8f5;border-color:#16425f}
+html[data-theme="dark"] .chip:hover{border-color:#22d3ee;color:#ecfeff}
+html[data-theme="dark"] .market-tab.nav-on{color:#ecfeff;border-bottom-color:#22d3ee}
+html[data-theme="dark"] #toast{background:#050b12;color:#a5f3fc;
+  border:1px solid #22d3ee;border-radius:2px;box-shadow:0 0 22px rgba(34,211,238,.35)}
+/* 输入/下拉/弹窗遮罩 */
+html[data-theme="dark"] input,html[data-theme="dark"] select,
+html[data-theme="dark"] textarea{background:#02070c;color:#e6f6ff;border-color:#16425f}
+html[data-theme="dark"] input::placeholder,html[data-theme="dark"] textarea::placeholder{color:#3d7d9c}
+html[data-theme="dark"] select option,html[data-theme="dark"] select optgroup{
+  background:#050b12;color:#e6f6ff}
+html[data-theme="dark"] .mini-select{background-color:transparent;color:#9fd8f5;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%2322d3ee' fill='none' stroke-width='1.5'/%3E%3C/svg%3E")}
+html[data-theme="dark"] .mini-select:hover{background-color:#0a1a29;color:#ecfeff}
+html[data-theme="dark"] .market-search{background:#02070c;border-color:#16425f}
+html[data-theme="dark"] .market-search input{background:transparent;color:#e6f6ff}
+html[data-theme="dark"] .modal{background:rgba(0,0,0,.78)}
+html[data-theme="dark"] #drawerMask{background:rgba(0,0,0,.7)}
+html[data-theme="dark"] input:-webkit-autofill{
+  -webkit-box-shadow:0 0 0 40px #02070c inset;-webkit-text-fill-color:#e6f6ff}
+html[data-theme="dark"] input[type="checkbox"],html[data-theme="dark"] input[type="range"]{
+  accent-color:#22d3ee}
+/* 表格/代码/进度/徽章 */
+html[data-theme="dark"] .msg .md th{background:#07121d;color:#a5f3fc}
+html[data-theme="dark"] .msg .md th,html[data-theme="dark"] .msg .md td{border-color:#16425f}
+html[data-theme="dark"] .codeblock,html[data-theme="dark"] .msg .md pre,
+html[data-theme="dark"] code.cmd{background:#020608;border-color:#16425f;color:#a5f3fc}
+html[data-theme="dark"] .progress,html[data-theme="dark"] .rp-track,
+html[data-theme="dark"] .wiz-steps span{background:#07121d}
+html[data-theme="dark"] .pill{border-color:#16425f;color:#5f93ad;background:#050b12}
+html[data-theme="dark"] .bar{background:#22d3ee;box-shadow:0 0 10px rgba(34,211,238,.5)}
+html[data-theme="dark"] .subagent-status-line{background:rgba(5,11,18,.94)}
 </style>
 </head>
 <body>
@@ -706,7 +787,10 @@ html[data-theme="dark"] .think-panel{border-color:#1d5a7d;background:rgba(3,14,2
    <section class="view" id="viewChat">
     <div id="notify"></div>
     <div id="questionCardsChat" class="question-cards" hidden></div>
-    <div id="progressCardsChat" class="progress-cards" hidden></div>
+    <button id="subagentStatusLine" class="subagent-status-line" hidden
+      title="点开看任务看板" onclick="showView('tasks')">
+      <span class="ssl-dot"></span><span class="ssl-text" id="subagentStatusText"></span>
+      <span class="ssl-go">查看任务看板 ›</span></button>
     <div id="chat"></div>
     <div id="composer">
       <div id="runProgress" hidden>
@@ -873,7 +957,6 @@ html[data-theme="dark"] .think-panel{border-color:#1d5a7d;background:rgba(3,14,2
    
    <section class="view" id="viewTasks" hidden>
     <div id="questionCardsTasks" class="question-cards" hidden></div>
-    <div id="progressCardsTasks" class="progress-cards" hidden></div>
     <div class="panel">
       <h2>子代理看板</h2>
       <p class="sub">派一个子代理在后台干活，这里按排队 / 运行中 / 已完成 / 失败 / 已取消看进度和结果，也能取消、汇总。打开本页时每 3 秒自动刷新。</p>
@@ -881,7 +964,7 @@ html[data-theme="dark"] .think-panel{border-color:#1d5a7d;background:rgba(3,14,2
         <div class="field"><label>标题</label><input id="spawnTitle" placeholder="比如：整理下载文件夹"></div>
         <div class="field"><label>子代理名字（agent_id，可选）</label><input id="spawnAgent" placeholder="留空用默认"></div>
         <div class="field"><label>可见性</label><select id="spawnVisibility">
-          <option value="visible">可见（进度卡里显示）</option>
+          <option value="visible">可见（聊天区状态行提示）</option>
           <option value="hidden">隐藏（只在看板里看）</option></select></div>
         <div class="field"><label>模型</label><select id="spawnModel"><option value="">默认模型</option></select></div>
         <div class="field"><label>思考深度（thinking）</label><select id="spawnThinking">
@@ -1053,7 +1136,7 @@ const I18N = {
     "整理记忆":"Consolidate memory","检查升级":"Check upgrades","自创技能":"Self-made skills",
     "最近学了什么":"Recently learned","电脑操控":"Computer","实时接管":"Live takeover",
     "暂停 / 我来接管":"Pause / I take over","恢复接管":"Resume takeover","停止接管":"Stop takeover",
-    "自由度":"Freedom","最近操作记录":"Recent actions","子代理看板":"Subagent Board",
+    "自由度":"Freedom","最近操作记录":"Recent actions","子代理看板":"Subagent Board","个子代理运行中":"subagent(s) running","个排队中":"queued","查看任务看板":"View task board","点开看任务看板":"Open task board",
     "标题":"Title","可见性":"Visibility","默认模型":"Default model","要它做什么":"Task",
     "派出去":"Dispatch","刷新":"Refresh","目标":"Goals","新目标":"New goal","备注":"Note",
     "添加目标":"Add goal","自动化":"Automation","服务商":"Provider","模型":"Model",
@@ -1121,7 +1204,7 @@ const I18N = {
     "定时任务、文件监听、Webhook 和最近运行记录的摘要。":
       "Scheduled tasks, watchers, webhooks and recent runs.",
     "子代理名字（agent_id，可选）":"Subagent name (optional)",
-    "可见（进度卡里显示）":"Visible (progress card)","隐藏（只在看板里看）":"Hidden (board only)",
+    "可见（聊天区状态行提示）":"Visible (chat status line)","隐藏（只在看板里看）":"Hidden (board only)",
     "思考深度（thinking）":"Thinking depth","默认":"Default","汇总结果 collect":"Collect results",
     "low · 快速":"low · fast","medium · 均衡":"medium · balanced","high · 深入":"high · deep"
   }
@@ -2107,16 +2190,11 @@ function setCheckedChannels(name, list){
 }
 function providerOptions(sel, currentId){
   sel.textContent = "";
-  const groups = {};
-  (modelsData.providers || []).forEach(p => { (groups[p.group || "其他"] = groups[p.group || "其他"] || []).push(p); });
-  Object.keys(groups).forEach(g => {
-    const og = document.createElement("optgroup"); og.label = g;
-    groups[g].forEach(p => {
-      const o = document.createElement("option"); o.value = p.id;
-      o.textContent = p.label + (p.need_key ? "" : "（免 Key）");
-      og.appendChild(o);
-    });
-    sel.appendChild(og);
+  // 平铺：不分国内/国际，服务商直接列
+  (modelsData.providers || []).forEach(p => {
+    const o = document.createElement("option"); o.value = p.id;
+    o.textContent = p.label + (p.need_key ? "" : "（免 Key）");
+    sel.appendChild(o);
   });
   if (currentId && !Array.from(sel.options).some(o => o.value === currentId)){
     const o = document.createElement("option"); o.value = currentId; o.textContent = currentId;
@@ -2198,20 +2276,15 @@ async function loadModels(){
   const sel = document.getElementById("modelSelect");
   const cur = modelsData.current || {};
   sel.textContent = "";
-  const groups = {};
-  (modelsData.providers || []).forEach(p => { (groups[p.group || "其他"] = groups[p.group || "其他"] || []).push(p); });
-  Object.keys(groups).forEach(g => {
-    const og = document.createElement("optgroup"); og.label = g;
-    groups[g].forEach(p => {
-      const models = (p.models && p.models.length) ? p.models : [p.default_model || ""];
-      models.forEach(m => {
-        const o = document.createElement("option");
-        o.value = p.id + "|" + m;
-        o.textContent = p.label + " · " + m;
-        og.appendChild(o);
-      });
+  // 平铺：不分国内/国际，服务商 · 模型名直接列（真实检测列表同理）
+  (modelsData.providers || []).forEach(p => {
+    const models = (p.models && p.models.length) ? p.models : [p.default_model || ""];
+    models.forEach(m => {
+      const o = document.createElement("option");
+      o.value = p.id + "|" + m;
+      o.textContent = p.label + " · " + m;
+      sel.appendChild(o);
     });
-    sel.appendChild(og);
   });
   const curVal = (cur.provider || settingsData.provider || "") + "|" + (cur.model || settingsData.model || "");
   if (curVal !== "|" && !Array.from(sel.options).some(o => o.value === curVal)){
@@ -2939,30 +3012,20 @@ function progressBar(value){
   return bar;
 }
 function visibilityLabel(v){ return v === "hidden" ? "隐藏" : "可见"; }
-function renderProgressCards(subs){
-  const running = (subs || []).filter(a =>
+function renderSubagentStatus(subs){
+  // 聊天区只显示一行小状态提示；完整子代理看板在「任务看板」页
+  const active = (subs || []).filter(a =>
     ["running", "active", "queued", "pending"].includes(a.status) && a.visibility !== "hidden");
-  ["progressCardsChat", "progressCardsTasks"].forEach(id => {
-    const box = document.getElementById(id);
-    if (!box) return;
-    box.textContent = "";
-    box.hidden = !running.length;
-    running.forEach(a => {
-      const card = el("div", "progress-card");
-      const top = el("div", "top");
-      top.appendChild(el("span", "title", "🤖 " + (a.title || a.task || "子代理")));
-      top.appendChild(statusPill(a.status));
-      top.appendChild(el("span", "pill mid", pct(a.progress) + "%"));
-      card.appendChild(top);
-      card.appendChild(progressBar(a.progress));
-      const meta = [a.agent_id ? "代理 " + a.agent_id : "", a.model || "",
-        a.thinking ? "thinking " + a.thinking : ""].filter(Boolean).join(" · ");
-      if (meta) card.appendChild(el("div", "meta", meta));
-      card.title = "点开看任务看板";
-      card.onclick = () => showView("tasks");
-      box.appendChild(card);
-    });
-  });
+  const line = document.getElementById("subagentStatusLine");
+  if (!line) return;
+  line.hidden = !active.length;
+  if (!active.length) return;
+  const running = active.filter(a => ["running", "active"].includes(a.status)).length;
+  const queued = active.length - running;
+  const parts = [];
+  if (running) parts.push(running + " " + t("个子代理运行中"));
+  if (queued) parts.push(queued + " " + t("个排队中"));
+  document.getElementById("subagentStatusText").textContent = parts.join(" · ");
 }
 async function answerQuestion(q, approved, scope, card){
   card.querySelectorAll("button").forEach(b => { b.disabled = true; });
@@ -3014,7 +3077,7 @@ function renderQuestions(questions){
   });
 }
 function renderTaskWidgets(t){
-  renderProgressCards(t.subagents);
+  renderSubagentStatus(t.subagents);
   renderQuestions(t.questions);
 }
 async function refreshTaskWidgets(){

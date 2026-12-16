@@ -63,8 +63,8 @@ const MAX_STEPS = 30; // 自主多步任务：自己规划连续执行，最多 
 function readVersion() {
   try {
     const v = fs.readFileSync(path.join(APP_HOME, "VERSION"), "utf8").trim();
-    return v || "12.16.0.6";
-  } catch (_) { return "12.16.0.6"; }
+    return v || "12.16.0.7";
+  } catch (_) { return "12.16.0.7"; }
 }
 const VERSION = readVersion();
 

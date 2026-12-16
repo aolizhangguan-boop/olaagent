@@ -1,6 +1,6 @@
 {
   "name": "olaagent",
-  "version": "12.16.0.6",
+  "version": "12.16.0.7",
   "description": "属于你自己的智能体：Python/Node 双运行时，终端安装，可选模型/版本/通道，终端+网页仪表盘+桌面三窗口，支持 MCP",
   "bin": {
     "olaagent": "bin/olaagent.js"
