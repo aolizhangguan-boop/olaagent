@@ -124,6 +124,7 @@ def cmd_config(args):
     ensure_dirs()
     cfg = load_config()
     if args and args[0] == "set":
+        explicit_clear = []
         pairs = args[1:]
         if not pairs:
             print("用法：olaagent config set 键=值，如 config set model=deepseek-reasoner")
@@ -195,9 +196,11 @@ def cmd_config(args):
                     print("  模型已同步为 %s" % prov["default_model"])
             if key == "channel" and value not in cfg.get("channels", []):
                 cfg["channels"] = [value] + list(cfg.get("channels", []))
+            if key in SECRET_KEYS and not value:
+                explicit_clear.append(key)
             shown = mask_secret(value) if key in SECRET_KEYS else value
             print("已设置 %s = %s" % (key, shown))
-        save_config(cfg)
+        save_config(cfg, explicit_clear=explicit_clear)
         return 0
     print_config(cfg)
     print("\n修改：olaagent config set 键=值；重新选服务商/模型/通道：olaagent setup")

@@ -311,6 +311,19 @@ function prepareAgentHome(found) {
       const dst = path.join(home, name);
       if (fs.existsSync(src) && !fs.existsSync(dst)) fs.copyFileSync(src, dst);
     }
+    // 已有终端版配置时一并播种 config.json + 安装密钥，桌面端首开不用
+    // 重填模型 Key（密文与 data/.machine-secret 必须成对复制才解得开）。
+    const srcConfig = path.join(found.appHome, "config.json");
+    const dstConfig = path.join(home, "config.json");
+    if (fs.existsSync(srcConfig) && !fs.existsSync(dstConfig)) {
+      fs.copyFileSync(srcConfig, dstConfig);
+      const srcSecret = path.join(found.appHome, "data", ".machine-secret");
+      const dstSecret = path.join(home, "data", ".machine-secret");
+      if (fs.existsSync(srcSecret) && !fs.existsSync(dstSecret)) {
+        fs.mkdirSync(path.dirname(dstSecret), { recursive: true });
+        fs.copyFileSync(srcSecret, dstSecret);
+      }
+    }
     const srcAbilities = path.join(found.appHome, "abilities");
     const dstAbilities = path.join(home, "abilities");
     if (fs.existsSync(srcAbilities)) {

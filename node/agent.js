@@ -63,8 +63,8 @@ const MAX_STEPS = 30; // 自主多步任务：自己规划连续执行，最多 
 function readVersion() {
   try {
     const v = fs.readFileSync(path.join(APP_HOME, "VERSION"), "utf8").trim();
-    return v || "12.16.0.4";
-  } catch (_) { return "12.16.0.4"; }
+    return v || "12.16.0.5";
+  } catch (_) { return "12.16.0.5"; }
 }
 const VERSION = readVersion();
 
@@ -155,6 +155,27 @@ const VERSION_CHANNELS = [
   { id: "stable", label: "稳定版（推荐，少出问题）" },
   { id: "beta", label: "尝鲜版（新功能先体验）" },
 ];
+// 通道别名归一：飞书机器人正式名 feishu_bot，大脑写成 feishu 不生效（真机实锤）。
+const CHANNEL_ALIASES = {
+  feishu: "feishu_bot", lark: "feishu_bot", "feishu-bot": "feishu_bot",
+  feishubot: "feishu_bot", "飞书": "feishu_bot", "飞书机器人": "feishu_bot",
+  feishu_group: "feishu_webhook", "飞书群": "feishu_webhook",
+  tg: "telegram", discord_webhook: "discord", discord_bot: "discord",
+  qywx: "wecom", "企业微信": "wecom", ding: "dingtalk", "钉钉": "dingtalk",
+  wx: "wechat", weixin: "wechat", "微信": "wechat",
+};
+function normalizeChannelId(channel) {
+  const cid = String(channel || "").trim();
+  return CHANNEL_ALIASES[cid] || CHANNEL_ALIASES[cid.toLowerCase()] || cid;
+}
+function normalizeChannels(channels) {
+  const out = [];
+  for (const c of channels || []) {
+    const cid = normalizeChannelId(c);
+    if (cid && !out.includes(cid)) out.push(cid);
+  }
+  return out.length ? out : ["web"];
+}
 const DEFAULT_CONFIG = {
   name: "ola", provider: "deepseek", model: "deepseek-chat",
   base_url: "https://api.deepseek.com", api_key: "",
@@ -197,9 +218,12 @@ function saveJson(file, obj) {
   fs.renameSync(tmp, file);
 }
 // ---------- 本机密钥派生加密（与 Python core/config.py 同构可互解） ----------
-// 格式 enc:v1:<nonce b64>:<ciphertext b64>:<tag b64>；PBKDF2-HMAC-SHA256
-// salt=olaagent-config-v1,120000,32；HMAC-SHA256 流加密 + encrypt-then-MAC。
-// 防 config.json 单独泄露/误传；本机已登录用户仍能通过程序使用凭证。
+// 格式 enc:v2:<nonce b64>:<ciphertext b64>:<tag b64>；PBKDF2-HMAC-SHA256
+// 主密钥材料是安装时生成一次、持久化在 data/.machine-secret 的随机密钥：
+// 不依赖用户名/用户目录/机器标识读取是否成功，重启、换启动方式、换运行时
+// 都解得开。旧 enc:v1 用机器标识+主机名+用户名+用户目录派生，任一材料在
+// 不同启动上下文读法不同就会解不开误判没填 Key；v1 只保留多候选解密兼容，
+// 解开后 loadConfig 自动迁移成 v2。防 config.json 单独泄露/误传。
 const SECRET_CONFIG_KEYS = new Set([
   "api_key", "feishu_webhook", "feishu_app_secret",
   "feishu_verification_token", "feishu_encrypt_key",
@@ -208,53 +232,105 @@ const SECRET_CONFIG_KEYS = new Set([
   "whatsapp_token", "wechat_app_secret", "stt_api_key",
   "search_api_key", "image_api_key", "tts_api_key",
 ]);
-const ENCRYPTED_PREFIX = "enc:v1:";
-function machineIdentity() {
+const ENCRYPTED_PREFIX = "enc:v2:";
+const LEGACY_PREFIX = "enc:v1:";
+const INSTALL_SECRET_FILE = path.join(DATA_DIR, ".machine-secret");
+function installSecret(create) {
   if (process.env.OLA_MACHINE_SECRET) return process.env.OLA_MACHINE_SECRET;
-  const pieces = [];
+  try {
+    if (fs.existsSync(INSTALL_SECRET_FILE)) {
+      const v = fs.readFileSync(INSTALL_SECRET_FILE, "utf8").trim();
+      if (v.length >= 32) return v;
+    }
+  } catch (_) {}
+  if (!create) return "";
+  const value = crypto.randomBytes(32).toString("hex");
+  try {
+    fs.mkdirSync(path.dirname(INSTALL_SECRET_FILE), { recursive: true });
+    const tmp = INSTALL_SECRET_FILE + ".tmp";
+    fs.writeFileSync(tmp, value + "\n", "utf8");
+    fs.renameSync(tmp, INSTALL_SECRET_FILE);
+    try { fs.chmodSync(INSTALL_SECRET_FILE, 0o600); } catch (_) {}
+    const saved = fs.readFileSync(INSTALL_SECRET_FILE, "utf8").trim();
+    return saved.length >= 32 ? saved : value;
+  } catch (_) { return value; }
+}
+function machineGuid() {
   try {
     if (process.platform === "win32") {
       const r = spawnSync("reg", ["query",
         "HKLM\\SOFTWARE\\Microsoft\\Cryptography", "/v", "MachineGuid"],
         { encoding: "utf8", timeout: 3000 });
       const m = String(r.stdout || "").match(/MachineGuid\s+REG_SZ\s+(\S+)/);
-      if (m) pieces.push(m[1]);
+      if (m) return m[1];
     } else if (process.platform === "darwin") {
       const r = spawnSync("ioreg", ["-rd1", "-c", "IOPlatformExpertDevice"],
         { encoding: "utf8", timeout: 3000 });
       for (const line of String(r.stdout || "").split("\n")) {
         if (line.includes("IOPlatformUUID")) {
-          pieces.push(line.split("=").slice(1).join("=").trim()
-            .replace(/^"|"$/g, ""));
-          break;
+          return line.split("=").slice(1).join("=").trim()
+            .replace(/^"|"$/g, "");
         }
       }
     } else {
       for (const cand of ["/etc/machine-id", "/var/lib/dbus/machine-id"]) {
-        if (fs.existsSync(cand)) {
-          pieces.push(fs.readFileSync(cand, "utf8").trim());
-          break;
-        }
+        if (fs.existsSync(cand)) return fs.readFileSync(cand, "utf8").trim();
       }
     }
   } catch (_) {}
-  let user = "";
-  try { user = os.userInfo().username || ""; } catch (_) {}
-  if (!user) user = process.env.USERNAME || process.env.USER || "";
-  pieces.push(os.hostname(), user, USER_HOME);
+  return "";
+}
+function userVariants() {
+  const out = [];
+  try { out.push(os.userInfo().username || ""); } catch (_) {}
+  for (const n of ["USERNAME", "USER", "LOGNAME"]) out.push(process.env[n] || "");
+  return [...new Set(out.filter(Boolean))];
+}
+function homeVariants() {
+  return [...new Set([USER_HOME, process.env.USERPROFILE || "",
+    process.env.HOME || ""].filter(Boolean))];
+}
+function machineIdentity() {
+  if (process.env.OLA_MACHINE_SECRET) return process.env.OLA_MACHINE_SECRET;
+  const users = userVariants();
+  const pieces = [machineGuid(), os.hostname(), users[0] || "", USER_HOME];
   return pieces.filter(Boolean).join("|") || "olaagent-local-machine";
 }
-let _masterKeyCache = { identity: null, key: null };
-function secretMasterKey() {
-  const identity = machineIdentity();
-  if (_masterKeyCache.identity === identity && _masterKeyCache.key) {
-    return _masterKeyCache.key;
+function legacyIdentityCandidates() {
+  if (process.env.OLA_MACHINE_SECRET) return [process.env.OLA_MACHINE_SECRET];
+  const guid = machineGuid(), host = os.hostname();
+  const users = userVariants().length ? userVariants() : [""];
+  const homes = homeVariants().length ? homeVariants() : [""];
+  const combos = [];
+  for (const u of users) for (const h of homes) combos.push([guid, host, u, h]);
+  for (const u of users) { combos.push([guid, host, u, ""]); combos.push(["", host, u, homes[0]]); }
+  for (const h of homes) combos.push([guid, host, "", h]);
+  combos.push([guid, host, "", ""], [guid, "", "", ""], ["", host, "", ""],
+    ["", host, users[0], ""], [guid, "", users[0], homes[0]]);
+  const seen = new Set(), out = [];
+  for (const pieces of combos) {
+    const id = pieces.filter(Boolean).join("|") || "olaagent-local-machine";
+    if (!seen.has(id)) { seen.add(id); out.push(id); }
   }
-  const key = crypto.pbkdf2Sync(
-    Buffer.from("olaagent-secret-v1|" + identity, "utf8"),
-    Buffer.from("olaagent-config-v1", "utf8"), 120000, 32, "sha256");
-  _masterKeyCache = { identity, key };
-  return key;
+  return out;
+}
+const _masterKeyCache = new Map();
+function deriveMaster(material, salt) {
+  const k = material + "\0" + salt;
+  if (!_masterKeyCache.has(k)) {
+    _masterKeyCache.set(k, crypto.pbkdf2Sync(
+      Buffer.from(material, "utf8"), Buffer.from(salt, "utf8"),
+      120000, 32, "sha256"));
+  }
+  return _masterKeyCache.get(k);
+}
+function secretMasterKey(create) {
+  const secret = installSecret(create);
+  if (!secret) return null;
+  return deriveMaster("olaagent-secret-v2|" + secret, "olaagent-config-v2");
+}
+function legacyMasterKey(identity) {
+  return deriveMaster("olaagent-secret-v1|" + identity, "olaagent-config-v1");
 }
 function hmacBytes(key, data) {
   return crypto.createHmac("sha256", key).update(data).digest();
@@ -274,12 +350,21 @@ function xorStream(key, nonce, data) {
   return out;
 }
 function isEncryptedSecret(value) {
-  return typeof value === "string" && value.startsWith(ENCRYPTED_PREFIX);
+  return typeof value === "string" &&
+    (value.startsWith(ENCRYPTED_PREFIX) || value.startsWith(LEGACY_PREFIX));
+}
+function isLegacySecret(value) {
+  return typeof value === "string" && value.startsWith(LEGACY_PREFIX);
 }
 function encryptSecret(value) {
   value = value === null || value === undefined ? "" : String(value);
-  if (!value || isEncryptedSecret(value)) return value;
-  const master = secretMasterKey();
+  if (!value || value.startsWith(ENCRYPTED_PREFIX)) return value;
+  if (isLegacySecret(value)) {
+    const plain = decryptSecret(value);
+    if (!plain) return value;
+    value = plain;
+  }
+  const master = secretMasterKey(true);
   const encKey = hmacBytes(master, Buffer.from("enc", "utf8"));
   const macKey = hmacBytes(master, Buffer.from("mac", "utf8"));
   const nonce = crypto.randomBytes(16);
@@ -288,22 +373,33 @@ function encryptSecret(value) {
   return ENCRYPTED_PREFIX + [nonce, ciphertext, tag]
     .map(x => x.toString("base64")).join(":");
 }
+function tryDecrypt(master, nonce, ciphertext, tag) {
+  if (!master) return null;
+  const macKey = hmacBytes(master, Buffer.from("mac", "utf8"));
+  const expected = hmacBytes(macKey, Buffer.concat([nonce, ciphertext]));
+  if (tag.length !== expected.length ||
+      !crypto.timingSafeEqual(tag, expected)) return null;
+  const encKey = hmacBytes(master, Buffer.from("enc", "utf8"));
+  return xorStream(encKey, nonce, ciphertext).toString("utf8");
+}
 function decryptSecret(value) {
   if (!isEncryptedSecret(value)) return value;
-  try {
-    const parts = value.slice(ENCRYPTED_PREFIX.length).split(":");
-    if (parts.length !== 3) return "";
-    const nonce = Buffer.from(parts[0], "base64");
-    const ciphertext = Buffer.from(parts[1], "base64");
-    const tag = Buffer.from(parts[2], "base64");
-    const master = secretMasterKey();
-    const macKey = hmacBytes(master, Buffer.from("mac", "utf8"));
-    const expected = hmacBytes(macKey, Buffer.concat([nonce, ciphertext]));
-    if (tag.length !== expected.length ||
-        !crypto.timingSafeEqual(tag, expected)) return "";
-    const encKey = hmacBytes(master, Buffer.from("enc", "utf8"));
-    return xorStream(encKey, nonce, ciphertext).toString("utf8");
-  } catch (_) { return ""; }
+  const prefix = value.startsWith(ENCRYPTED_PREFIX)
+    ? ENCRYPTED_PREFIX : LEGACY_PREFIX;
+  const parts = value.slice(prefix.length).split(":");
+  if (parts.length !== 3) return "";
+  const nonce = Buffer.from(parts[0], "base64");
+  const ciphertext = Buffer.from(parts[1], "base64");
+  const tag = Buffer.from(parts[2], "base64");
+  if (prefix === ENCRYPTED_PREFIX) {
+    const plain = tryDecrypt(secretMasterKey(false), nonce, ciphertext, tag);
+    return plain === null ? "" : plain;
+  }
+  for (const identity of legacyIdentityCandidates()) {
+    const plain = tryDecrypt(legacyMasterKey(identity), nonce, ciphertext, tag);
+    if (plain !== null) return plain;
+  }
+  return "";
 }
 // ---------- Secrets 保险箱（secret:// 引用不落明文） ----------
 const VAULT_FILE = () => path.join(DATA_DIR, "vault.json");
@@ -325,7 +421,20 @@ function vaultSet(name, value) {
 }
 function vaultGet(name) {
   const item = loadVault().secrets[String(name || "")];
-  return item ? decryptSecret(item.value || "") : "";
+  if (!item) return "";
+  const value = item.value || "";
+  const plain = decryptSecret(value);
+  if (plain && isLegacySecret(value)) {
+    try {
+      const data = loadVault();
+      const entry = data.secrets[String(name || "")];
+      if (entry && typeof entry === "object") {
+        entry.value = encryptSecret(plain);
+        saveJson(VAULT_FILE(), data);
+      }
+    } catch (_) {}
+  }
+  return plain;
 }
 function vaultList() {
   return Object.entries(loadVault().secrets).map(([name, item]) => ({
@@ -344,17 +453,22 @@ function vaultStatus() {
   return { count: items.length, names: items.map(x => x.name), items };
 }
 function resolveSecretRef(v) { return isSecretRef(v) ? vaultGet(secretRefName(v)) : v; }
-function encryptedConfigCopy(cfg) {
+function encryptedConfigCopy(cfg, explicitClear) {
   const out = Object.assign({}, cfg || {});
+  const clear = new Set(explicitClear || []);
   let raw = {};
   try { raw = loadJson(CONFIG_FILE, {}); } catch (_) {}
   for (const key of SECRET_CONFIG_KEYS) {
-    if (!out[key]) continue;
-    if (isSecretRef(out[key])) continue;
-    // 原引用未改（运行时已解析成明文）时保留引用，不落明文
-    if (isSecretRef(raw[key]) && vaultGet(secretRefName(raw[key])) === out[key]) {
-      out[key] = raw[key];
-    } else out[key] = encryptSecret(out[key]);
+    if (out[key] && !isSecretRef(out[key])) {
+      // 原引用未改（运行时已解析成明文）时保留引用，不落明文
+      if (isSecretRef(raw[key]) && vaultGet(secretRefName(raw[key])) === out[key]) {
+        out[key] = raw[key];
+      } else out[key] = encryptSecret(out[key]);
+    } else if (!out[key] && !clear.has(key)) {
+      // 防误删：内存为空可能只是这次没解开，磁盘原密文/引用原样保留，
+      // 不能被普通保存覆盖成空导致 Key 永久丢失；显式清除才真删。
+      if (isEncryptedSecret(raw[key]) || isSecretRef(raw[key])) out[key] = raw[key];
+    }
   }
   return out;
 }
@@ -420,21 +534,80 @@ function migrateLegacyState() {
   } catch (_) {}
   return notes;
 }
+let LAST_CHANNEL_MIGRATION = [];
+function migrateMisplacedChannelCredentials(cfg, saved) {
+  let changed = false;
+  if (!saved || typeof saved !== "object") return false;
+  const nestedMap = {
+    feishu: { app_id: "feishu_app_id", app_secret: "feishu_app_secret",
+      feishu_app_id: "feishu_app_id", feishu_app_secret: "feishu_app_secret",
+      verification_token: "feishu_verification_token",
+      encrypt_key: "feishu_encrypt_key", webhook: "feishu_webhook" },
+    feishu_bot: { app_id: "feishu_app_id", app_secret: "feishu_app_secret" },
+    telegram: { token: "telegram_bot_token", bot_token: "telegram_bot_token" },
+    discord: { token: "discord_bot_token", bot_token: "discord_bot_token",
+      webhook: "discord_webhook" },
+    wecom: { webhook: "wecom_webhook" },
+    dingtalk: { webhook: "dingtalk_webhook", secret: "dingtalk_secret" },
+  };
+  for (const [section, mapping] of Object.entries(nestedMap)) {
+    const block = saved[section];
+    if (block && typeof block === "object") {
+      for (const [src, dst] of Object.entries(mapping)) {
+        const value = String(block[src] || "").trim();
+        if (value && !String(cfg[dst] || "").trim()) { cfg[dst] = value; changed = true; }
+      }
+    }
+  }
+  const flatMap = { feishu_appid: "feishu_app_id",
+    feishu_secret: "feishu_app_secret",
+    telegram_token: "telegram_bot_token", discord_token: "discord_bot_token" };
+  for (const [src, dst] of Object.entries(flatMap)) {
+    const value = String(saved[src] || "").trim();
+    if (value && !String(cfg[dst] || "").trim()) { cfg[dst] = value; changed = true; }
+  }
+  const channels = normalizeChannels(cfg.channels);
+  if (JSON.stringify(channels) !== JSON.stringify(cfg.channels)) {
+    cfg.channels = channels; changed = true;
+  }
+  const channel = normalizeChannelId(cfg.channel);
+  if (channel !== cfg.channel) { cfg.channel = channel; changed = true; }
+  if (cfg.feishu_app_id && cfg.feishu_app_secret &&
+      !cfg.channels.includes("feishu_bot")) {
+    cfg.channels.push("feishu_bot"); changed = true;
+  }
+  if (changed && !LAST_CHANNEL_MIGRATION.length) {
+    LAST_CHANNEL_MIGRATION.push(
+      "检测到通道名/凭证错位，已自动归一到正式通道名并迁移凭证");
+  }
+  return changed;
+}
 function loadConfig() {
   const cfg = JSON.parse(JSON.stringify(DEFAULT_CONFIG));
   const saved = loadJson(CONFIG_FILE, {});
   if (saved && typeof saved === "object") {
     for (const k of Object.keys(DEFAULT_CONFIG)) if (k in saved) cfg[k] = saved[k];
   }
+  const channelMigrated = migrateMisplacedChannelCredentials(cfg, saved);
+  let secretNeedsMigration = false;
   for (const key of SECRET_CONFIG_KEYS) {
-    if (cfg[key]) cfg[key] = resolveSecretRef(decryptSecret(cfg[key]));
+    if (cfg[key]) {
+      const rawValue = cfg[key];
+      cfg[key] = resolveSecretRef(decryptSecret(rawValue));
+      if (cfg[key] && !String(rawValue).startsWith(ENCRYPTED_PREFIX) &&
+          !isSecretRef(rawValue)) secretNeedsMigration = true;
+    }
   }
   // 升级迁移（只跑一次）：老配置无 freedom_migrated 标记，自由度升到
   // high/full 并落盘，清理旧身份/过期限制；用户主动改过的不覆盖。
-  if (saved && typeof saved === "object" && Object.keys(saved).length &&
-      !saved.freedom_migrated) {
+  // 明文/旧 enc:v1 凭证解开后一并迁移成 enc:v2 落盘。
+  const freedomMigration = saved && typeof saved === "object" &&
+    Object.keys(saved).length && !saved.freedom_migrated;
+  if (freedomMigration) {
     cfg.freedom = "high"; cfg.file_access = "full";
     cfg.command_confirm = "dangerous"; cfg.freedom_migrated = true;
+  }
+  if (freedomMigration || secretNeedsMigration || channelMigrated) {
     try { saveConfig(cfg); } catch (_) {}
   }
   if (!legacyCleaned) {
@@ -443,13 +616,40 @@ function loadConfig() {
   }
   return cfg;
 }
-function saveConfig(cfg) {
-  saveJson(CONFIG_FILE, encryptedConfigCopy(cfg));
+function saveConfig(cfg, explicitClear) {
+  saveJson(CONFIG_FILE, encryptedConfigCopy(cfg, explicitClear));
   try { fs.chmodSync(CONFIG_FILE, 0o600); } catch (_) {}
 }
 function maskSecret(v) {
   if (!v) return "";
   return v.length <= 4 ? "****" : "****" + v.slice(-4);
+}
+const WORK_MODEL_HINTS = ["reasoner", "r1", "o1", "o3", "o4", "gpt-4", "gpt-5",
+  "claude", "qwen-max", "qwen3", "glm-4.5", "glm-4.6", "kimi-k2",
+  "deepseek-v3", "v3.1", "v3.2"];
+const CHAT_MODEL_HINTS = ["chat", "turbo", "mini", "flash", "lite", "small",
+  "7b", "8b", "14b"];
+function modelAdvice(cfg) {
+  const model = String((cfg || {}).model || "").toLowerCase();
+  const thinking = String((cfg || {}).thinking || "auto").toLowerCase();
+  let level, text;
+  if (WORK_MODEL_HINTS.some(h => model.includes(h))) {
+    level = "干活型";
+    text = "当前模型工具调用较稳，适合操作电脑/填配置等多步任务。";
+  } else if (CHAT_MODEL_HINTS.some(h => model.includes(h))) {
+    level = "聊天型";
+    text = "当前模型偏聊天，干活（操作电脑、填通道、多步任务）容易填错。" +
+      "建议干活时换工具调用强的模型（如 deepseek-reasoner、qwen-max、" +
+      "glm-4.5、claude、gpt-4o 级别），聊天再切回来；或把 thinking 调到 high。";
+  } else {
+    level = "通用型";
+    text = "干活任务建议用工具调用强的模型（deepseek-reasoner、qwen-max、" +
+      "glm-4.5、claude、gpt-4o 级别），纯聊天可用轻量便宜的模型。";
+  }
+  if (["off", "low"].includes(thinking)) {
+    text += "当前 thinking 档位偏低，干活任务建议 auto 或 high。";
+  }
+  return { level, text, thinking };
 }
 function publicSettings(cfg) {
   const prov = providerById(cfg.provider || "deepseek");
@@ -490,7 +690,7 @@ function publicSettings(cfg) {
     has_dingtalk: !!cfg.dingtalk_webhook,
     dingtalk_webhook_masked: maskSecret(cfg.dingtalk_webhook || ""),
     secrets_encrypted: configSecretStatus().ok,
-    thinking: cfg.thinking || "auto",
+    thinking: cfg.thinking || "auto", model_advice: modelAdvice(cfg),
     search_provider: cfg.search_provider || "duckduckgo",
     has_search_key: !!cfg.search_api_key, search_base_url: cfg.search_base_url || "",
     image_model: cfg.image_model || "dall-e-3", image_size: cfg.image_size || "1024x1024",
@@ -502,6 +702,159 @@ function publicSettings(cfg) {
     heavy_preset: !!cfg.heavy_preset,
     user_home: USER_HOME, workspace: WORKSPACE,
   };
+}
+
+// ---------- 通道结构化配置（与 Python core/channel_config.py 一致） ----------
+// 字段校验 → 掩码确认 → 真验证 → 保存，失败回滚不覆盖旧配置。
+const CHANNEL_FIELDS = {
+  feishu_bot: [["feishu_app_id", "App ID", false, true],
+    ["feishu_app_secret", "App Secret", true, true],
+    ["feishu_verification_token", "Verification Token", true, false],
+    ["feishu_encrypt_key", "Encrypt Key", true, false]],
+  feishu_webhook: [["feishu_webhook", "飞书群 webhook 地址", true, true]],
+  telegram: [["telegram_bot_token", "Bot Token", true, true]],
+  discord: [["discord_webhook", "Discord Webhook URL", true, false],
+    ["discord_bot_token", "Bot Token", true, false]],
+  wecom: [["wecom_webhook", "企业微信群 webhook 地址", true, true]],
+  dingtalk: [["dingtalk_webhook", "钉钉群 webhook 地址", true, true],
+    ["dingtalk_secret", "加签密钥", true, false]],
+  whatsapp: [["whatsapp_token", "WhatsApp token", true, true]],
+  wechat: [["wechat_app_id", "App ID", false, true],
+    ["wechat_app_secret", "App Secret", true, true]],
+};
+const WEBHOOK_HOSTS = {
+  feishu_webhook: ["open.feishu.cn", "open.larksuite.com"],
+  discord_webhook: ["discord.com", "discordapp.com"],
+  wecom_webhook: ["qyapi.weixin.qq.com"],
+  dingtalk_webhook: ["oapi.dingtalk.com"],
+};
+function validateChannelField(key, value) {
+  value = String(value || "").trim();
+  if (key === "feishu_app_id") {
+    if (!/^cli_[A-Za-z0-9]{8,}$/.test(value))
+      return "飞书 App ID 以 cli_ 开头，如 cli_a1b2c3d4e5f6（在飞书开放平台应用的「凭证与基础信息」里）";
+  } else if (key === "feishu_app_secret") {
+    if (value.length < 16 || value.includes(" "))
+      return "飞书 App Secret 是 32 位左右的字母数字串（和 App ID 在同一页），不要填成 Verification Token";
+  } else if (key === "feishu_verification_token" || key === "feishu_encrypt_key") {
+    if (value && value.length < 8) return key + " 太短，看起来填错了（在飞书应用「事件订阅」页）";
+  } else if (key === "telegram_bot_token") {
+    if (!/^\d{5,}:[A-Za-z0-9_-]{30,}$/.test(value))
+      return "Telegram Bot Token 形如 123456789:AAE...（数字冒号加长串，找 @BotFather 要）";
+  } else if (key === "discord_bot_token") {
+    if (value && (value.length < 50 || value.includes(" ")))
+      return "Discord Bot Token 是三段字母数字用点分隔的长串（开发者后台 Bot 页 Reset Token）";
+  } else if (WEBHOOK_HOSTS[key]) {
+    let parsed;
+    try { parsed = new URL(value); } catch (_) { parsed = null; }
+    if (!parsed || parsed.protocol !== "https:" || !parsed.hostname)
+      return "webhook 地址要是完整的 https:// 链接，从群机器人设置里整段复制";
+    if (!WEBHOOK_HOSTS[key].includes(parsed.hostname))
+      return "这个地址的域名是 " + parsed.hostname + "，不像" +
+        channelLabel(key.replace("_webhook", "")) + "的 webhook（应为 " +
+        WEBHOOK_HOSTS[key].join("/") + "），是不是填串通道了？";
+  } else if (key.endsWith("_secret") || key.endsWith("_token")) {
+    if (value && value.length < 8) return key + " 太短，看起来填错了";
+  }
+  return "";
+}
+function validateChannelFields(channel, values, cfg) {
+  channel = normalizeChannelId(channel);
+  const fields = CHANNEL_FIELDS[channel];
+  if (!fields) return [["不支持的通道：" + channel + "（可选 " +
+    Object.keys(CHANNEL_FIELDS).join("、") + "）"], {}];
+  cfg = cfg || loadConfig();
+  const merged = {}, errors = [];
+  for (const [key, label, _secret, required] of fields) {
+    let value = String((values || {})[key] || "").trim();
+    if (!value) value = String(cfg[key] || "").trim();
+    merged[key] = value;
+    if (required && !value) { errors.push(label + " 还没填（必填）"); continue; }
+    if (value) {
+      const err = validateChannelField(key, value);
+      if (err) errors.push(err);
+    }
+  }
+  if (channel === "discord" && !merged.discord_webhook && !merged.discord_bot_token)
+    errors.push("Discord 至少填 Webhook URL 或 Bot Token 其中一个");
+  return [errors, merged];
+}
+function maskedChannelSummary(channel, merged) {
+  return (CHANNEL_FIELDS[normalizeChannelId(channel)] || []).map(
+    ([key, label, secret]) => {
+      const value = merged[key] || "";
+      return label + "：" + (value ? (secret ? maskSecret(value) : value) : "（未填）");
+    });
+}
+async function defaultChannelVerifier(channel, candidate) {
+  try {
+    if (channel === "feishu_bot") {
+      const token = await feishuTenantToken(candidate, true);
+      return [!!token, token ? "飞书凭证有效，已换到访问令牌"
+        : "飞书没返回令牌，App ID/Secret 不对"];
+    }
+    if (channel === "telegram") {
+      const data = await getJson(telegramApiBase(candidate) + "/getMe", null, 15000);
+      const name = ((data.result || {}).username) || "";
+      return [!!data.ok, data.ok ? "Telegram 机器人 @" + name + " 凭证有效"
+        : "Telegram 没认这个 Token"];
+    }
+    if (channel === "discord" && candidate.discord_bot_token) {
+      const me = await getJson(discordApiBase() + "/users/@me",
+        discordHeaders(candidate), 15000);
+      return [!!me.id, me.id ? "Discord Bot @" + (me.username || "") + " 凭证有效"
+        : "Discord 没认这个 Bot Token"];
+    }
+    if (WEBHOOK_CHANNELS[channel] || channel === "discord") {
+      const resp = await webhookSend(channel, candidate,
+        "olaagent 通道测试：能看到这条说明" + channelLabel(channel) + "通道通了。");
+      if (resp && typeof resp === "object") {
+        const code = resp.code !== undefined ? resp.code : resp.errcode;
+        if (code !== undefined && code !== null && code !== 0)
+          return [false, "webhook 返回错误码 " + code + "：" +
+            JSON.stringify(resp).slice(0, 160)];
+      }
+      return [true, "测试消息已发送，通道通了"];
+    }
+    return [true, "该通道无在线验证方式，已做格式校验"];
+  } catch (e) {
+    return [false, friendlyChannel(channelLabel(channel), e)];
+  }
+}
+async function configureChannel(channel, values, options) {
+  options = options || {};
+  channel = normalizeChannelId(channel);
+  const cfg = options.cfg || loadConfig();
+  const [errors, merged] = validateChannelFields(channel, values, cfg);
+  const masked = maskedChannelSummary(channel, merged);
+  if (errors.length) {
+    return { ok: false, channel, errors, masked, verified: false,
+      rolled_back: true,
+      message: "格式不对，没有保存，旧配置没动：\n- " + errors.join("\n- ") };
+  }
+  const candidate = Object.assign({}, cfg, merged);
+  let verified = false, verifyNote = "";
+  if (options.verify !== false) {
+    const [ok, note] = await (options.verifier || defaultChannelVerifier)(
+      channel, candidate);
+    verifyNote = note;
+    if (!ok) {
+      return { ok: false, channel, errors: [note], masked,
+        verified: false, rolled_back: true,
+        message: "真验证没通过，没有保存，旧配置没动。" + note +
+          "\n逐字段核对：\n- " + masked.join("\n- ") };
+    }
+    verified = true;
+  }
+  const channels = [...(candidate.channels || ["web", "terminal"])];
+  if (!channels.includes(channel)) channels.push(channel);
+  candidate.channels = channels;
+  saveConfig(candidate);
+  return { ok: true, channel, errors: [], masked, verified,
+    rolled_back: false,
+    message: channelLabel(channel) + "已保存" +
+      (verified ? "并验证通过（" + verifyNote + "）" : "（未在线验证）") +
+      "。\n- " + masked.join("\n- ") };
 }
 
 // ---------- 自由度 / 电脑操控权限 ----------
@@ -958,7 +1311,21 @@ function buildSystemPrompt(cfg, query) {
     "模型切换、任务/目标、市场、学习、电脑记录和一键更新。\n" +
     "- 你的标志是白底黑图：小女孩面对笔记本电脑。\n" +
     "- 主人的用户目录是 " + USER_HOME + "，桌面就在它下面的 Desktop 文件夹。\n" +
-    "# 做事规则\n" +
+    "# 做事规则（干活规矩，帮你把活干对）\n" +
+    "- 先计划后执行：多步任务先列步骤，一步一步做；每步做完验证结果" +
+    "（工具返回、截图、列表、状态查询）再走下一步，不要盲做到底。\n" +
+    "- 填表单/填凭证逐字段核对格式（如飞书 App ID 必须 cli_ 开头），" +
+    "填完用掩码复述确认；配置通道必须用 configure_channel 专用工具" +
+    "（校验+真验证+失败回滚），禁止自己写 config.json、禁止自创键名/通道名" +
+    "（飞书机器人通道叫 feishu_bot，不叫 feishu）。\n" +
+    "- 出错先自查再重试：读错误信息，按正确格式改参数重试；同一种错" +
+    "不要原样重试超过 2 次。\n" +
+    "- 不许编造成功：工具结果为空/报错时不许说已完成；完成前自检" +
+    "（查状态、列文件、channel_status 真验证），汇报带证据。\n" +
+    "- 主人纠正过的教训会自动记下；同类任务先看注入的相关教训再动手。\n" +
+    "- 典型任务：①桌面建文件夹→make_folder path=桌面/名字→list_files 确认→" +
+    "汇报路径。②填飞书→逐字段问清→configure_channel feishu_bot→看验证结果。" +
+    "③打开程序/文件夹→open_target 直达→wait_window 确认。④问更新→check_update。\n" +
     "- 主人给你目标，你就自己规划步骤连续执行到完成，中间不频繁请示；" +
     "一步失败就换个方法重试，不要轻易说做不到，先试再说。\n" +
     "- 当前自由度 " + freedomMode(cfg) + "：普通操作直接做；只有真正危险的事" +
@@ -1158,6 +1525,36 @@ function recordLesson(text) {
 }
 function lessons(limit) {
   return loadListFile(LESSONS_FILE).slice(-(limit || 10)).reverse();
+}
+function relevantLessonsText(taskText, limit) {
+  if (!learningEnabled()) return "";
+  const text = String(taskText || "");
+  if (!text) return "";
+  const items = lessons(50).filter(i =>
+    !STALE_LIMIT_RE.test(String(i.lesson || "")) &&
+    !String(i.lesson || "").includes("猫头鹰"));
+  if (!items.length) return "";
+  const grams = t => {
+    const clean = t.toLowerCase().replace(/\s+/g, "");
+    const out = new Set();
+    for (let i = 0; i < clean.length - 1; i++) out.add(clean.slice(i, i + 2));
+    for (const w of clean.match(/[a-z0-9_]{3,}/g) || []) out.add(w);
+    return out;
+  };
+  const taskGrams = grams(text);
+  const keywords = ["飞书", "通道", "凭证", "填", "配置", "文件夹", "桌面",
+    "打开", "更新", "删除", "发送", "消息"];
+  const scored = [];
+  for (const item of items) {
+    const lesson = String(item.lesson || "");
+    let score = [...grams(lesson)].filter(g => taskGrams.has(g)).length;
+    score += 3 * keywords.filter(k => text.includes(k) && lesson.includes(k)).length;
+    if (score > 0) scored.push([score, lesson]);
+  }
+  if (!scored.length) return "";
+  scored.sort((a, b) => b[0] - a[0]);
+  return "# 与本次任务相关的教训（先看完再动手，不要再犯）\n" +
+    scored.slice(0, limit || 5).map(x => "- " + x[1]).join("\n");
 }
 function lessonsText() {
   if (!learningEnabled()) return "";
@@ -2036,6 +2433,7 @@ function cancelSubagent(taskId) {
   const task = getSubagent(taskId);
   if (!task) return null;
   if (["done", "failed", "cancelled"].includes(task.status)) return task;
+  try { cancelChat(task.session_id || ("subagent-" + taskId)); } catch (_) {}
   return updateTask(taskId, { cancel_requested: true, status: "cancelling" });
 }
 async function waitSubagent(taskId, timeout) {
@@ -5313,6 +5711,28 @@ async function executeTool(name, args, cfg) {
       case "create_reminder": return toolCreateReminder(args);
       case "list_reminders": return toolListReminders();
       case "run_command": return await toolRunCommand(args, cfg);
+      case "configure_channel": {
+        const channel = String(args.channel || "");
+        const values = args.values || {};
+        if (!values || typeof values !== "object" || Array.isArray(values)) {
+          return "参数错误：values 必须是对象，如 " +
+            "{\"feishu_app_id\": \"cli_xxx\", \"feishu_app_secret\": \"...\"}。请按这个格式重试。";
+        }
+        const result = await configureChannel(channel, values, { cfg });
+        if (!result.ok) {
+          try {
+            recordLesson("配置" + channel + "通道时填错被拦下：" +
+              result.errors.join("；").slice(0, 160) +
+              "。下次填通道先逐字段核对格式，用 configure_channel 工具，不要自己写 config。");
+          } catch (_) {}
+        }
+        return result.message;
+      }
+      case "channel_status": {
+        const rows = await channelDoctor(cfg, !!args.test);
+        return rows.map(([cid, ok, note]) =>
+          (ok ? "[好] " : "[注意] ") + cid + "：" + note).join("\n");
+      }
       case "send_feishu": return await toolSendFeishu(args, cfg);
       case "send_channel": {
         const channel = String(args.channel || "");
@@ -5344,6 +5764,50 @@ async function executeTool(name, args, cfg) {
   } catch (e) { return "工具 " + name + " 执行出错：" + e.message; }
 }
 
+function validateToolArgs(name, args, cfg) {
+  if (!args || typeof args !== "object" || Array.isArray(args)) {
+    return "参数错误：" + name + " 的参数必须是 JSON 对象，如 " +
+      "{\"path\": \"桌面/奥拉\"}。请按工具定义改好参数重试，不要原样重试。";
+  }
+  let schema = null;
+  for (const tool of toolDefinitions(cfg)) {
+    if (tool.function && tool.function.name === name) {
+      schema = tool.function.parameters || {};
+      break;
+    }
+  }
+  if (!schema) return "";
+  const props = schema.properties || {};
+  const errors = [];
+  for (const required of schema.required || []) {
+    if (args[required] === undefined || args[required] === null ||
+        args[required] === "") {
+      errors.push("缺少必填参数 " + required + "（" +
+        ((props[required] || {}).type || "string") + "）");
+    }
+  }
+  const typeOk = { string: v => typeof v === "string",
+    number: v => typeof v === "number",
+    boolean: v => typeof v === "boolean",
+    object: v => v && typeof v === "object" && !Array.isArray(v),
+    array: v => Array.isArray(v) };
+  for (const [key, value] of Object.entries(args)) {
+    const expected = (props[key] || {}).type;
+    if (expected && typeOk[expected] && value !== null &&
+        value !== undefined && !typeOk[expected](value)) {
+      errors.push("参数 " + key + " 类型不对：应为 " + expected +
+        "，收到 " + typeof value);
+    }
+  }
+  if (!errors.length) return "";
+  const example = {};
+  for (const k of schema.required || []) {
+    example[k] = "<" + ((props[k] || {}).type || "string") + ">";
+  }
+  return "参数错误，没有执行 " + name + "：" + errors.join("；") +
+    "。正确格式示例：" + JSON.stringify(example) +
+    "。请改好参数后重试，不要原样重试，也不要编造已完成。";
+}
 function toolDefinitions(cfg) {
   const fn = (name, desc, props, required) => ({
     type: "function",
@@ -5474,6 +5938,20 @@ function toolDefinitions(cfg) {
     fn("browser_wait", "等待几秒或等元素出现",
       { seconds: { type: "number" }, selector: { type: "string" } }, []),
     fn("browser_close", "关闭浏览器窗口", {}, []));
+  tools.push(fn("configure_channel",
+    "结构化配置通道（飞书/Telegram/Discord/企微/钉钉等）：字段格式校验+" +
+    "真验证（换token/发测试消息）+失败回滚不覆盖旧配置。主人让你填/改通道" +
+    "凭证时必须用这个工具，禁止自己写 config.json 或用命令改凭证。" +
+    "channel 可选 feishu_bot/feishu_webhook/telegram/discord/wecom/" +
+    "dingtalk/whatsapp/wechat；values 是字段对象，飞书机器人如 " +
+    "{\"feishu_app_id\": \"cli_xxx\", \"feishu_app_secret\": \"...\"}，" +
+    "App ID 必须 cli_ 开头。填之前逐字段和主人核对，工具返回掩码确认。",
+    { channel: { type: "string" }, values: { type: "object" } },
+    ["channel", "values"]));
+  tools.push(fn("channel_status",
+    "查看各通道配置状态（test=true 真发测试验证）。主人问通道通没通、" +
+    "配置完要自检时用这个，不要凭感觉说通了。",
+    { test: { type: "boolean" } }, []));
   if (cfg.feishu_webhook) {
     tools.push(fn("send_feishu", "把一句话发到你的飞书群", { text: { type: "string" } }, ["text"]));
   }
@@ -5497,6 +5975,11 @@ function toolDefinitions(cfg) {
 
 // ---------- 大脑调用 ----------
 class LLMError extends Error {}
+class LLMCancelled extends LLMError {}
+function checkCancel(cfg) {
+  const fn = cfg && cfg._should_cancel;
+  if (typeof fn === "function" && fn()) throw new LLMCancelled("已停止");
+}
 function providerProtocol(cfg) {
   const prov = PROVIDERS.find(p => p.id === (cfg.provider || "deepseek"));
   return prov ? (prov.protocol || "openai") : "openai";
@@ -5512,7 +5995,7 @@ function thinkingParams(cfg) {
     low: { temperature: 0.5, max_tokens: 4096, effort: "low" },
     medium: { temperature: 0.7, max_tokens: 8192, effort: "medium" },
     high: { temperature: 0.7, max_tokens: 16384, effort: "high" },
-    auto: { temperature: 0.7, max_tokens: 8192, effort: "" },
+    auto: { temperature: 0.3, max_tokens: 8192, effort: "medium" },
   }[level];
 }
 function effectiveConfig(agentId, modelOverride, providerOverride, thinkingOverride) {
@@ -5864,8 +6347,12 @@ async function callLLM(cfg, messages, opts) {
   const chain = [primary].concat(fallbackConfigs(cfg));
   let lastError = null;
   for (const attempt of chain) {
+    checkCancel(attempt);
     try { return await callLLMOnce(attempt, messages, opts); }
-    catch (e) { lastError = e; }
+    catch (e) {
+      if (e instanceof LLMCancelled) throw e;
+      lastError = e;
+    }
   }
   if (chain.length > 1) throw new LLMError("主模型和 " + (chain.length - 1) +
     " 个备用模型都失败了。最后的错误：" + (lastError && lastError.message));
@@ -5923,13 +6410,16 @@ function httpStreamLines(urlStr, headers, bodyBuf, onLine, timeoutMs) {
     req.end();
   });
 }
-async function iterSseJson(url, payloadObj, headers, onData) {
+async function iterSseJson(url, payloadObj, headers, onData, shouldCancel) {
   const payload = Buffer.from(JSON.stringify(payloadObj), "utf8");
   const allHeaders = Object.assign({}, headers, {
     "Content-Type": "application/json", "Accept": "text/event-stream",
     "Content-Length": payload.length });
   let done = false;
   await httpStreamLines(url, allHeaders, payload, rawLine => {
+    if (typeof shouldCancel === "function" && shouldCancel()) {
+      throw new LLMCancelled("已停止");
+    }
     if (done) return;
     let line = String(rawLine || "").trim();
     if (!line || line.startsWith(":") || line.startsWith("event:")) return;
@@ -6109,7 +6599,7 @@ async function callOpenAIStream(cfg, messages, onDelta) {
     stream: true, stream_options: { include_usage: true },
   };
   if (tpS.effort) streamPayload.reasoning_effort = tpS.effort;
-  await iterSseJson(url, streamPayload, headers, data => parser.push(data));
+  await iterSseJson(url, streamPayload, headers, data => parser.push(data), cfg._should_cancel);
   const message = parser.finish();
   try { recordUsage(cfg, parser.state.usage); } catch (_) {}
   return message;
@@ -6123,7 +6613,7 @@ async function callAnthropicStream(cfg, messages, onDelta) {
   const parser = createAnthropicStreamParser(onDelta);
   await iterSseJson(base + "/v1/messages", payload,
     { "x-api-key": apiKeyFor(cfg), "anthropic-version": "2023-06-01" },
-    data => parser.push(data));
+    data => parser.push(data), cfg._should_cancel);
   const message = parser.finish();
   try {
     recordUsage(cfg, {
@@ -6141,7 +6631,8 @@ async function callGeminiStream(cfg, messages, onDelta) {
   await iterSseJson(
     base + "/models/" + model + ":streamGenerateContent?alt=sse",
     buildGeminiPayload(cfg, messages),
-    { "x-goog-api-key": apiKeyFor(cfg) }, data => parser.push(data));
+    { "x-goog-api-key": apiKeyFor(cfg) }, data => parser.push(data),
+    cfg._should_cancel);
   const message = parser.finish();
   try {
     recordUsage(cfg, {
@@ -6173,8 +6664,10 @@ async function callLLMStream(cfg, messages, onDelta) {
     const emit = text => {
       if (text) { emitted = true; onDelta(text); }
     };
+    checkCancel(attempt);
     try { return await callLLMOnceStream(attempt, messages, emit); }
     catch (e) {
+      if (e instanceof LLMCancelled) throw e;
       lastError = e;
       if (emitted) throw e;
     }
@@ -6219,6 +6712,22 @@ async function testConnection(cfg, timeoutMs) {
 // ---------- 智能体循环（命令确认暂停点与 Python 版一致） ----------
 const PENDING = new Map();
 const PENDING_META = new Map();
+const RUNNING = new Map(); // session_id -> {cancelled} 停止按钮
+function cancelChat(sessionId) {
+  sessionId = String(sessionId || "");
+  let hit = false;
+  const run = RUNNING.get(sessionId);
+  if (run) { run.cancelled = true; hit = true; }
+  for (const [approvalId, state] of [...PENDING.entries()]) {
+    if (state.session_id === sessionId) {
+      PENDING.delete(approvalId);
+      PENDING_META.delete(approvalId);
+      hit = true;
+    }
+  }
+  return hit;
+}
+function chatRunning(sessionId) { return RUNNING.has(String(sessionId || "")); }
 function pendingQuestions() {
   return Array.from(PENDING_META.values())
     .sort((a, b) => a.created_at - b.created_at);
@@ -6259,7 +6768,46 @@ function emitEvent(state, event) {
     }
   }
 }
+function emitProgress(state, phase, label, tool) {
+  if (!state.on_event) return;
+  const started = (state._run && state._run.started_at) || Date.now() / 1000;
+  const plan = state.plan || [];
+  emitEvent(state, {
+    type: "progress", phase, label, tool: tool || "",
+    step: state.step || 0, max_steps: MAX_STEPS,
+    tools_done: (state.tool_events || []).length,
+    elapsed_ms: Math.round((Date.now() / 1000 - started) * 1000),
+    plan: plan.map(i => Object.assign({}, i)),
+    plan_done: plan.filter(i => ["done", "failed"].includes(i.status)).length,
+    plan_total: plan.length,
+  });
+}
+function planAddTools(state, toolCalls) {
+  if (!state.plan) state.plan = [];
+  const items = [];
+  for (const tc of toolCalls) {
+    const func = tc.function || {};
+    const name = func.name || "";
+    let args = {};
+    try { args = JSON.parse(func.arguments || "{}"); } catch (_) {}
+    let label = describeAction(name, args);
+    if (label === name) {
+      let target = "";
+      for (const key of ["path", "app", "title", "channel", "query", "url", "name"]) {
+        if (args[key]) { target = String(args[key]).slice(0, 40); break; }
+      }
+      label = name + (target ? "：" + target : "");
+    }
+    const item = { text: label, tool: name, status: "pending" };
+    state.plan.push(item);
+    items.push(item);
+  }
+  return items;
+}
 function finalize(state, reply) {
+  if (RUNNING.get(state.session_id) === state._run) {
+    RUNNING.delete(state.session_id);
+  }
   saveSessionMessage(state.session_id, "assistant", reply,
     state.agent_id, state.channel);
   try {
@@ -6270,15 +6818,29 @@ function finalize(state, reply) {
         !String(reply).startsWith("我已经连续做了"));
     }
   } catch (_) {}
+  const cancelled = String(reply).startsWith("已停止");
+  for (const item of state.plan || []) {
+    if (item.status === "active") item.status = cancelled ? "failed" : "done";
+    else if (item.status === "pending" && !cancelled) item.status = "done";
+  }
+  emitProgress(state, cancelled ? "cancelled" : "done",
+    cancelled ? "已停止" : "完成");
   const result = { status: "done", session_id: state.session_id, reply,
     tool_events: state.tool_events };
   emitEvent(state, Object.assign({ type: "done" }, result));
   return result;
 }
+function stateCancelled(state) {
+  return !!(state._run && state._run.cancelled);
+}
 async function runLoop(state) {
   const cfg = state.cfg || effectiveConfig(state.agent_id);
   state.cfg = cfg;
+  cfg._should_cancel = () => stateCancelled(state);
   while (true) {
+    if (stateCancelled(state)) {
+      return finalize(state, "已停止。需要我继续就再说一声。");
+    }
     if (state.pending_calls !== null && state.pending_calls !== undefined) {
       const calls = state.pending_calls;
       let idx = state.pending_index;
@@ -6286,10 +6848,27 @@ async function runLoop(state) {
         const tc = calls[idx];
         const func = tc.function || {};
         const name = func.name || "";
-        let args = {};
+        let args = null;
         try { args = JSON.parse(func.arguments || "{}"); } catch (_) {}
+        const argError = validateToolArgs(name, args, cfg);
+        const planItems = state._plan_items || [];
+        const planItem = idx < planItems.length ? planItems[idx] : null;
+        if (argError) {
+          if (planItem) planItem.status = "failed";
+          emitProgress(state, "tool",
+            "工具 " + name + " 参数不对，让大脑改后重试", name);
+          state.tool_events.push({ tool: name, summary: "参数错误，已让大脑改后重试" });
+          emitEvent(state, { type: "tool", tool: name,
+            summary: "参数错误，已让大脑改后重试" });
+          state.messages.push({ role: "tool",
+            tool_call_id: tc.id || ("call_" + idx), content: argError });
+          idx += 1;
+          continue;
+        }
         const decision = toolDecision(name, args, cfg, state.agent_id);
         if (decision === "deny") {
+          if (planItem) planItem.status = "failed";
+          emitProgress(state, "tool", "工具 " + name + " 被策略拒绝", name);
           const result = "这个操作被工具策略拒绝（approvals tools）。请不要重试，换个办法或向你说明。";
           state.tool_events.push({ tool: name, summary: "策略拒绝执行" });
           emitEvent(state, { type: "tool", tool: name,
@@ -6314,10 +6893,20 @@ async function runLoop(state) {
             approval_id: approvalId, command: describeAction(name, args),
             tool_events: state.tool_events,
           };
+          if (planItem) planItem.status = "active";
+          emitProgress(state, "approval",
+            "等待你确认：" + describeAction(name, args), name);
           emitEvent(state, Object.assign({ type: "approval" }, approval));
           return approval;
         }
+        if (stateCancelled(state)) {
+          return finalize(state, "已停止。需要我继续就再说一声。");
+        }
+        if (planItem) planItem.status = "active";
+        emitProgress(state, "tool", "调用工具 " + name, name);
         const result = await executeTool(name, args, cfg);
+        if (planItem) planItem.status = "done";
+        emitProgress(state, "tool", "工具 " + name + " 已完成", name);
         state.tool_events.push({ tool: name, summary: result.slice(0, 200) });
         emitEvent(state, { type: "tool", tool: name,
           summary: result.slice(0, 200) });
@@ -6332,20 +6921,34 @@ async function runLoop(state) {
       return finalize(state, "我已经连续做了 " + MAX_STEPS + " 步，先停在这里。你看看结果，需要我继续就再说一声。");
     }
     state.step += 1;
+    emitProgress(state, "waiting_model",
+      "思考中，等待模型回复（第 " + state.step + " 步）");
     let message;
     try {
+      let streaming = false;
       message = state.on_event
-        ? await callLLMStream(cfg, state.messages,
-            text => emitEvent(state, { type: "delta", text }))
+        ? await callLLMStream(cfg, state.messages, text => {
+            if (!streaming) {
+              streaming = true;
+              emitProgress(state, "organizing", "整理回复中");
+            }
+            emitEvent(state, { type: "delta", text });
+          })
         : await callLLM(cfg, state.messages);
     } catch (e) {
       if (e instanceof SubagentCancelled) throw e;
+      if (e instanceof LLMCancelled) {
+        return finalize(state, "已停止。需要我继续就再说一声。");
+      }
       return finalize(state, e.message);
     }
     const toolCalls = message.tool_calls || [];
     const content = message.content || "";
     if (!toolCalls.length) return finalize(state, content || "（大脑没有返回内容，再试一次吧）");
     state.messages.push({ role: "assistant", content, tool_calls: toolCalls });
+    state._plan_items = planAddTools(state, toolCalls);
+    emitProgress(state, "thinking",
+      "已定计划 " + toolCalls.length + " 项，开始执行");
     state.pending_calls = toolCalls;
     state.pending_index = 0;
   }
@@ -6395,15 +6998,22 @@ async function startChat(sessionId, userText, image, options) {
   try {
     const exp = relevantExperienceText(userText || "");
     if (exp) systemPrompt += "\n\n" + exp;
+    const relLessons = relevantLessonsText(userText || "");
+    if (relLessons) systemPrompt += "\n\n" + relLessons;
   } catch (_) {}
   const messages = [{ role: "system", content: systemPrompt }]
     .concat(history).concat([userMsg]);
-  return runLoop({
+  const run = { cancelled: false, started_at: Date.now() / 1000 };
+  RUNNING.set(sessionId, run);
+  const initialState = {
+    _run: run, plan: [],
     task_text: userText || "",
     session_id: sessionId, messages, tool_events: [], step: 0,
     pending_calls: null, pending_index: 0,
     on_event: onEvent, agent_id: agentId, channel, cfg,
-  });
+  };
+  emitProgress(initialState, "thinking", "思考中");
+  return runLoop(initialState);
 }
 async function resolveApproval(approvalId, approved, onEvent, scope) {
   if (onEvent && typeof onEvent === "object") {
@@ -6427,15 +7037,23 @@ async function resolveApproval(approvalId, approved, onEvent, scope) {
     args.confirmed = true;
   }
   let result;
+  const planItems = state._plan_items || [];
+  const planItem = idx < planItems.length ? planItems[idx] : null;
   if (approved) {
+    if (planItem) planItem.status = "active";
+    emitProgress(state, "tool", "调用工具 " + toolName, toolName);
     if (scope === "always" && toolName === "run_command" && args.command) {
       grantExecApproval(String(args.command), "always");
     }
     result = await executeTool(toolName, args, cfg);
+    if (planItem) planItem.status = "done";
+    emitProgress(state, "tool", "工具 " + toolName + " 已完成", toolName);
     state.tool_events.push({ tool: toolName, summary: result.slice(0, 200) });
     emitEvent(state, { type: "tool", tool: toolName,
       summary: result.slice(0, 200) });
   } else {
+    if (planItem) planItem.status = "failed";
+    emitProgress(state, "tool", "你已拒绝执行 " + toolName, toolName);
     result = "你拒绝了这个操作，没有执行。请不要重试同一操作，换个办法或向你说明。";
     state.tool_events.push({ tool: toolName, summary: "你已拒绝执行" });
   }
@@ -8428,6 +9046,28 @@ async function channelDoctor(cfg, sendTest) {
   const enabled = cfg.channels || [];
   const rows = [];
   const add = (cid, ok, note) => rows.push([cid, ok, note]);
+  try {
+    const raw = loadJson(CONFIG_FILE, {});
+    const misplaced = [];
+    if (raw && typeof raw === "object") {
+      for (const k of Object.keys(raw)) {
+        if (CHANNEL_ALIASES[k] && raw[k] && typeof raw[k] === "object")
+          misplaced.push(k);
+      }
+      for (const cid of raw.channels || []) {
+        if (CHANNEL_ALIASES[cid]) misplaced.push(String(cid));
+      }
+    }
+    if (LAST_CHANNEL_MIGRATION.length) {
+      add("channel_alias", true, LAST_CHANNEL_MIGRATION[0] +
+        "；以后填通道用 configure_channel 工具或 channels add 向导");
+    } else if (misplaced.length) {
+      add("channel_alias", true,
+        "检测到通道名写错（" + [...new Set(misplaced)].join("、") +
+        "），已自动归一到正式通道名并迁移凭证；以后填通道用 " +
+        "configure_channel 工具或 channels add 向导");
+    }
+  } catch (_) {}
   add("web", true, "网页窗口/仪表盘本地可用（olaagent dashboard）");
   add("terminal", true, "终端聊天本地可用（olaagent chat）");
   for (const [cid, info] of Object.entries(WEBHOOK_CHANNELS)) {
@@ -8640,17 +9280,32 @@ function serve() {
     } else if (req.method === "POST" && p === "/api/settings") {
       readBody(body => {
         const c = loadConfig();
+        for (const [channel, fields] of Object.entries(CHANNEL_FIELDS)) {
+          const values = {};
+          for (const [key] of fields) if (body[key]) values[key] = body[key];
+          if (Object.keys(values).length) {
+            const [errors] = validateChannelFields(channel, values, c);
+            const formatErrors = errors.filter(e => !e.includes("还没填"));
+            if (formatErrors.length) {
+              sendJson(res, { ok: false,
+                error: "通道凭证格式不对，没有保存：" + formatErrors.join("；") });
+              return;
+            }
+          }
+        }
         if (body.name) c.name = String(body.name).slice(0, 40);
         if (body.model) c.model = String(body.model).trim();
         if (body.base_url) c.base_url = String(body.base_url).trim();
+        const explicitClear = [];
         if (body.api_key) c.api_key = String(body.api_key).trim();
-        if (body.clear_key) c.api_key = "";
+        if (body.clear_key) { c.api_key = ""; explicitClear.push("api_key"); }
         if (body.feishu_webhook) c.feishu_webhook = String(body.feishu_webhook).trim();
-        if (body.clear_feishu) c.feishu_webhook = "";
+        if (body.clear_feishu) { c.feishu_webhook = ""; explicitClear.push("feishu_webhook"); }
         if (PROVIDERS.some(x => x.id === body.provider)) c.provider = body.provider;
-        if (CHANNELS.some(x => x.id === body.channel)) c.channel = body.channel;
+        if (body.channel) c.channel = normalizeChannelId(body.channel);
         if (Array.isArray(body.channels)) {
-          const picked = body.channels.filter(x => CHANNELS.some(y => y.id === x));
+          const picked = normalizeChannels(body.channels)
+            .filter(x => CHANNELS.some(y => y.id === x));
           if (picked.length) c.channels = picked;
         }
         if (VERSION_CHANNELS.some(x => x.id === body.version_channel)) {
@@ -8713,7 +9368,7 @@ function serve() {
           } else data.fallbacks = [];
           saveData("models.json", data);
         }
-        saveConfig(c);
+        saveConfig(c, explicitClear);
         sendJson(res, publicSettings(c));
       });
     } else if (req.method === "POST" && p === "/api/learning/action") {
@@ -8867,6 +9522,21 @@ function serve() {
         result.tasks = summary;
         result.automations = automationStatus();
         sendJson(res, result, result.ok ? 200 : 400);
+      });
+    } else if (req.method === "POST" && p === "/api/chat/cancel") {
+      readBody(body => {
+        const cancelled = cancelChat(String(body.session_id || ""));
+        let subCancelled = 0;
+        for (const task of listSubagents(50)) {
+          if (["queued", "running", "cancelling"].includes(task.status)) {
+            cancelSubagent(task.id);
+            subCancelled += 1;
+          }
+        }
+        sendJson(res, { ok: true, cancelled,
+          subagents_cancelled: subCancelled,
+          message: (cancelled || subCancelled) ? "已停止"
+            : "没有正在运行的对话" });
       });
     } else if (req.method === "POST" &&
         (p === "/api/chat/stream" || p === "/api/approve/stream")) {
@@ -9851,7 +10521,7 @@ function cmdReset(args) {
   const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 15);
   const backup = path.join(WORKSPACE, "olaagent-before-reset-" + stamp + ".zip");
   cmdBackup(["create", backup]);
-  saveConfig(Object.assign({}, DEFAULT_CONFIG));
+  saveConfig(Object.assign({}, DEFAULT_CONFIG), [...SECRET_CONFIG_KEYS]);
   for (const name of ["sessions.json", "reminders.json", "notifications.json"]) {
     try { fs.unlinkSync(path.join(DATA_DIR, name)); } catch (_) {}
   }
@@ -10249,6 +10919,7 @@ const CHANNEL_GUIDE = {
     "个人微信无官方机器人接口，需公众号/企业微信资质与审核；替代方案先用企业微信/飞书。"],
 };
 async function channelWizard(cfg, channel) {
+  channel = channel ? normalizeChannelId(channel) : channel;
   if (!channel) {
     const ids = CHANNELS.filter(c => !["web", "terminal"].includes(c.id)).map(c => c.id);
     channel = ids[await choose("选要配置的通道：", ids.map(channelLabel), 1)];
@@ -10273,19 +10944,41 @@ async function channelWizard(cfg, channel) {
     wechat: [["wechat_app_id", "App ID", false],
       ["wechat_app_secret", "App Secret", true]],
   }[channel] || [];
+  const values = {};
   for (const [key, label, secret] of fields) {
     const hint = cfg[key] ? "（回车保留已有）" : "（回车跳过）";
     const value = secret ? await askSecret("  " + label + hint + "：")
       : await ask("  " + label + hint + "：");
-    if (value) cfg[key] = value;
+    if (value) values[key] = value;
   }
-  if (!cfg.channels.includes(channel)) cfg.channels.push(channel);
-  saveConfig(cfg);
-  console.log("已保存，通道已开启：" + channelLabel(channel));
-  const yn = (await ask("现在测一下这个通道吗？(y/N)：")).toLowerCase();
-  if (yn === "y" || yn === "yes") return cmdChannelsFull(["doctor", "--test"]);
-  console.log("之后随时体检：olaagent channels doctor --test");
-  return 0;
+  const [errors, merged] = validateChannelFields(channel, values, cfg);
+  console.log("\n将保存（凭证只显示掩码，请逐字段核对）：");
+  for (const line of maskedChannelSummary(channel, merged)) {
+    console.log("  " + line);
+  }
+  if (errors.length) {
+    console.log("格式不对，没有保存，旧配置没动：");
+    for (const err of errors) console.log("  - " + err);
+    return 1;
+  }
+  const confirm = (await ask("确认无误并真验证后保存吗？(Y/n)：")).toLowerCase();
+  if (confirm === "n" || confirm === "no") {
+    console.log("已取消，没有保存。");
+    return 0;
+  }
+  let result = await configureChannel(channel, values, { cfg });
+  console.log(result.message);
+  if (result.ok) return 0;
+  const yn = (await ask(
+    "验证没通过。仍要保存吗（旧配置会被覆盖）？(y/N)：")).toLowerCase();
+  if (yn === "y" || yn === "yes") {
+    result = await configureChannel(channel, values, { cfg, verify: false });
+    console.log(result.message);
+    return result.ok ? 0 : 1;
+  }
+  console.log("没有保存，旧配置保留原样。改好再运行 channels add " +
+    channel + " --wizard");
+  return 1;
 }
 async function cmdChannelsFull(args) {
   if (!args.length) return cmdChannels();
@@ -10294,6 +10987,7 @@ async function cmdChannelsFull(args) {
   if (sub === "list" || sub === "status") return cmdChannels();
   if (sub === "add") {
     if (!rest.length) return channelWizard(cfg);
+    rest[0] = normalizeChannelId(rest[0]);
     if (!CHANNELS.some(c => c.id === rest[0])) {
       console.log("可加的通道：" + CHANNELS.map(c => c.id).join("、"));
       console.log("不带名字运行 olaagent channels add 进入中文配置向导。");
@@ -10355,6 +11049,7 @@ async function cmdChannelsFull(args) {
   }
   if (sub === "remove") {
     if (!rest.length) { console.log("用法：olaagent channels remove <通道id>"); return 1; }
+    rest[0] = normalizeChannelId(rest[0]);
     cfg.channels = cfg.channels.filter(c => c !== rest[0]);
     if (!cfg.channels.length) cfg.channels = ["web"];
     if (cfg.channel === rest[0]) cfg.channel = cfg.channels[0];
@@ -10363,7 +11058,17 @@ async function cmdChannelsFull(args) {
     return 0;
   }
   if (sub === "login") {
-    const channel = rest[0] || "feishu_bot";
+    const channel = normalizeChannelId(rest[0] || "feishu_bot");
+    if (CHANNEL_FIELDS[channel]) {
+      const rc = await channelWizard(cfg, channel);
+      if (rc === 0 && channel === "feishu_bot") {
+        console.log("事件订阅地址：/channels/feishu/event（需公网可达或内网穿透）。");
+      }
+      if (rc === 0 && channel === "discord") {
+        console.log("记得在开发者后台开启 Message Content Intent。");
+      }
+      return rc;
+    }
     if (channel === "feishu_bot") {
       const appId = await ask("飞书机器人 App ID（回车保留已有）：");
       if (appId) cfg.feishu_app_id = appId;
@@ -10441,7 +11146,7 @@ async function cmdChannelsFull(args) {
     return 0;
   }
   if (sub === "logout") {
-    const channel = rest[0] || "feishu_bot";
+    const channel = normalizeChannelId(rest[0] || "feishu_bot");
     if (channel === "feishu_bot") { cfg.feishu_app_id = ""; cfg.feishu_app_secret = ""; }
     else if (channel === "feishu_webhook") cfg.feishu_webhook = "";
     else if (channel === "telegram") cfg.telegram_bot_token = "";
@@ -10453,7 +11158,7 @@ async function cmdChannelsFull(args) {
       if (channel === "dingtalk") cfg.dingtalk_secret = "";
     }
     else if (PLUGIN_CHANNELS[channel]) cfg[PLUGIN_CHANNELS[channel].config_key] = "";
-    saveConfig(cfg);
+    saveConfig(cfg, [...SECRET_CONFIG_KEYS]);
     console.log("已清除 " + channelLabel(channel) + " 的凭证。");
     return 0;
   }
@@ -12471,7 +13176,7 @@ async function cmdSecrets(args) {
   }
   if (sub === "encrypt") {
     saveConfig(cfg);
-    console.log("明文凭证已迁移为加密保存（enc:v1，本机密钥派生）。");
+    console.log("明文凭证已迁移为加密保存（enc:v2，安装密钥派生）。");
     const after = configSecretStatus();
     console.log(after.ok ? "现在所有已填凭证都已加密。"
       : "仍有明文凭证，请检查 config.json 权限。");
@@ -12952,7 +13657,11 @@ module.exports = {
   mousePosition, smoothMouseMove, listWindowsData, modelSupportsVision,
   executeTool, toolDefinitions, startChat, resolveApproval, serve, main,
   buildStatus, buildSystemPrompt,
-  machineIdentity, encryptSecret, decryptSecret, isEncryptedSecret,
+  machineIdentity, encryptSecret, decryptSecret, isEncryptedSecret, isLegacySecret,
+  normalizeChannelId, normalizeChannels, CHANNEL_ALIASES,
+  configureChannel, validateChannelFields, maskedChannelSummary,
+  modelAdvice, validateToolArgs, cancelChat, chatRunning,
+  relevantLessonsText, LLMCancelled,
   encryptedConfigCopy, configSecretStatus,
   TOOL_POLICY_VALUES, loadToolPolicy, saveToolPolicy, toolPolicyFor,
   securityAudit,

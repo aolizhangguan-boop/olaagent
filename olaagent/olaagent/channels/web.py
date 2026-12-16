@@ -19,7 +19,7 @@ from ..core.config import (APP_HOME, CHANNELS, CONFIG_FILE, DATA_DIR, HOST, LOCK
                            provider_by_id, public_settings, save_config,
                            save_json, version_channel_label)
 from ..memory.store import read_text_file
-from ..core.loop import resolve_approval, start_chat
+from ..core.loop import cancel_chat, resolve_approval, start_chat
 from ..core.sessions import list_sessions, load_sessions
 from ..scheduler.reminders import reminder_worker
 from ..ui.page import HTML_PAGE
@@ -597,20 +597,43 @@ class Handler(BaseHTTPRequestHandler):
         body = self.read_json()
         if path == "/api/settings":
             cfg = load_config()
+            # 通道凭证防错：填了通道字段先做格式校验，错了整单不保存、
+            # 旧配置不动，并把正确格式告诉前端（防飞书填错类问题）。
+            try:
+                from ..core.channel_config import (CHANNEL_FIELDS,
+                                                   validate_channel_fields)
+                for _channel, _fields in CHANNEL_FIELDS.items():
+                    _values = {k: body[k] for k, _l, _s, _r in _fields
+                               if body.get(k)}
+                    if _values:
+                        _errors, _merged = validate_channel_fields(
+                            _channel, _values, cfg)
+                        # 只拦本次填的字段的格式错误，不因旧配置缺字段拦保存
+                        _errors = [e for e in _errors if "还没填" not in e]
+                        if _errors:
+                            self.send_json({"ok": False, "error":
+                                            "通道凭证格式不对，没有保存："
+                                            + "；".join(_errors)})
+                            return
+            except Exception:
+                pass
             if body.get("name"):
                 cfg["name"] = str(body["name"])[:40]
             if body.get("model"):
                 cfg["model"] = str(body["model"]).strip()
             if body.get("base_url"):
                 cfg["base_url"] = str(body["base_url"]).strip()
+            explicit_clear = []
             if body.get("api_key"):
                 cfg["api_key"] = str(body["api_key"]).strip()
             if body.get("clear_key"):
                 cfg["api_key"] = ""
+                explicit_clear.append("api_key")
             if body.get("feishu_webhook"):
                 cfg["feishu_webhook"] = str(body["feishu_webhook"]).strip()
             if body.get("clear_feishu"):
                 cfg["feishu_webhook"] = ""
+                explicit_clear.append("feishu_webhook")
             if body.get("provider") in [p["id"] for p in PROVIDERS]:
                 cfg["provider"] = body["provider"]
             if body.get("channel") in [c["id"] for c in CHANNELS]:
@@ -684,7 +707,7 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     save_json(DATA_DIR / "models.json", {"fallbacks": []})
             with LOCK:
-                save_config(cfg)
+                save_config(cfg, explicit_clear=explicit_clear)
             self.send_json(public_settings(cfg))
         elif path == "/api/sessions/action":
             from ..core.sessions import (archive_session, create_session,
@@ -781,6 +804,19 @@ class Handler(BaseHTTPRequestHandler):
                            "tasks": summary,
                            "automations": _automation_status()})
             self.send_json(result, 200 if result.get("ok") else 400)
+        elif path == "/api/chat/cancel":
+            from ..core.tasks import cancel_subagent, list_subagents
+            session_id = str(body.get("session_id", ""))
+            cancelled = cancel_chat(session_id)
+            sub_cancelled = 0
+            for task in list_subagents(50):
+                if task.get("status") in ("queued", "running", "cancelling"):
+                    cancel_subagent(task["id"])
+                    sub_cancelled += 1
+            self.send_json({"ok": True, "cancelled": cancelled,
+                            "subagents_cancelled": sub_cancelled,
+                            "message": "已停止" if cancelled or sub_cancelled
+                            else "没有正在运行的对话"})
         elif path in ("/api/chat/stream", "/api/approve/stream"):
             self._stream_chat(path, body)
         elif path == "/api/update/apply":

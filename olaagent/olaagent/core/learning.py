@@ -277,6 +277,42 @@ def lessons(limit=10):
     return list(reversed(_load_list(LESSONS_FILE)[-limit:]))
 
 
+def relevant_lessons_text(task_text, limit=5):
+    """按当前任务挑相关教训注入：同类任务先看到上次填错/做错的教训。"""
+    if not learning_enabled():
+        return ""
+    text = str(task_text or "")
+    if not text:
+        return ""
+    from .config import _STALE_LIMIT_RE
+    items = [i for i in lessons(50)
+             if not _STALE_LIMIT_RE.search(str(i.get("lesson", "")))
+             and "猫头鹰" not in str(i.get("lesson", ""))]
+    if not items:
+        return ""
+    # 中文按二元组、英文按词做重叠打分；通道/凭证等关键词额外加权。
+    def grams(t):
+        t = re.sub(r"\s+", "", t.lower())
+        return {t[i:i + 2] for i in range(len(t) - 1)} | set(
+            re.findall(r"[a-z0-9_]{3,}", t))
+    task_grams = grams(text)
+    keywords = ("飞书", "通道", "凭证", "填", "配置", "文件夹", "桌面",
+                "打开", "更新", "删除", "发送", "消息")
+    scored = []
+    for item in items:
+        lesson = str(item.get("lesson", ""))
+        score = len(task_grams & grams(lesson))
+        score += 3 * sum(1 for k in keywords if k in text and k in lesson)
+        if score > 0:
+            scored.append((score, lesson))
+    if not scored:
+        return ""
+    scored.sort(key=lambda x: -x[0])
+    lines = ["# 与本次任务相关的教训（先看完再动手，不要再犯）"]
+    lines += ["- %s" % lesson for _score, lesson in scored[:limit]]
+    return "\n".join(lines)
+
+
 def lessons_text():
     if not learning_enabled():
         return ""

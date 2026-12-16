@@ -1251,6 +1251,30 @@ def channel_doctor(cfg=None, send_test=False):
     def add(cid, ok, note):
         rows.append((cid, ok, note))
 
+    # 错位凭证检测：凭证填在 feishu 等别名下不会生效，提示并已自动迁移。
+    try:
+        from ..core.config import (CHANNEL_ALIASES, CONFIG_FILE,
+                                   LAST_CHANNEL_MIGRATION,
+                                   load_json as _load_json)
+        if LAST_CHANNEL_MIGRATION:
+            add("channel_alias", True, LAST_CHANNEL_MIGRATION[0] +
+                "；以后填通道用 configure_channel 工具或 channels add 向导")
+        _raw = _load_json(CONFIG_FILE, {})
+        _misplaced = []
+        if isinstance(_raw, dict):
+            for _key in _raw:
+                if _key in CHANNEL_ALIASES and isinstance(_raw.get(_key), dict):
+                    _misplaced.append(_key)
+            for _cid in (_raw.get("channels") or []):
+                if _cid in CHANNEL_ALIASES:
+                    _misplaced.append(str(_cid))
+        if _misplaced and not LAST_CHANNEL_MIGRATION:
+            add("channel_alias", True,
+                "检测到通道名写错（%s），已自动归一到正式通道名并迁移凭证；"
+                "以后填通道用 configure_channel 工具或 channels add 向导"
+                % "、".join(sorted(set(_misplaced))))
+    except Exception:
+        pass
     add("web", True, "网页窗口/仪表盘本地可用（olaagent dashboard）")
     add("terminal", True, "终端聊天本地可用（olaagent chat）")
     for cid, info in WEBHOOK_CHANNELS.items():

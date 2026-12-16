@@ -364,7 +364,7 @@ def cmd_reset(args):
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     backup = WORKSPACE / ("olaagent-before-reset-%s.zip" % stamp)
     cmd_backup(["create", str(backup)])
-    save_config(dict(DEFAULT_CONFIG))
+    save_config(dict(DEFAULT_CONFIG), explicit_clear=SECRET_CONFIG_KEYS)
     for name in ["sessions.json", "reminders.json", "notifications.json"]:
         try:
             (DATA_DIR / name).unlink()
@@ -842,8 +842,8 @@ def _channel_wizard(cfg, channel=None):
                        ("feishu_verification_token", "Verification Token（没设可回车跳过）", True),
                        ("feishu_encrypt_key", "Encrypt Key（开了事件加密才填，可回车跳过）", True)],
         "telegram": [("telegram_bot_token", "粘贴 Bot Token", True)],
-        "discord": [("discord_webhook", "粘贴 Discord Webhook URL", True),
-                    ("discord_bot_token", "Bot Token（Gateway 长连接接收，可回车跳过）", True)],
+        "discord": [("discord_bot_token", "粘贴 Discord Bot Token（Gateway 接收）", True),
+                    ("discord_webhook", "粘贴 Discord Webhook URL（只发送可用，可回车跳过）", True)],
         "wecom": [("wecom_webhook", "粘贴企业微信群 webhook 地址", True)],
         "dingtalk": [("dingtalk_webhook", "粘贴钉钉群 webhook 地址", True),
                      ("dingtalk_secret", "加签密钥（没开加签可回车跳过）", True)],
@@ -851,21 +851,41 @@ def _channel_wizard(cfg, channel=None):
         "wechat": [("wechat_app_id", "App ID", False),
                    ("wechat_app_secret", "App Secret", True)],
     }.get(channel, [])
+    values = {}
     for key, label, secret in fields:
         hint = "（回车保留已有）" if cfg.get(key) else "（回车跳过）"
         value = _ask_secret("  %s%s：" % (label, hint)) if secret else _ask(
             "  %s%s：" % (label, hint))
         if value:
-            cfg[key] = value
-    if channel not in cfg["channels"]:
-        cfg["channels"].append(channel)
-    save_config(cfg)
-    print("已保存，通道已开启：%s" % channel_label(channel))
-    yn = _ask("现在测一下这个通道吗？(y/N)：").lower()
+            values[key] = value
+    # 结构化保存：格式校验 → 掩码确认 → 真验证 → 保存，失败回滚不覆盖旧的。
+    from ..core.channel_config import (configure_channel,
+                                       masked_channel_summary,
+                                       validate_channel_fields)
+    errors, merged = validate_channel_fields(channel, values, cfg)
+    print("\n将保存（凭证只显示掩码，请逐字段核对）：")
+    for line in masked_channel_summary(channel, merged):
+        print("  " + line)
+    if errors:
+        print("格式不对，没有保存，旧配置没动：")
+        for err in errors:
+            print("  - " + err)
+        return 1
+    yn = _ask("确认无误并真验证后保存吗？(Y/n)：").lower()
+    if yn in ("n", "no"):
+        print("已取消，没有保存。")
+        return 0
+    result = configure_channel(channel, values, verify=True, cfg=cfg)
+    print(result["message"])
+    if result["ok"]:
+        return 0
+    yn = _ask("验证没通过。仍要保存吗（旧配置会被覆盖）？(y/N)：").lower()
     if yn in ("y", "yes"):
-        return cmd_channels_full(["doctor", "--test"])
-    print("之后随时体检：olaagent channels doctor --test")
-    return 0
+        result = configure_channel(channel, values, verify=False, cfg=cfg)
+        print(result["message"])
+        return 0 if result["ok"] else 1
+    print("没有保存，旧配置保留原样。改好再运行 channels add %s --wizard" % channel)
+    return 1
 
 
 def cmd_channels_full(args):
@@ -944,53 +964,14 @@ def cmd_channels_full(args):
         return 0
     if sub == "login":
         channel = rest[0] if rest else "feishu_bot"
-        if channel == "feishu_bot":
-            app_id = _ask("飞书机器人 App ID（回车保留已有）：")
-            if app_id:
-                cfg["feishu_app_id"] = app_id
-            secret = _ask_secret("飞书机器人 App Secret（不显示，回车保留已有）：")
-            if secret:
-                cfg["feishu_app_secret"] = secret
-            if "feishu_bot" not in cfg["channels"]:
-                cfg["channels"].append("feishu_bot")
-            save_config(cfg)
-            print("飞书机器人凭证已存本机。事件订阅地址：/channels/feishu/event（需公网可达或内网穿透）。")
-            return 0
-        if channel == "telegram":
-            token = _ask_secret("Telegram Bot Token（不显示，回车保留已有）：")
-            if token:
-                cfg["telegram_bot_token"] = token
-            if "telegram" not in cfg["channels"]:
-                cfg["channels"].append("telegram")
-            save_config(cfg)
-            print("Telegram 凭证已存本机，服务运行时自动长轮询收消息。")
-            return 0
-        if channel == "discord":
-            token = _ask_secret("Discord Bot Token（回车保留已有）：")
-            if token:
-                cfg["discord_bot_token"] = token
-            hook = _ask("Discord webhook 地址（回车保留已有/跳过）：")
-            if hook:
-                cfg["discord_webhook"] = hook
-            if "discord" not in cfg["channels"]:
-                cfg["channels"].append("discord")
-            save_config(cfg)
-            print("Discord 凭证已加密存本机，服务运行时 Gateway 长连接接收"
-                  "（记得开启 Message Content Intent）。")
-            return 0
-        if channel in ("wecom", "dingtalk"):
-            hook = _ask("%s webhook 地址（回车保留已有）：" % channel_label(channel))
-            if hook:
-                cfg[channel + "_webhook"] = hook
-            if channel == "dingtalk":
-                secret = _ask_secret("钉钉加签 Secret（回车保留已有/跳过）：")
-                if secret:
-                    cfg["dingtalk_secret"] = secret
-            if channel not in cfg["channels"]:
-                cfg["channels"].append(channel)
-            save_config(cfg)
-            print("%s webhook 已加密存本机。" % channel_label(channel))
-            return 0
+        from ..core.channel_config import CHANNEL_FIELDS
+        if channel in CHANNEL_FIELDS:
+            rc = _channel_wizard(cfg, channel)
+            if rc == 0 and channel == "feishu_bot":
+                print("事件订阅地址：/channels/feishu/event（需公网可达或内网穿透）。")
+            if rc == 0 and channel == "discord":
+                print("记得在开发者后台开启 Message Content Intent。")
+            return rc
         from ..channels.im import PLUGIN_CHANNELS
         if channel in PLUGIN_CHANNELS:
             info = PLUGIN_CHANNELS[channel]
@@ -1023,7 +1004,7 @@ def cmd_channels_full(args):
         elif channel in ("whatsapp", "wechat"):
             from ..channels.im import PLUGIN_CHANNELS
             cfg[PLUGIN_CHANNELS[channel]["config_key"]] = ""
-        save_config(cfg)
+        save_config(cfg, explicit_clear=SECRET_CONFIG_KEYS)
         print("已清除 %s 的凭证。" % channel_label(channel))
         return 0
     if sub == "logs":

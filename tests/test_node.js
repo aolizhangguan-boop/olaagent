@@ -107,7 +107,7 @@ async function main() {
   try {
     // version / help
     let r = await runNode(["version"], { env });
-    check("Node version", r.status === 0 && r.stdout.includes("olaagent v12.16.0.4"), r.stdout + r.stderr);
+    check("Node version", r.status === 0 && r.stdout.includes("olaagent v12.16.0.5"), r.stdout + r.stderr);
     r = await runNode(["--help"], { env });
     check("Node help 分组含 gateway/onboard/dashboard",
       r.stdout.includes("gateway start") && r.stdout.includes("onboard") &&
@@ -121,7 +121,7 @@ async function main() {
     const cfg = JSON.parse(fs.readFileSync(path.join(home, "config.json"), "utf8"));
     check("Node 配置落盘与 Python 同格式",
       cfg.provider === "custom" && cfg.model === "mock-model" &&
-      cfg.base_url === mockBase && String(cfg.api_key).startsWith("enc:v1:") && !JSON.stringify(cfg).includes("sk-test-fake-key") &&
+      cfg.base_url === mockBase && String(cfg.api_key).startsWith("enc:v2:") && !JSON.stringify(cfg).includes("sk-test-fake-key") &&
       cfg.name === "ola" && cfg.version_channel === "stable" && cfg.freedom === "low", JSON.stringify(cfg));
     check("Node 向导输出不露 Key", !r.stdout.includes("sk-test-fake-key"));
 
@@ -195,7 +195,7 @@ async function main() {
       encoding: "utf8", timeout: 30000,
       env: Object.assign({}, process.env, env, { PATH: emptyBin }),
     });
-    check("bin 无 Python 走 Node 版", r.status === 0 && r.stdout.includes("olaagent v12.16.0.4"),
+    check("bin 无 Python 走 Node 版", r.status === 0 && r.stdout.includes("olaagent v12.16.0.5"),
       r.stdout + r.stderr);
     r = spawnSync(process.execPath, [BIN_JS, "doctor"], {
       encoding: "utf8", timeout: 30000,
@@ -206,7 +206,7 @@ async function main() {
       encoding: "utf8", timeout: 30000,
       env: Object.assign({}, process.env, env, { OLA_RUNTIME: "python" }),
     });
-    check("bin OLA_RUNTIME=python 走 Python 版", r.status === 0 && r.stdout.includes("olaagent v12.16.0.4"),
+    check("bin OLA_RUNTIME=python 走 Python 版", r.status === 0 && r.stdout.includes("olaagent v12.16.0.5"),
       r.stdout + r.stderr);
 
     // 桌面端文件在位与语法

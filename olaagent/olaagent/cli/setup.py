@@ -144,6 +144,11 @@ def cmd_setup():
                 break
             print("  模型名不能为空，再输一次。")
     print("  已选模型：%s" % cfg["model"])
+    try:
+        from ..core.config import model_advice
+        print("  模型建议：%s" % model_advice(cfg)["text"])
+    except Exception:
+        pass
 
     # 第 3 步：API Key
     if prov["need_key"]:

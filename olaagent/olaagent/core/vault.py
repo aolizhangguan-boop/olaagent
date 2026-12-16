@@ -8,7 +8,8 @@ import re
 import time
 
 from .config import (DATA_DIR, LOCK, decrypt_secret, encrypt_secret,
-                     is_encrypted_secret, load_json, mask_secret, save_json)
+                     is_encrypted_secret, is_legacy_secret, load_json,
+                     mask_secret, save_json)
 
 VAULT_FILE = DATA_DIR / "vault.json"
 _REF_RE = re.compile(r"^secret://([A-Za-z0-9_.-]{1,80})$")
@@ -52,7 +53,19 @@ def vault_get(name):
     if not item:
         return ""
     value = item.get("value", "") if isinstance(item, dict) else str(item)
-    return decrypt_secret(value) if is_encrypted_secret(value) else value
+    plain = decrypt_secret(value) if is_encrypted_secret(value) else value
+    if plain and is_legacy_secret(value):
+        # 旧 enc:v1 解开后迁移成 enc:v2，之后重启恒定可解。
+        try:
+            with LOCK:
+                data = _load_vault()
+                entry = data["secrets"].get(str(name or ""))
+                if isinstance(entry, dict):
+                    entry["value"] = encrypt_secret(plain)
+                    save_json(VAULT_FILE, data)
+        except Exception:
+            pass
+    return plain
 
 
 def resolve_secret_ref(value):

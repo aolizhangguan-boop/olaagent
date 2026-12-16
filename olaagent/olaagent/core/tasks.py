@@ -237,6 +237,11 @@ def cancel_subagent(task_id):
         return None
     if task.get("status") in ("done", "failed", "cancelled"):
         return task
+    try:
+        from .loop import cancel_chat
+        cancel_chat(task.get("session_id") or ("subagent-" + str(task_id)))
+    except Exception:
+        pass
     return _update_task(task_id, cancel_requested=True,
                         status="cancelling")
 

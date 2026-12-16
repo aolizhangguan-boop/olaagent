@@ -38,9 +38,9 @@ LOCK = threading.RLock()
 def _read_version():
     try:
         v = (APP_HOME / "VERSION").read_text(encoding="utf-8").strip()
-        return v or "12.16.0.4"
+        return v or "12.16.0.5"
     except Exception:
-        return "12.16.0.4"
+        return "12.16.0.5"
 
 
 VERSION = _read_version()
@@ -121,6 +121,34 @@ VERSION_CHANNELS = [
     {"id": "stable", "label": "稳定版（推荐，少出问题）"},
     {"id": "beta", "label": "尝鲜版（新功能先体验）"},
 ]
+
+# 通道别名归一：大脑/用户容易把飞书机器人写成 feishu（真机实锤：凭证填到
+# feishu 名下、真正接收回复的 feishu_bot 没生效）。所有入口统一归一，
+# 不许自创通道名。
+CHANNEL_ALIASES = {
+    "feishu": "feishu_bot", "lark": "feishu_bot",
+    "feishu-bot": "feishu_bot", "feishubot": "feishu_bot",
+    "飞书": "feishu_bot", "飞书机器人": "feishu_bot",
+    "feishu_group": "feishu_webhook", "飞书群": "feishu_webhook",
+    "tg": "telegram", "discord_webhook": "discord",
+    "discord_bot": "discord", "qywx": "wecom", "企业微信": "wecom",
+    "ding": "dingtalk", "钉钉": "dingtalk",
+    "wx": "wechat", "weixin": "wechat", "微信": "wechat",
+}
+
+
+def normalize_channel_id(channel):
+    cid = str(channel or "").strip()
+    return CHANNEL_ALIASES.get(cid, CHANNEL_ALIASES.get(cid.lower(), cid))
+
+
+def normalize_channels(channels):
+    out = []
+    for cid in channels or []:
+        cid = normalize_channel_id(cid)
+        if cid and cid not in out:
+            out.append(cid)
+    return out or ["web"]
 
 DEFAULT_CONFIG = {
     "name": "ola",
@@ -268,8 +296,15 @@ def version_channel_label(vid):
 
 
 # ---------- 本机密钥派生加密（config.json 里的凭证不落明文） ----------
-# 格式 enc:v1:<nonce b64>:<ciphertext b64>:<tag b64>。Python/Node 双版同算法：
-# 本机标识 + 当前用户派生主密钥，HMAC-SHA256 流加密 + encrypt-then-MAC。
+# 格式 enc:v2:<nonce b64>:<ciphertext b64>:<tag b64>。Python/Node 双版同算法：
+# HMAC-SHA256 流加密 + encrypt-then-MAC。
+# 主密钥材料是安装时生成一次、持久化在 data/.machine-secret 的随机密钥：
+# 不依赖用户名/用户目录/机器标识读取是否成功，重启、换启动方式（前台/
+# gateway 后台/开机自启/桌面端）、换运行时（Python/Node）都解得开。
+# 旧版 enc:v1 用「机器标识+主机名+用户名+用户目录」派生，任一材料在不同
+# 启动上下文里读不到/读法不同（管理员 vs 普通用户、注册表视图、环境变量
+# USER/USERNAME 差异）就会解不开、误判没填 Key（真机实测 bug）。v1 只保留
+# 解密兼容：按多种身份组合逐个尝试，解开后 load_config 自动迁移成 v2。
 # 这防的是 config.json 单独泄露/误传；本机已登录用户仍能通过程序使用凭证。
 SECRET_CONFIG_KEYS = {
     "api_key", "feishu_webhook", "feishu_app_secret",
@@ -279,13 +314,50 @@ SECRET_CONFIG_KEYS = {
     "whatsapp_token", "wechat_app_secret", "stt_api_key",
     "search_api_key", "image_api_key", "tts_api_key",
 }
-_ENCRYPTED_PREFIX = "enc:v1:"
+_ENCRYPTED_PREFIX = "enc:v2:"
+_LEGACY_PREFIX = "enc:v1:"
+# 安装密钥文件：与 config.json 分开存放（data/ 更新时保留），权限 600。
+INSTALL_SECRET_FILE = DATA_DIR / ".machine-secret"
 
 
-def _machine_identity():
+def _install_secret(create=False):
+    """稳定的安装密钥：优先环境变量覆盖（测试），否则读/生成密钥文件。
+
+    生成只发生一次并落盘；之后所有进程/运行时读同一份，派生结果恒定。
+    create=False 且文件不存在时返回空（解密 v2 失败，但绝不丢弃密文）。"""
     override = os.environ.get("OLA_MACHINE_SECRET") or ""
     if override:
         return override
+    try:
+        if INSTALL_SECRET_FILE.exists():
+            value = INSTALL_SECRET_FILE.read_text(
+                encoding="utf-8", errors="ignore").strip()
+            if len(value) >= 32:
+                return value
+    except Exception:
+        pass
+    if not create:
+        return ""
+    value = _secrets.token_hex(32)
+    try:
+        INSTALL_SECRET_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = INSTALL_SECRET_FILE.with_suffix(".tmp")
+        tmp.write_text(value + "\n", encoding="utf-8")
+        tmp.replace(INSTALL_SECRET_FILE)
+        try:
+            os.chmod(INSTALL_SECRET_FILE, 0o600)
+        except Exception:
+            pass
+        # 并发首启时以先落盘的为准，避免两个进程各用一份。
+        saved = INSTALL_SECRET_FILE.read_text(
+            encoding="utf-8", errors="ignore").strip()
+        return saved if len(saved) >= 32 else value
+    except Exception:
+        return value
+
+
+def _machine_guid():
+    """机器唯一标识（旧 v1 派生材料之一，读不到返回空）。"""
     pieces = []
     try:
         if os.name == "nt":
@@ -311,18 +383,102 @@ def _machine_identity():
                     break
     except Exception:
         pass
+    return pieces[0] if pieces else ""
+
+
+def _user_variants():
+    out = []
     try:
-        user = getpass.getuser()
+        out.append(getpass.getuser())
     except Exception:
-        user = os.environ.get("USERNAME") or os.environ.get("USER") or ""
-    pieces.extend([platform.node(), user, str(USER_HOME)])
+        pass
+    for name in ("USERNAME", "USER", "LOGNAME"):
+        out.append(os.environ.get(name) or "")
+    seen, uniq = set(), []
+    for item in out:
+        if item and item not in seen:
+            seen.add(item)
+            uniq.append(item)
+    return uniq
+
+
+def _home_variants():
+    out = [str(USER_HOME), os.environ.get("USERPROFILE") or "",
+           os.environ.get("HOME") or ""]
+    seen, uniq = set(), []
+    for item in out:
+        if item and item not in seen:
+            seen.add(item)
+            uniq.append(item)
+    return uniq
+
+
+def _machine_identity():
+    """旧 v1 身份串（当前上下文的读法），仅作兼容解密的第一候选。"""
+    override = os.environ.get("OLA_MACHINE_SECRET") or ""
+    if override:
+        return override
+    users = _user_variants()
+    pieces = [_machine_guid(), platform.node(),
+              users[0] if users else "", str(USER_HOME)]
     return "|".join(x for x in pieces if x) or "olaagent-local-machine"
 
 
-def _secret_master_key():
-    material = ("olaagent-secret-v1|" + _machine_identity()).encode("utf-8")
-    return hashlib.pbkdf2_hmac("sha256", material,
-                               b"olaagent-config-v1", 120000, dklen=32)
+def _legacy_identity_candidates():
+    """旧 v1 密文可能是在不同启动上下文里加密的：材料缺失/读法不同
+    都会让身份串变化。按可能性从高到低枚举组合逐个尝试解密，
+    覆盖管理员/普通用户、环境变量差异、机器标识读不到等情况。"""
+    override = os.environ.get("OLA_MACHINE_SECRET") or ""
+    if override:
+        return [override]
+    guid = _machine_guid()
+    host = platform.node()
+    users = _user_variants() or [""]
+    homes = _home_variants() or [""]
+    combos = []
+    for user in users:
+        for home in homes:
+            combos.append([guid, host, user, home])
+    for user in users:
+        combos.append([guid, host, user, ""])
+        combos.append(["", host, user, homes[0]])
+    for home in homes:
+        combos.append([guid, host, "", home])
+    combos += [[guid, host, "", ""], [guid, "", "", ""],
+               ["", host, "", ""], ["", host, users[0], ""],
+               [guid, "", users[0], homes[0]]]
+    seen, out = set(), []
+    for pieces in combos:
+        identity = "|".join(x for x in pieces if x) or "olaagent-local-machine"
+        if identity not in seen:
+            seen.add(identity)
+            out.append(identity)
+    return out
+
+
+_master_key_cache = {}
+
+
+def _derive_master(material, salt):
+    cache_key = (material, salt)
+    if cache_key not in _master_key_cache:
+        _master_key_cache[cache_key] = hashlib.pbkdf2_hmac(
+            "sha256", material.encode("utf-8"), salt, 120000, dklen=32)
+    return _master_key_cache[cache_key]
+
+
+def _secret_master_key(create=False):
+    """v2 主密钥：安装密钥文件派生，与启动上下文无关。"""
+    secret = _install_secret(create=create)
+    if not secret:
+        return None
+    return _derive_master("olaagent-secret-v2|" + secret,
+                          b"olaagent-config-v2")
+
+
+def _legacy_master_key(identity):
+    return _derive_master("olaagent-secret-v1|" + identity,
+                          b"olaagent-config-v1")
 
 
 def _hmac_bytes(key, data):
@@ -339,14 +495,25 @@ def _xor_stream(key, nonce, data):
 
 
 def is_encrypted_secret(value):
-    return isinstance(value, str) and value.startswith(_ENCRYPTED_PREFIX)
+    return isinstance(value, str) and value.startswith(
+        (_ENCRYPTED_PREFIX, _LEGACY_PREFIX))
+
+
+def is_legacy_secret(value):
+    return isinstance(value, str) and value.startswith(_LEGACY_PREFIX)
 
 
 def encrypt_secret(value):
     value = "" if value is None else str(value)
-    if not value or is_encrypted_secret(value):
+    if not value or value.startswith(_ENCRYPTED_PREFIX):
         return value
-    master = _secret_master_key()
+    if is_legacy_secret(value):
+        # 旧密文先解开再用 v2 重加密；解不开原样保留，绝不丢弃。
+        plain = decrypt_secret(value)
+        if not plain:
+            return value
+        value = plain
+    master = _secret_master_key(create=True)
     enc_key = _hmac_bytes(master, b"enc")
     mac_key = _hmac_bytes(master, b"mac")
     nonce = _secrets.token_bytes(16)
@@ -357,40 +524,69 @@ def encrypt_secret(value):
         for x in (nonce, ciphertext, tag))
 
 
+def _try_decrypt(master, nonce, ciphertext, tag):
+    if master is None:
+        return None
+    mac_key = _hmac_bytes(master, b"mac")
+    expected = _hmac_bytes(mac_key, nonce + ciphertext)
+    if not hmac.compare_digest(tag, expected):
+        return None
+    enc_key = _hmac_bytes(master, b"enc")
+    try:
+        return _xor_stream(enc_key, nonce, ciphertext).decode("utf-8")
+    except Exception:
+        return None
+
+
 def decrypt_secret(value):
     if not is_encrypted_secret(value):
         return value
     try:
-        nonce_b64, ciphertext_b64, tag_b64 = value[len(_ENCRYPTED_PREFIX):].split(":", 2)
+        prefix = _ENCRYPTED_PREFIX if value.startswith(
+            _ENCRYPTED_PREFIX) else _LEGACY_PREFIX
+        nonce_b64, ciphertext_b64, tag_b64 = value[len(prefix):].split(":", 2)
         nonce = base64.b64decode(nonce_b64)
         ciphertext = base64.b64decode(ciphertext_b64)
         tag = base64.b64decode(tag_b64)
-        master = _secret_master_key()
-        mac_key = _hmac_bytes(master, b"mac")
-        expected = _hmac_bytes(mac_key, nonce + ciphertext)
-        if not hmac.compare_digest(tag, expected):
-            return ""
-        enc_key = _hmac_bytes(master, b"enc")
-        return _xor_stream(enc_key, nonce, ciphertext).decode("utf-8")
     except Exception:
         return ""
+    if prefix == _ENCRYPTED_PREFIX:
+        plain = _try_decrypt(_secret_master_key(), nonce, ciphertext, tag)
+        return plain if plain is not None else ""
+    # 旧 v1：身份材料可能与加密时不同，逐个候选尝试。
+    for identity in _legacy_identity_candidates():
+        plain = _try_decrypt(_legacy_master_key(identity),
+                             nonce, ciphertext, tag)
+        if plain is not None:
+            return plain
+    return ""
 
 
-def encrypted_config_copy(cfg):
+def encrypted_config_copy(cfg, explicit_clear=()):
     out = dict(cfg or {})
+    clear = set(explicit_clear or ())
+    raw = load_json(CONFIG_FILE, {})
+    if not isinstance(raw, dict):
+        raw = {}
     # 原 config 里是 secret:// 引用且值没被改过时，保存仍保留引用不落明文。
     try:
-        raw = load_json(CONFIG_FILE, {})
-        if isinstance(raw, dict):
-            from .vault import is_secret_ref, resolve_secret_ref
-            for key, value in raw.items():
-                if is_secret_ref(value) and out.get(key) == resolve_secret_ref(value):
-                    out[key] = value
+        from .vault import is_secret_ref, resolve_secret_ref
+        for key, value in raw.items():
+            if is_secret_ref(value) and out.get(key) == resolve_secret_ref(value):
+                out[key] = value
     except Exception:
         pass
     for key in SECRET_CONFIG_KEYS:
         if out.get(key) and not str(out[key]).startswith("secret://"):
             out[key] = encrypt_secret(out[key])
+        elif not out.get(key) and key not in clear:
+            # 防误删：内存里为空可能只是这次没解开（旧密文/密钥文件缺失），
+            # 磁盘上原有密文/引用必须原样保留，不能被一次普通保存覆盖成空，
+            # 否则 Key 永久丢失、重启就让用户重填。只有显式清除才真删。
+            raw_value = raw.get(key)
+            if is_encrypted_secret(raw_value) or str(
+                    raw_value or "").startswith("secret://"):
+                out[key] = raw_value
     return out
 
 
@@ -504,14 +700,89 @@ def migrate_legacy_state():
 
 
 
+LAST_CHANNEL_MIGRATION = []  # 本次启动自动修复的错位通道记录（doctor 提示用）
+
+
+def _migrate_misplaced_channel_credentials(cfg, saved):
+    """错位凭证迁移：大脑曾把飞书凭证填到 feishu 名下（嵌套对象或错键名），
+    真正生效的是 feishu_bot。把错位的值搬到正确字段（已有正确值不覆盖），
+    通道名别名归一。返回是否改动。"""
+    changed = False
+    if not isinstance(saved, dict):
+        return False
+    # 嵌套对象：{"feishu": {"app_id": ..., "app_secret": ...}} 等
+    nested_map = {
+        "feishu": {"app_id": "feishu_app_id", "app_secret": "feishu_app_secret",
+                   "feishu_app_id": "feishu_app_id",
+                   "feishu_app_secret": "feishu_app_secret",
+                   "verification_token": "feishu_verification_token",
+                   "encrypt_key": "feishu_encrypt_key",
+                   "webhook": "feishu_webhook"},
+        "feishu_bot": {"app_id": "feishu_app_id",
+                       "app_secret": "feishu_app_secret"},
+        "telegram": {"token": "telegram_bot_token",
+                     "bot_token": "telegram_bot_token"},
+        "discord": {"token": "discord_bot_token",
+                    "bot_token": "discord_bot_token",
+                    "webhook": "discord_webhook"},
+        "wecom": {"webhook": "wecom_webhook"},
+        "dingtalk": {"webhook": "dingtalk_webhook",
+                     "secret": "dingtalk_secret"},
+    }
+    for section, mapping in nested_map.items():
+        block = saved.get(section)
+        if isinstance(block, dict):
+            for src_key, dst_key in mapping.items():
+                value = str(block.get(src_key) or "").strip()
+                if value and not str(cfg.get(dst_key) or "").strip():
+                    cfg[dst_key] = value
+                    changed = True
+    # 错键名平铺：feishu_appid / feishu_secret 等
+    flat_map = {"feishu_appid": "feishu_app_id",
+                "feishu_secret": "feishu_app_secret",
+                "telegram_token": "telegram_bot_token",
+                "discord_token": "discord_bot_token"}
+    for src_key, dst_key in flat_map.items():
+        value = str(saved.get(src_key) or "").strip()
+        if value and not str(cfg.get(dst_key) or "").strip():
+            cfg[dst_key] = value
+            changed = True
+    # 通道名归一：channels 列表与 channel 字段里的别名换成正式名；
+    # 有飞书机器人凭证却没开启 feishu_bot 时自动开启（填了就要生效）。
+    channels = normalize_channels(cfg.get("channels"))
+    if channels != cfg.get("channels"):
+        cfg["channels"] = channels
+        changed = True
+    channel = normalize_channel_id(cfg.get("channel"))
+    if channel != cfg.get("channel"):
+        cfg["channel"] = channel
+        changed = True
+    if cfg.get("feishu_app_id") and cfg.get("feishu_app_secret") \
+            and "feishu_bot" not in cfg["channels"]:
+        cfg["channels"].append("feishu_bot")
+        changed = True
+    if changed and not LAST_CHANNEL_MIGRATION:
+        LAST_CHANNEL_MIGRATION.append(
+            "检测到通道名/凭证错位，已自动归一到正式通道名并迁移凭证")
+    return changed
+
+
 def load_config():
     cfg = dict(DEFAULT_CONFIG)
     saved = load_json(CONFIG_FILE, {})
     if isinstance(saved, dict):
         cfg.update({k: v for k, v in saved.items() if k in DEFAULT_CONFIG})
+    channel_migrated = _migrate_misplaced_channel_credentials(cfg, saved)
+    # 凭证解密：旧 enc:v1 按多身份候选尝试；明文/旧密文解开后标记迁移，
+    # 下面统一用 enc:v2（安装密钥）重加密落盘，之后重启恒定可解。
+    secret_needs_migration = False
     for key in SECRET_CONFIG_KEYS:
         if cfg.get(key):
-            cfg[key] = decrypt_secret(cfg[key])
+            raw_value = cfg[key]
+            cfg[key] = decrypt_secret(raw_value)
+            if cfg[key] and not str(raw_value).startswith(
+                    (_ENCRYPTED_PREFIX, "secret://")):
+                secret_needs_migration = True
     # Secrets 保险箱引用 secret://name：运行时才解密，config 不落明文。
     try:
         from .vault import is_secret_ref, resolve_secret_ref
@@ -524,11 +795,14 @@ def load_config():
     # 是旧版默认/旧向导留下的，不能锁死新能力——升到 high/full 并落盘，
     # 同时清理旧身份与过期限制记录。用户之后主动改自由度会置标记，
     # 后续启动不再覆盖。无配置文件（全新安装）不迁移。
-    if isinstance(saved, dict) and saved and not saved.get("freedom_migrated"):
+    freedom_migration = (isinstance(saved, dict) and saved
+                         and not saved.get("freedom_migrated"))
+    if freedom_migration:
         cfg["freedom"] = "high"
         cfg["file_access"] = "full"
         cfg["command_confirm"] = "dangerous"
         cfg["freedom_migrated"] = True
+    if freedom_migration or secret_needs_migration or channel_migrated:
         try:
             save_config(cfg)
         except Exception:
@@ -545,8 +819,8 @@ def load_config():
     return cfg
 
 
-def save_config(cfg):
-    save_json(CONFIG_FILE, encrypted_config_copy(cfg))
+def save_config(cfg, explicit_clear=()):
+    save_json(CONFIG_FILE, encrypted_config_copy(cfg, explicit_clear))
     try:
         os.chmod(CONFIG_FILE, 0o600)
     except Exception:
@@ -559,6 +833,39 @@ def mask_secret(value):
     if len(value) <= 4:
         return "****"
     return "****" + value[-4:]
+
+
+# 干活强（工具调用稳）vs 聊天型模型的经验名单，按模型名关键词判断。
+_WORK_MODEL_HINTS = ("reasoner", "r1", "o1", "o3", "o4", "gpt-4", "gpt-5",
+                     "claude", "qwen-max", "qwen3", "glm-4.5", "glm-4.6",
+                     "kimi-k2", "deepseek-v3", "v3.1", "v3.2")
+_CHAT_MODEL_HINTS = ("chat", "turbo", "mini", "flash", "lite", "small",
+                     "7b", "8b", "14b")
+
+
+def model_advice(cfg):
+    """按用途给模型建议：干活（工具调用）要强模型，纯聊天可用轻量模型。"""
+    model = str((cfg or {}).get("model") or "").lower()
+    thinking = str((cfg or {}).get("thinking") or "auto").lower()
+    if any(h in model for h in _WORK_MODEL_HINTS):
+        level = "干活型"
+        text = "当前模型工具调用较稳，适合操作电脑/填配置等多步任务。"
+    elif any(h in model for h in _CHAT_MODEL_HINTS):
+        level = "聊天型"
+        text = ("当前模型偏聊天，干活（操作电脑、填通道、多步任务）容易填错。"
+                "建议干活时换工具调用强的模型（如 deepseek-reasoner、"
+                "qwen-max、glm-4.5、claude、gpt-4o 级别），聊天再切回来；"
+                "或把 thinking 档位调到 high。")
+    else:
+        level = "通用型"
+        text = ("干活任务建议用工具调用强的模型（deepseek-reasoner、"
+                "qwen-max、glm-4.5、claude、gpt-4o 级别），"
+                "纯聊天可用轻量便宜的模型。")
+    if thinking in ("off", "low"):
+        text += "当前 thinking 档位偏低，干活任务建议 auto 或 high。"
+    return {"level": level, "text": text,
+            "thinking": thinking if thinking in
+            ("off", "low", "medium", "high", "auto") else "auto"}
 
 
 def public_settings(cfg):
@@ -601,6 +908,7 @@ def public_settings(cfg):
         "dingtalk_webhook_masked": mask_secret(cfg.get("dingtalk_webhook", "")),
         "secrets_encrypted": config_secret_status()["ok"],
         "thinking": cfg.get("thinking", "auto"),
+        "model_advice": model_advice(cfg),
         "search_provider": cfg.get("search_provider", "duckduckgo"),
         "has_search_key": bool(cfg.get("search_api_key")),
         "image_model": cfg.get("image_model", "dall-e-3"),

@@ -19,6 +19,17 @@ class LLMError(Exception):
     pass
 
 
+class LLMCancelled(LLMError):
+    """主人点了停止：立即中断生成，不走备用模型链。"""
+    pass
+
+
+def _check_cancel(cfg):
+    fn = (cfg or {}).get("_should_cancel")
+    if callable(fn) and fn():
+        raise LLMCancelled("已停止")
+
+
 def provider_protocol(cfg):
     from .config import provider_by_id
     prov = provider_by_id(cfg.get("provider") or "deepseek")
@@ -65,7 +76,7 @@ def _record(cfg, usage):
 
 
 
-def _iter_sse_json(url, payload, headers):
+def _iter_sse_json(url, payload, headers, should_cancel=None):
     """POST 后逐行读 SSE，yield JSON 对象；非 SSE 的 JSON 也兼容。"""
     headers = dict(headers)
     headers["Content-Type"] = "application/json"
@@ -76,6 +87,8 @@ def _iter_sse_json(url, payload, headers):
     try:
         with urllib.request.urlopen(req, timeout=120) as resp:
             for raw in resp:
+                if callable(should_cancel) and should_cancel():
+                    raise LLMCancelled("已停止")
                 line = raw.decode("utf-8", errors="replace").strip()
                 if not line or line.startswith(":") or line.startswith("event:"):
                     continue
@@ -114,7 +127,7 @@ def thinking_params(cfg):
         "low": {"temperature": 0.5, "max_tokens": 4096, "effort": "low"},
         "medium": {"temperature": 0.4, "max_tokens": 8192, "effort": "medium"},
         "high": {"temperature": 0.2, "max_tokens": 16384, "effort": "high"},
-        "auto": {"temperature": 0.7, "max_tokens": 4096, "effort": None},
+        "auto": {"temperature": 0.3, "max_tokens": 8192, "effort": "medium"},
     }[thinking_level(cfg)]
 
 
@@ -420,7 +433,7 @@ def _call_openai_stream(cfg, messages, on_delta):
         headers["Authorization"] = "Bearer " + key
     content_parts, tool_calls, usage = [], {}, None
     saw_chunk = False
-    for data in _iter_sse_json(url, payload, headers):
+    for data in _iter_sse_json(url, payload, headers, cfg.get("_should_cancel")):
         saw_chunk = True
         if data.get("usage"):
             usage = data["usage"]
@@ -474,7 +487,7 @@ def _call_anthropic_stream(cfg, messages, on_delta):
                "anthropic-version": "2023-06-01"}
     content_parts, blocks, usage = [], {}, {}
     saw_chunk = False
-    for data in _iter_sse_json(base + "/v1/messages", payload, headers):
+    for data in _iter_sse_json(base + "/v1/messages", payload, headers, cfg.get("_should_cancel")):
         saw_chunk = True
         kind = data.get("type")
         if kind == "message_start":
@@ -536,7 +549,7 @@ def _call_gemini_stream(cfg, messages, on_delta):
     headers = {"x-goog-api-key": _api_key_for(cfg)}
     content_parts, tool_calls, usage = [], [], {}
     saw_chunk = False
-    for data in _iter_sse_json(url, build_gemini_payload(cfg, messages), headers):
+    for data in _iter_sse_json(url, build_gemini_payload(cfg, messages), headers, cfg.get("_should_cancel")):
         saw_chunk = True
         usage = data.get("usageMetadata") or usage
         candidates = data.get("candidates") or []
@@ -642,8 +655,11 @@ def call_llm(cfg, messages):
     chain = [primary] + _fallback_configs(cfg)
     last_error = None
     for attempt in chain:
+        _check_cancel(attempt)
         try:
             return _call_once(attempt, messages)
+        except LLMCancelled:
+            raise
         except LLMError as e:
             last_error = e
             continue
@@ -669,8 +685,11 @@ def call_llm_stream(cfg, messages, on_delta):
                 _emitted["value"] = True
                 on_delta(text)
 
+        _check_cancel(attempt)
         try:
             return _call_once_stream(attempt, messages, _emit)
+        except LLMCancelled:
+            raise
         except LLMError as e:
             last_error = e
             if emitted["value"]:

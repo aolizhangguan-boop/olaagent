@@ -40,8 +40,8 @@ for mod in MODULES:
         check("模块可导入 " + mod, False, e)
 
 from olaagent.core.config import VERSION  # noqa: E402
-check("版本号 12.16.0.4", VERSION == "12.16.0.4", VERSION)
-check("VERSION 文件", (APP / "VERSION").read_text(encoding="utf-8").strip() == "12.16.0.4")
+check("版本号 12.16.0.5", VERSION == "12.16.0.5", VERSION)
+check("VERSION 文件", (APP / "VERSION").read_text(encoding="utf-8").strip() == "12.16.0.5")
 check("ARCHITECTURE.md 在位", (APP / "ARCHITECTURE.md").exists())
 check("CHANGELOG.md 在位", (APP / "CHANGELOG.md").exists())
 check("ui/index.html 在位", (APP / "olaagent/ui/index.html").exists())
@@ -67,6 +67,7 @@ check("工具注册表齐全", names == ["list_files", "read_file", "write_file"
       "self_update", "browser_open", "browser_click",
       "browser_type", "browser_scroll", "browser_screenshot",
       "browser_extract", "browser_wait", "browser_close",
+      "configure_channel", "channel_status",
       "send_feishu", "send_channel"], names)
 
 passed = sum(1 for _, ok in RESULTS if ok)

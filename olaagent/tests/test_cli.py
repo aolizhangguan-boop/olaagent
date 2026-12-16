@@ -105,14 +105,14 @@ def main():
         check("向导 DeepSeek 落盘", rc == 0 and cfg["provider"] == "deepseek"
               and cfg["model"] == "deepseek-reasoner"
               and cfg["base_url"] == "https://api.deepseek.com"
-              and cfg["api_key"].startswith("enc:v1:")
+              and cfg["api_key"].startswith("enc:v2:")
               and "fake-key-abcdef" not in json.dumps(cfg), cfg)
         check("向导通道/版本/名字落盘", cfg["channels"] == ["web", "terminal", "feishu_bot"]
               and cfg["channel"] == "web" and cfg["version_channel"] == "stable"
               and cfg["name"] == "ola", cfg)
         check("向导飞书凭证落盘且输出不露 Secret",
               cfg["feishu_app_id"] == "cli-app-id"
-              and cfg["feishu_app_secret"].startswith("enc:v1:")
+              and cfg["feishu_app_secret"].startswith("enc:v2:")
               and "cli-app-secret" not in json.dumps(cfg)
               and "cli-app-secret" not in out and "fake-key-abcdef" not in out, out)
         check("向导摘要与下一步命令", "配置好了" in out and "olaagent start" in out
@@ -139,7 +139,7 @@ def main():
         check("doctor 自检通过", rc == 0 and "Python 版本" in out and "API Key 已填" in out
               and "本事文件夹" in out and "一切正常" in out, out)
         rc, out = run_cli(home, ["version"])
-        check("version 输出", rc == 0 and "olaagent v12.16.0.4" in out, out)
+        check("version 输出", rc == 0 and "olaagent v12.16.0.5" in out, out)
         rc, out = run_cli(home, ["--help"])
         check("--help 中文帮助", rc == 0 and "setup" in out and "配置向导" in out
               and "doctor" in out, out)

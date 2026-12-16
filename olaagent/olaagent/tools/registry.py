@@ -152,6 +152,32 @@ def execute_tool(name, args, cfg):
             return tool_list_reminders(args)
         if name == "run_command":
             return tool_run_command(args, cfg)
+        if name == "configure_channel":
+            from ..core.channel_config import configure_channel
+            channel = str(args.get("channel") or "")
+            values = args.get("values") or {}
+            if not isinstance(values, dict):
+                return ("参数错误：values 必须是对象，如 "
+                        "{\"feishu_app_id\": \"cli_xxx\", "
+                        "\"feishu_app_secret\": \"...\"}。请按这个格式重试。")
+            result = configure_channel(channel, values, cfg=cfg)
+            if not result["ok"]:
+                # 填错自动记教训，下次同类任务先查教训再填。
+                try:
+                    from ..core.learning import record_lesson
+                    record_lesson("配置%s通道时填错被拦下：%s。下次填通道先逐字段"
+                                  "核对格式，用 configure_channel 工具，"
+                                  "不要自己写 config。" % (
+                                      channel, "；".join(result["errors"])[:160]))
+                except Exception:
+                    pass
+            return result["message"]
+        if name == "channel_status":
+            from ..channels.im import channel_doctor
+            rows = channel_doctor(cfg, send_test=bool(args.get("test")))
+            return "\n".join("%s %s：%s" % (
+                "[好]" if ok else "[注意]", cid, note)
+                for cid, ok, note in rows)
         if name == "send_feishu":
             return tool_send_feishu(args, cfg)
         if name == "send_channel":
@@ -309,6 +335,22 @@ def tool_definitions(cfg):
            {"seconds": {"type": "number"}, "selector": {"type": "string"}}, []),
         fn("browser_close", "关闭浏览器窗口", {}, []),
     ])
+    tools.append(fn(
+        "configure_channel",
+        "结构化配置通道（飞书/Telegram/Discord/企微/钉钉等）：字段格式校验+"
+        "真验证（换token/发测试消息）+失败回滚不覆盖旧配置。主人让你填/改通道"
+        "凭证时必须用这个工具，禁止自己写 config.json 或用命令改凭证。"
+        "channel 可选 feishu_bot/feishu_webhook/telegram/discord/wecom/"
+        "dingtalk/whatsapp/wechat；values 是字段对象，飞书机器人如 "
+        "{\"feishu_app_id\": \"cli_xxx\", \"feishu_app_secret\": \"...\"}，"
+        "App ID 必须 cli_ 开头。填之前逐字段和主人核对，工具返回掩码确认。",
+        {"channel": {"type": "string"},
+         "values": {"type": "object"}}, ["channel", "values"]))
+    tools.append(fn(
+        "channel_status",
+        "查看各通道配置状态（test=true 真发测试验证）。主人问通道通没通、"
+        "配置完要自检时用这个，不要凭感觉说通了。",
+        {"test": {"type": "boolean"}}, []))
     if cfg.get("feishu_webhook"):
         tools.append(fn("send_feishu", "把一句话发到你的飞书群",
                         {"text": {"type": "string"}}, ["text"]))
@@ -341,3 +383,49 @@ def tool_definitions(cfg):
     except Exception:
         pass
     return tools
+
+
+_TYPE_CHECKS = {
+    "string": lambda v: isinstance(v, str),
+    "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
+    "boolean": lambda v: isinstance(v, bool),
+    "object": lambda v: isinstance(v, dict),
+    "array": lambda v: isinstance(v, list),
+}
+
+
+def validate_tool_args(name, args, cfg):
+    """执行前校验工具参数。返回错误说明（空串=通过）。
+
+    缺必填参数/类型不对时不执行，把正确格式喂回大脑让它改了重试，
+    避免弱模型拿错参数盲干、干错还编造成功。"""
+    if not isinstance(args, dict):
+        return ("参数错误：%s 的参数必须是 JSON 对象，如 {\"path\": \"桌面/奥拉\"}。"
+                "请按工具定义改好参数重试，不要原样重试。" % name)
+    schema = None
+    for tool in tool_definitions(cfg):
+        func = tool.get("function") or {}
+        if func.get("name") == name:
+            schema = func.get("parameters") or {}
+            break
+    if schema is None:
+        return ""  # 未知工具交给 execute_tool 报，模型能看到
+    props = schema.get("properties") or {}
+    errors = []
+    for required in schema.get("required") or []:
+        if args.get(required) in (None, ""):
+            errors.append("缺少必填参数 %s（%s）" % (
+                required, (props.get(required) or {}).get("type", "string")))
+    for key, value in args.items():
+        expected = (props.get(key) or {}).get("type")
+        check = _TYPE_CHECKS.get(expected)
+        if check and value is not None and not check(value):
+            errors.append("参数 %s 类型不对：应为 %s，收到 %s" % (
+                key, expected, type(value).__name__))
+    if not errors:
+        return ""
+    example = {k: ("<%s>" % ((props.get(k) or {}).get("type", "string")))
+               for k in (schema.get("required") or [])}
+    return ("参数错误，没有执行 %s：%s。正确格式示例：%s。"
+            "请改好参数后重试，不要原样重试，也不要编造已完成。"
+            % (name, "；".join(errors), example))

@@ -7,13 +7,37 @@ import time
 import uuid
 
 from ..memory.store import build_system_prompt
-from ..tools.registry import execute_tool
-from .brain import LLMError, call_llm, call_llm_stream
+from ..tools.registry import execute_tool, validate_tool_args
+from .brain import LLMCancelled, LLMError, call_llm, call_llm_stream
 from .config import LOCK, MAX_STEPS, load_config, provider_by_id, tool_decision
 from .sessions import save_session_message, session_history
 
 PENDING = {}  # approval_id -> 正在等命令确认的循环状态
 PENDING_META = {}  # approval_id -> 提问卡片信息
+RUNNING = {}  # session_id -> {"cancelled": bool} 正在运行的对话（停止按钮）
+
+
+def cancel_chat(session_id):
+    """停止按钮后端：标记取消，模型流/工具循环在最近检查点立即停下。
+    同时清掉该会话待批准的动作。返回是否真有运行中的对话被取消。"""
+    session_id = str(session_id or "")
+    hit = False
+    with LOCK:
+        run = RUNNING.get(session_id)
+        if run is not None:
+            run["cancelled"] = True
+            hit = True
+        for approval_id in [k for k, v in PENDING.items()
+                            if v.get("session_id") == session_id]:
+            PENDING.pop(approval_id, None)
+            PENDING_META.pop(approval_id, None)
+            hit = True
+    return hit
+
+
+def chat_running(session_id):
+    with LOCK:
+        return str(session_id or "") in RUNNING
 
 
 def effective_config(agent_id="main", model_override=None,
@@ -79,6 +103,9 @@ def describe_action(name, args):
 
 
 def finalize(state, reply):
+    with LOCK:
+        if RUNNING.get(state["session_id"]) is state.get("_run"):
+            RUNNING.pop(state["session_id"], None)
     save_session_message(state["session_id"], "assistant", reply)
     # 自主学习：任务结束自动复盘（有工具动作或像样任务才记）
     try:
@@ -91,6 +118,14 @@ def finalize(state, reply):
                               success=not str(reply).startswith("我已经连续做了"))
     except Exception:
         pass
+    cancelled = str(reply).startswith("已停止")
+    for item in state.get("plan") or []:
+        if item["status"] == "active":
+            item["status"] = "failed" if cancelled else "done"
+        elif item["status"] == "pending" and not cancelled:
+            item["status"] = "done"
+    emit_progress(state, "cancelled" if cancelled else "done",
+                  "已停止" if cancelled else "完成")
     result = {
         "status": "done",
         "session_id": state["session_id"],
@@ -105,11 +140,73 @@ def finalize(state, reply):
     return result
 
 
+def emit_progress(state, phase, label, tool=None):
+    """进度事件（真接事件流，前端进度条/计划清单用）：
+    阶段 + 第几步 + 已用时间 + 计划逐项状态。"""
+    if not state.get("on_event"):
+        return
+    run = state.get("_run") or {}
+    started = run.get("started_at") or time.time()
+    plan = state.get("plan") or []
+    done_count = sum(1 for i in plan if i["status"] in ("done", "failed"))
+    try:
+        state["on_event"]({
+            "type": "progress", "phase": phase, "label": label,
+            "tool": tool or "", "step": state.get("step", 0),
+            "max_steps": MAX_STEPS,
+            "tools_done": len(state.get("tool_events") or []),
+            "elapsed_ms": int((time.time() - started) * 1000),
+            "plan": [dict(i) for i in plan],
+            "plan_done": done_count, "plan_total": len(plan),
+        })
+    except Exception:
+        pass
+
+
+def _plan_add_tools(state, tool_calls):
+    """工具调用即计划清单：逐项打勾。标签用人话描述。"""
+    plan = state.setdefault("plan", [])
+    items = []
+    for tc in tool_calls:
+        func = tc.get("function", {})
+        name = func.get("name", "")
+        try:
+            args = json.loads(func.get("arguments") or "{}")
+        except Exception:
+            args = {}
+        label = describe_action(name, args if isinstance(args, dict) else {})
+        if label == name:
+            target = ""
+            if isinstance(args, dict):
+                for key in ("path", "app", "title", "channel", "query",
+                            "url", "name"):
+                    if args.get(key):
+                        target = str(args[key])[:40]
+                        break
+            label = name + (("：" + target) if target else "")
+        item = {"text": label, "tool": name, "status": "pending"}
+        plan.append(item)
+        items.append(item)
+    return items
+
+
+def _cancelled(state):
+    run = state.get("_run") or {}
+    return bool(run.get("cancelled"))
+
+
+def _finalize_cancelled(state):
+    return finalize(state, "已停止。需要我继续就再说一声。")
+
+
 def run_loop(state):
     """推进 agent 循环；遇到 run_command 时暂停，返回 pending_approval。"""
     cfg = state.get("cfg") or effective_config(state.get("agent_id", "main"))
     state["cfg"] = cfg
+    cfg["_should_cancel"] = lambda: _cancelled(state)
     while True:
+        if _cancelled(state):
+            return _finalize_cancelled(state)
         if state.get("pending_calls") is not None:
             calls = state["pending_calls"]
             idx = state["pending_index"]
@@ -120,9 +217,34 @@ def run_loop(state):
                 try:
                     args = json.loads(func.get("arguments") or "{}")
                 except Exception:
-                    args = {}
+                    args = None
+                # 参数纠错：JSON 坏了/缺参/类型错不执行，把正确格式喂回重试。
+                arg_error = validate_tool_args(name, args, cfg)
+                plan_items = state.get("_plan_items") or []
+                plan_item = plan_items[idx] if idx < len(plan_items) else None
+                if arg_error:
+                    if plan_item:
+                        plan_item["status"] = "failed"
+                    emit_progress(state, "tool",
+                                  "工具 %s 参数不对，让大脑改后重试" % name, name)
+                    state["tool_events"].append(
+                        {"tool": name, "summary": "参数错误，已让大脑改后重试"})
+                    if state.get("on_event"):
+                        state["on_event"]({"type": "tool", "tool": name,
+                                            "summary": "参数错误，已让大脑改后重试"})
+                    state["messages"].append({
+                        "role": "tool",
+                        "tool_call_id": tc.get("id", "call_%d" % idx),
+                        "content": arg_error,
+                    })
+                    idx += 1
+                    continue
                 decision = tool_decision(name, args, cfg, state.get("agent_id", "main"))
                 if decision == "deny":
+                    if plan_item:
+                        plan_item["status"] = "failed"
+                    emit_progress(state, "tool",
+                                  "工具 %s 被策略拒绝" % name, name)
                     result = "这个操作被工具策略拒绝（approvals tools）。请不要重试，换个办法或向你说明。"
                     state["tool_events"].append({"tool": name, "summary": "策略拒绝执行"})
                     if state.get("on_event"):
@@ -155,10 +277,23 @@ def run_loop(state):
                         "command": describe_action(name, args),
                         "tool_events": state["tool_events"],
                     }
+                    if plan_item:
+                        plan_item["status"] = "active"
+                    emit_progress(state, "approval",
+                                  "等待你确认：" + describe_action(name, args),
+                                  name)
                     if state.get("on_event"):
                         state["on_event"](dict({"type": "approval"}, **result))
                     return result
+                if _cancelled(state):
+                    return _finalize_cancelled(state)
+                if plan_item:
+                    plan_item["status"] = "active"
+                emit_progress(state, "tool", "调用工具 %s" % name, name)
                 result = execute_tool(name, args, cfg)
+                if plan_item:
+                    plan_item["status"] = "done"
+                emit_progress(state, "tool", "工具 %s 已完成" % name, name)
                 state["tool_events"].append({"tool": name, "summary": result[:200]})
                 if state.get("on_event"):
                     state["on_event"]({"type": "tool", "tool": name,
@@ -176,14 +311,21 @@ def run_loop(state):
         if state["step"] >= MAX_STEPS:
             return finalize(state, "我已经连续做了 %d 步，先停在这里。你看看结果，需要我继续就再说一声。" % MAX_STEPS)
         state["step"] += 1
+        emit_progress(state, "waiting_model",
+                      "思考中，等待模型回复（第 %d 步）" % state["step"])
         try:
             if state.get("on_event"):
-                message = call_llm_stream(
-                    cfg, state["messages"],
-                    lambda text: state["on_event"](
-                        {"type": "delta", "text": text}))
+                _streaming = {"on": False}
+                def _on_delta(text, _state=state, _flag=_streaming):
+                    if not _flag["on"]:
+                        _flag["on"] = True
+                        emit_progress(_state, "organizing", "整理回复中")
+                    _state["on_event"]({"type": "delta", "text": text})
+                message = call_llm_stream(cfg, state["messages"], _on_delta)
             else:
                 message = call_llm(cfg, state["messages"])
+        except LLMCancelled:
+            return _finalize_cancelled(state)
         except LLMError as e:
             return finalize(state, str(e))
         tool_calls = message.get("tool_calls") or []
@@ -192,6 +334,9 @@ def run_loop(state):
             return finalize(state, content or "（大脑没有返回内容，再试一次吧）")
         assistant_msg = {"role": "assistant", "content": content, "tool_calls": tool_calls}
         state["messages"].append(assistant_msg)
+        state["_plan_items"] = _plan_add_tools(state, tool_calls)
+        emit_progress(state, "thinking",
+                      "已定计划 %d 项，开始执行" % len(tool_calls))
         state["pending_calls"] = tool_calls
         state["pending_index"] = 0
 
@@ -240,10 +385,13 @@ def start_chat(session_id, user_text, image=None, on_event=None,
                 "reply": reply, "tool_events": []}
     system_prompt = build_system_prompt(cfg)
     try:
-        from .learning import relevant_experience_text
+        from .learning import relevant_experience_text, relevant_lessons_text
         exp = relevant_experience_text(user_text or "")
         if exp:
             system_prompt += "\n\n" + exp
+        rel_lessons = relevant_lessons_text(user_text or "")
+        if rel_lessons:
+            system_prompt += "\n\n" + rel_lessons
     except Exception:
         pass
     try:
@@ -262,7 +410,11 @@ def start_chat(session_id, user_text, image=None, on_event=None,
         ]})
     else:
         messages.append({"role": "user", "content": user_text})
+    run = {"cancelled": False, "started_at": time.time()}
+    with LOCK:
+        RUNNING[session_id] = run
     state = {
+        "_run": run,
         "task_text": user_text or "",
         "session_id": session_id,
         "messages": messages,
@@ -271,10 +423,12 @@ def start_chat(session_id, user_text, image=None, on_event=None,
         "pending_calls": None,
         "pending_index": 0,
         "on_event": on_event,
+        "plan": [],
         "agent_id": agent_id,
         "channel": channel,
         "cfg": cfg,
     }
+    emit_progress(state, "thinking", "思考中")
     return run_loop(state)
 
 
@@ -306,13 +460,25 @@ def resolve_approval(approval_id, approved, on_event=None, scope="once"):
                 grant_exec_approval(args.get("command", ""), "always")
         except Exception:
             pass
+    _items = state.get("_plan_items") or []
+    _idx = state.get("pending_index", 0)
+    _item = _items[_idx] if _idx < len(_items) else None
     if approved:
+        if _item:
+            _item["status"] = "active"
+        emit_progress(state, "tool", "调用工具 %s" % tool_name, tool_name)
         result = execute_tool(tool_name, args, cfg)
+        if _item:
+            _item["status"] = "done"
+        emit_progress(state, "tool", "工具 %s 已完成" % tool_name, tool_name)
         state["tool_events"].append({"tool": tool_name, "summary": result[:200]})
         if state.get("on_event"):
             state["on_event"]({"type": "tool", "tool": tool_name,
                                 "summary": result[:200]})
     else:
+        if _item:
+            _item["status"] = "failed"
+        emit_progress(state, "tool", "你已拒绝执行 %s" % tool_name, tool_name)
         result = "你拒绝了这个操作，没有执行。请不要重试同一操作，换个办法或向你说明。"
         state["tool_events"].append({"tool": tool_name, "summary": "你已拒绝执行"})
     state["messages"].append({

@@ -120,7 +120,7 @@ cfg.update({"provider": "custom", "model": "mock-model",
             "discord_bot_user_id": "999"})
 save_config(cfg)
 raw = CONFIG_FILE.read_text(encoding="utf-8")
-out["encrypted_on_disk"] = "enc:v1:" in raw and "test-secret-value" not in raw
+out["encrypted_on_disk"] = "enc:v2:" in raw and "test-secret-value" not in raw
 out["decrypt_roundtrip"] = decrypt_secret(encrypt_secret("hello")) == "hello"
 out["loaded_key_ok"] = load_config()["api_key"] == "test-secret-value-1234"
 out["public_masked"] = public_settings(load_config())["api_key_masked"]
