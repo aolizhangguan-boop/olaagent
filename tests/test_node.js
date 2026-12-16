@@ -107,14 +107,14 @@ async function main() {
   try {
     // version / help
     let r = await runNode(["version"], { env });
-    check("Node version", r.status === 0 && r.stdout.includes("olaagent v3.0.0"), r.stdout + r.stderr);
+    check("Node version", r.status === 0 && r.stdout.includes("olaagent v3.1.0"), r.stdout + r.stderr);
     r = await runNode(["--help"], { env });
     check("Node help 分组含 gateway/onboard/dashboard",
       r.stdout.includes("gateway start") && r.stdout.includes("onboard") &&
       r.stdout.includes("dashboard") && r.stdout.includes("logs"), r.stdout);
 
     // setup 向导（自定义服务商指向 mock，含测连接）
-    const setupInput = ["5", mockBase, "mock-model", "sk-test-fake-key", "y", "", "", ""].join("\n") + "\n";
+    const setupInput = ["12", mockBase, "mock-model", "sk-test-fake-key", "y", "", "", ""].join("\n") + "\n";
     r = await runNode(["onboard"], { env, input: setupInput });
     check("Node onboard 向导完成", r.status === 0 && r.stdout.includes("配置好了"), r.stdout + r.stderr);
     check("Node onboard 测连接成功", r.stdout.includes("连接成功"), r.stdout);
@@ -195,7 +195,7 @@ async function main() {
       encoding: "utf8", timeout: 30000,
       env: Object.assign({}, process.env, env, { PATH: emptyBin }),
     });
-    check("bin 无 Python 走 Node 版", r.status === 0 && r.stdout.includes("olaagent v3.0.0"),
+    check("bin 无 Python 走 Node 版", r.status === 0 && r.stdout.includes("olaagent v3.1.0"),
       r.stdout + r.stderr);
     r = spawnSync(process.execPath, [BIN_JS, "doctor"], {
       encoding: "utf8", timeout: 30000,
@@ -206,7 +206,7 @@ async function main() {
       encoding: "utf8", timeout: 30000,
       env: Object.assign({}, process.env, env, { OLA_RUNTIME: "python" }),
     });
-    check("bin OLA_RUNTIME=python 走 Python 版", r.status === 0 && r.stdout.includes("olaagent v3.0.0"),
+    check("bin OLA_RUNTIME=python 走 Python 版", r.status === 0 && r.stdout.includes("olaagent v3.1.0"),
       r.stdout + r.stderr);
 
     // 桌面端文件在位与语法

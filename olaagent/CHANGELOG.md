@@ -1,5 +1,31 @@
 # olaagent 更新记录
 
+## v3.1.0 全面完善版（通道/模型/更新/仪表盘/技能插件扩容）
+
+- 通道做扎实：飞书（群 webhook 发送 + 事件回调接收 + 长连接说明）、
+  Telegram（长轮询收发、/start 配对码、白名单拦截）、Discord webhook 发送
+  （Bot Gateway 接收诚实标注预留）、企业微信/钉钉群 webhook 发送（钉钉支持加签）；
+  `channels add` 中文交互向导（分步说明、掩码填凭证、测连接）、
+  `channels doctor [--test]` 逐通道体检、`channels pair/test`；
+  开通文档 docs/channels.md。
+- 模型扩容到 13 家：DeepSeek/通义/Kimi/智谱/OpenAI/Claude/Gemini/OpenRouter/
+  SiliconFlow/火山引擎/百度千帆/自定义/Ollama；`models scan` 真探测连通性；
+  备用链真切换（主模型失败自动切 fallbacks，支持「服务商:模型」）、别名解析；
+  用量价格表补齐新模型，仪表盘有每日用量序列。
+- 真更新机制：`update status` 从 GitHub 仓库查新版并显示更新说明，
+  `update --dry-run` 预览将覆盖/保留的文件，`update` 一键下载 zip 覆盖程序文件，
+  配置/记忆/数据/技能一律保留；路径穿越防护。
+- 仪表盘完善：技能/插件市场页（搜索/筛选/一键安装）、通道状态卡、心跳卡、
+  浏览器自动化步骤直播区、用量图表（近 10 次柱状图+按模型占比），
+  浅蓝猫头鹰风格，移动端可用；新增 /api/market、/api/market/install，
+  /api/status 增加 channels_detail 与 heartbeat（双版一致）。
+- 体验打磨：错误提示全中文人话（Key/余额/限流/网络/端口/通道都给解决步骤）、
+  首次启动引导、doctor --fix 自动修非法配置并轮转日志、日志分级（OLA_LOG_LEVEL）
+  与轮转（2MB×3）。
+- 技能 24→30（新增小红书文案、简历优化、合同审阅要点、菜谱规划、面试模拟、
+  读书笔记），插件 6→10（新增汇率换算、二维码生成、密码生成、文本统计），
+  注册表同步。
+
 ## v3.0.0 公开发布版（双运行时 + 三窗口 + 命令全集 + MCP）
 
 - Python + Node.js 双运行时：纯标准库零依赖，共用同一份配置/记忆/数据，

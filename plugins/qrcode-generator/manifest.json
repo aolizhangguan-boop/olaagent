@@ -1,0 +1,38 @@
+{
+  "author": "olaagent contributors",
+  "description": "把文本或链接生成可扫的二维码 SVG，零依赖纯算法、离线可用",
+  "entry": {
+    "node": "plugin.js",
+    "python": "plugin.py"
+  },
+  "id": "qrcode-generator",
+  "name": "二维码生成",
+  "tags": [
+    "二维码",
+    "QR",
+    "工具"
+  ],
+  "tools": [
+    {
+      "description": "把文本或链接生成二维码 SVG（字节模式、纠错等级 M，最多约 213 字节）",
+      "name": "qrcode_generate",
+      "parameters": {
+        "properties": {
+          "size": {
+            "description": "SVG 边长像素，默认 256",
+            "type": "number"
+          },
+          "text": {
+            "description": "要编码的文本或链接",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      }
+    }
+  ],
+  "version": "1.0.0"
+}

@@ -111,6 +111,14 @@ def main(argv):
                "config", "doctor", "update", "channels", "models"):
         return dispatch(cmd, args)
     if cmd == "start":
+        from ..core.config import CONFIG_FILE, load_config
+        cfg = load_config()
+        if not CONFIG_FILE.exists() or not cfg.get("api_key"):
+            print("欢迎使用 olaagent！第一次启动先花一分钟配置：")
+            print("  1. 运行 olaagent setup，选大脑服务商、填 Key、选通道")
+            print("  2. 然后 olaagent chat 在终端聊天，或 olaagent dashboard 打开仪表盘")
+            print("  3. 不确定配没配好，运行 olaagent doctor 自检")
+            print("（现在先打开聊天窗口，设置页里也能填 Key）\n")
         serve()
         return 0
     if cmd in ("chat", "tui", "terminal"):

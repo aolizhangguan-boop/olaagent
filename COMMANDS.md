@@ -23,7 +23,7 @@ Python 版与 Node 版命令完全一致，中文帮助：`olaagent help`。
 | `onboard` / `setup` / `configure` / `install` | 配置向导：选大脑服务商/模型/Key/通道/版本通道/名字 |
 | `config get\|set\|unset\|patch\|file\|schema\|validate` | 查看/修改/校验配置（Key 掩码） |
 | `doctor [--fix\|--lint\|--deep\|--net]` | 自检与修复 |
-| `update [status\|--dry-run\|--channel stable\|beta]` | 检查更新/切换版本通道 |
+| `update [status\|--dry-run\|--yes\|--channel stable\|beta]` | 从 GitHub 查新版/预览/一键更新（保留配置记忆数据）/切换版本通道 |
 | `backup create\|verify\|restore` | 备份/校验/恢复（zip） |
 | `reset [--yes]` | 重置配置与会话（先自动备份） |
 | `uninstall [--yes]` | 卸载说明/清除本机配置数据 |
@@ -62,9 +62,9 @@ Python 版与 Node 版命令完全一致，中文帮助：`olaagent help`。
 ### 通道与设备
 | 命令 | 说明 |
 |---|---|
-| `channels add\|remove\|list\|status` | 通道开关与状态 |
+| `channels add [通道] [--wizard]\|remove\|list\|status` | 通道中文配置向导（分步说明/掩码凭证/测连接）/开关与状态 |
 | `channels login\|logout` | 飞书/Telegram/Discord/WhatsApp/微信凭证存取（本机） |
-| `channels logs\|capabilities\|resolve\|dead-letters` | 通道日志/能力/名称解析/投递失败 |
+| `channels logs\|capabilities\|resolve\|dead-letters\|doctor [--test]\|pair telegram <码>\|test <通道>` | 通道日志/能力/名称解析/投递失败/逐通道体检/Telegram 配对批准/webhook 真发测试 |
 | `pairing list\|approve <配对码>` | 设备配对 |
 | `devices list\|approve\|reject\|revoke\|rotate` | 设备管理 |
 | `qr` | 终端打印配对信息与 ASCII 图案 |
@@ -75,7 +75,7 @@ Python 版与 Node 版命令完全一致，中文帮助：`olaagent help`。
 | 命令 | 说明 |
 |---|---|
 | `models list\|status\|set <模型>` | 模型列表/状态/切换 |
-| `models fallbacks\|aliases\|auth\|scan` | 备用模型/别名/鉴权状态/扫描服务商 |
+| `models fallbacks\|aliases\|auth\|scan [--all]` | 备用链（主模型失败自动切换，支持 服务商:模型）/别名解析/鉴权状态/13 家服务商清单+连通性探测 |
 | `agents list\|add\|delete\|bind\|unbind\|bindings\|set-identity` | 多智能体管理 |
 | `memory status\|search\|index\|forget\|reset` | 长期记忆管理 |
 | `sessions list\|tail\|export\|archive\|cleanup` | 对话会话管理 |
@@ -91,8 +91,8 @@ Python 版与 Node 版命令完全一致，中文帮助：`olaagent help`。
 ### 技能、插件与 MCP
 | 命令 | 说明 |
 |---|---|
-| `skills search\|install\|update\|list\|info\|check\|verify\|library\|remove` | 技能市场（24 个内置技能，registry/skills.json 索引）：搜索/安装到 abilities/离线优先/更新/卸载 |
-| `plugins list\|search\|inspect\|install\|uninstall\|update\|enable\|disable\|doctor\|init\|tools` | 插件市场（6 个内置插件，registry/plugins.json 索引）：安装/启停/工具注册进大脑/doctor 加载检查 |
+| `skills search\|install\|update\|list\|info\|check\|verify\|library\|remove` | 技能市场（30 个内置技能，registry/skills.json 索引）：搜索/安装到 abilities/离线优先/更新/卸载 |
+| `plugins list\|search\|inspect\|install\|uninstall\|update\|enable\|disable\|doctor\|init\|tools` | 插件市场（10 个内置插件，registry/plugins.json 索引）：安装/启停/工具注册进大脑/doctor 加载检查 |
 | `mcp add <名字> <命令...>` / `mcp add <名字> --url <地址>` | 添加 MCP 服务器（stdio/HTTP） |
 | `mcp list\|show\|probe\|tools\|call\|login\|remove` | MCP 管理与手动调用 |
 | `mcp serve` | 把 olaagent 自己的工具以 MCP stdio 协议暴露给外部客户端 |
@@ -128,17 +128,17 @@ Python 版与 Node 版命令完全一致，中文帮助：`olaagent help`。
 | 1 | 安装配置 | onboard/setup/configure/config 全子命令/doctor/update/backup/reset/uninstall/migrate 全部对齐；migrate 支持 markdown 记忆与通用 JSON 导入 |
 | 2 | 聊天窗口 | tui/chat/terminal/agent/resume/message/dashboard/attach 全部对齐；另有 start 前台启动 |
 | 3 | 服务管理 | gateway 全子命令（run/install/uninstall/start/stop/restart/status/health/probe/call/discover/auth-token/usage-cost）+ daemon 别名 + status/health/logs/system/triage 全部对齐 |
-| 4 | 通道设备 | channels 全子命令/pairing/devices/qr/nodes/node/directory 全部对齐；qr 为终端配对信息+ASCII 图案（非标准二维码编码，配对码可手动输入，属等价方案）；飞书接收消息为二期，凭证已可存本机 |
-| 5 | 模型 | models 全子命令 + agents 管理全部对齐；scan 为本地清单+当前接口连通性测试 |
+| 4 | 通道设备 | channels 全子命令/pairing/devices/qr/nodes/node/directory 全部对齐；qr 为终端配对信息+ASCII 图案（非标准二维码编码，配对码可手动输入，属等价方案）；飞书事件回调接收+Telegram 长轮询配对白名单+Discord/企业微信/钉钉 webhook 发送（Discord Bot Gateway 接收预留） |
+| 5 | 模型 | models 全子命令 + agents 管理全部对齐；13 家服务商，scan 真探测连通性，备用链真切换 |
 | 6 | 记忆会话 | memory/sessions 全子命令对齐；记忆是可直接编辑的 memory.md |
 | 7 | 自动化 | cron/automations/hooks/webhooks 全部对齐；cron 支持间隔/每日定时/命令/消息四种任务，服务运行时自动触发 |
-| 8 | 技能插件 | skills/plugins 全子命令对齐；内置市场：24 个技能（skills-library/）+ 6 个双语言代码插件（plugins/，工具注册进大脑），registry 索引搜索/安装，离线优先、GitHub raw 兜底 |
+| 8 | 技能插件 | skills/plugins 全子命令对齐；内置市场：30 个技能（skills-library/）+ 10 个双语言代码插件（plugins/，工具注册进大脑），registry 索引搜索/安装，离线优先、GitHub raw 兜底 |
 | 9 | MCP | 客户端（stdio+HTTP，工具注册进大脑工具表）与服务端（mcp serve）双向对齐，mock 服务器端到端测试通过 |
 | 10 | 安全与其它 | security/approvals/exec-policy/sandbox/secrets/browser/docs/completion/connect/storage/transcripts/users 全部对齐 |
 
 最终结论：命令体系已对齐，61 个顶层命令 + 151 个子命令/选项，
 Python 与 Node 双版一致。诚实标注的等价/限制：qr 为 ASCII 配对图案、
-更新源未接入（update 不假装有新版）。
+update 已接 GitHub 真更新（查版/dry-run/一键覆盖保留数据）。
 
 ## 12 项能力补齐状态
 

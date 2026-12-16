@@ -88,7 +88,7 @@ def main():
         # ---- 场景 1：向导选 DeepSeek（含输错重选、飞书机器人通道） ----
         home = fresh_home(); homes.append(home)
         stdin = "\n".join([
-            "9",            # 输错，应提示重选
+            "99",           # 输错，应提示重选
             "1",            # DeepSeek
             "2",            # deepseek-reasoner
             "fake-key-abcdef",
@@ -142,15 +142,16 @@ def main():
         check("--help 中文帮助", rc == 0 and "setup" in out and "配置向导" in out
               and "doctor" in out, out)
         rc, out = run_cli(home, ["update"])
-        check("update 诚实输出", rc == 0 and "尝鲜版" in out
-              and "还没有接更新服务器" in out and "不会假装有" in out, out)
+        check("update 真更新输出", rc == 0 and "最新" in out
+              and ("已经是最新版" in out or "现在更新" in out
+                   or "先不更新" in out), out)
         rc, out = run_cli(home, ["不存在的命令"])
         check("未知命令报错", rc == 1 and "不认识这个命令" in out, out)
 
         # ---- 场景 2：自定义服务商 + 终端聊天（含命令确认批准/拒绝） ----
         home2 = fresh_home(); homes.append(home2)
         stdin = "\n".join([
-            "5",                                    # OpenAI 兼容自定义
+            "12",                                   # OpenAI 兼容自定义
             "http://127.0.0.1:%d/v1" % MOCK_PORT,
             "mock-model",
             "fake-custom-key",
@@ -182,7 +183,7 @@ def main():
         # ---- 场景 3：Ollama 跳过 Key ----
         home3 = fresh_home(); homes.append(home3)
         stdin = "\n".join([
-            "6",        # Ollama 本地
+            "13",       # Ollama 本地
             "2",        # qwen2.5
             "1,3",      # 网页 + 飞书 webhook
             "",         # webhook 地址跳过

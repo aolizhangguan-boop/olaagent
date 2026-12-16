@@ -186,6 +186,42 @@ def cmd_doctor_full(args):
                 (abilities_dir / (skill_name + ".md")).write_text(
                     BUILTIN_SKILLS[skill_name], encoding="utf-8")
             print("已补好示例本事：每日简报、英语陪练")
+        # 修配置里的非法值
+        cfg = load_config()
+        fixed = []
+        if cfg.get("provider") not in [p["id"] for p in PROVIDERS]:
+            cfg["provider"] = "deepseek"
+            cfg["base_url"] = provider_by_id("deepseek")["base_url"]
+            fixed.append("服务商已恢复为 DeepSeek")
+        valid_channels = [c["id"] for c in CHANNELS]
+        cleaned = [c for c in (cfg.get("channels") or []) if c in valid_channels]
+        if cleaned != cfg.get("channels"):
+            cfg["channels"] = cleaned or ["web", "terminal"]
+            fixed.append("通道列表已清理非法项")
+        if cfg.get("channel") not in cfg["channels"]:
+            cfg["channel"] = cfg["channels"][0]
+            fixed.append("主通道已对齐")
+        if not str(cfg.get("model") or "").strip():
+            cfg["model"] = provider_by_id(cfg["provider"])["models"][0]
+            fixed.append("模型已恢复默认")
+        if fixed:
+            save_config(cfg)
+            for item in fixed:
+                print("已修复：%s" % item)
+        # 日志轮转
+        from .gateway import rotate_logs
+        if rotate_logs():
+            print("日志已轮转（旧日志改名保留）。")
+        # 端口被占给人话提示
+        import socket as _socket
+        _sock = _socket.socket()
+        try:
+            _sock.bind(("127.0.0.1", PORT))
+        except OSError:
+            from ..core.errors import friendly_port
+            print(friendly_port(PORT))
+        finally:
+            _sock.close()
         print("修复完成，再跑一次自检：")
         return cmd_doctor([a for a in args if a != "--fix"])
     if "--lint" in args:
@@ -212,16 +248,46 @@ def cmd_update_full(args):
         save_config(cfg)
         print("版本通道已切换为：%s" % version_channel_label(channel))
         return 0
+    from ..core.updater import apply_update, check_update
+    cfg = load_config()
     if pos and pos[0] == "status":
-        cfg = load_config()
         print("当前版本：olaagent v%s" % VERSION)
         print("版本通道：%s" % version_channel_label(cfg.get("version_channel", "stable")))
-        print("更新源：尚未接入（不会假装有新版）")
+        print("更新源：GitHub 仓库 aolizhangguan-boop/olaagent")
+        info = check_update()
+        if info["error"]:
+            print(info["error"])
+            return 1
+        print("最新版本：v%s%s" % (info["latest"],
+              "（有新版，运行 olaagent update 一键更新）" if info["has_update"]
+              else "（已是最新）"))
         return 0
-    if "--dry-run" in args or opts.get("dry-run"):
-        print("dry-run：只检查不下载。当前 v%s，没有接更新服务器，无新版可装。" % VERSION)
+    info = check_update()
+    if info["error"]:
+        print(info["error"])
+        return 1
+    print("当前 v%s，最新 v%s。" % (info["current"], info["latest"]))
+    if not info["has_update"]:
+        print("已经是最新版，不用更新。")
         return 0
-    return cmd_update()
+    if info["notes"]:
+        print("新版说明：\n%s" % info["notes"])
+    if opts.get("dry-run"):
+        ok, msg, detail = apply_update(dry_run=True)
+        print(msg)
+        for sample in detail.get("sample", []):
+            print("  将覆盖：%s" % sample)
+        if detail.get("preserved"):
+            print("  保留不动：%s" % "、".join(detail["preserved"][:10]))
+        return 0 if ok else 1
+    if not opts.get("yes") and sys.stdin.isatty():
+        yn = _ask("现在更新到 v%s 吗？配置/记忆/数据会保留。(y/N)：" % info["latest"]).lower()
+        if yn not in ("y", "yes"):
+            print("先不更新。想看会改什么：olaagent update --dry-run")
+            return 0
+    ok, msg, detail = apply_update()
+    print(msg)
+    return 0 if ok else 1
 
 
 def _backup_targets():
@@ -454,10 +520,18 @@ def cmd_message(args):
         if not text:
             print('用法：olaagent message send "你好" [--channel feishu]')
             return 1
-        if opts.get("channel") == "feishu":
-            from ..tools.registry import execute_tool
-            print(execute_tool("send_feishu", {"text": text}, load_config()))
-            return 0
+        channel = opts.get("channel")
+        if channel:
+            from ..channels.im import WEBHOOK_CHANNELS
+            alias = {"feishu": "feishu_webhook"}
+            channel = alias.get(channel, channel)
+            if channel in WEBHOOK_CHANNELS:
+                from ..tools.registry import execute_tool
+                print(execute_tool("send_channel",
+                                   {"channel": channel, "text": text}, load_config()))
+                return 0
+            print("不支持的发送通道：%s（可选 feishu/discord/wecom/dingtalk）" % channel)
+            return 1
         return _one_shot(text, as_json=bool(opts.get("json")))
     if sub == "list":
         sessions = load_sessions()
@@ -724,6 +798,69 @@ def cmd_triage(args):
 
 
 # ================= 通道与设备 =================
+_CHANNEL_GUIDE = {
+    "feishu_webhook": ("飞书群机器人 webhook",
+        "飞书群 → 设置 → 群机器人 → 添加自定义机器人，复制 webhook 地址。"),
+    "feishu_bot": ("飞书机器人（接收+回复）",
+        "飞书开放平台 open.feishu.cn 建企业自建应用，拿 App ID/Secret，"
+        "开机器人能力与 im.message.receive_v1 事件订阅。"),
+    "telegram": ("Telegram 机器人",
+        "在 Telegram 找 @BotFather，发 /newbot 按提示建机器人，拿到 Bot Token。"),
+    "discord": ("Discord 频道 webhook",
+        "Discord 服务器 → 频道设置 → 整合 → Webhook → 新建，复制 URL。"),
+    "wecom": ("企业微信群机器人",
+        "企业微信群 → 群设置 → 群机器人 → 添加，复制 webhook 地址。"),
+    "dingtalk": ("钉钉群机器人",
+        "钉钉群 → 群设置 → 智能群助手 → 添加机器人（自定义），复制 webhook，"
+        "安全设置选加签时把密钥也填上。"),
+    "whatsapp": ("WhatsApp（预留）", "需 WhatsApp Business 账号与审核，先存 token。"),
+    "wechat": ("微信（预留）", "需公众号/企业微信资质与审核，先存凭证。"),
+}
+
+
+def _channel_wizard(cfg, channel=None):
+    """channels add 交互式中文向导：选通道→看开通说明→填凭证（掩码）→测连接。"""
+    from .prompts import _choose
+    if channel is None:
+        ids = [c["id"] for c in CHANNELS if c["id"] not in ("web", "terminal")]
+        labels = [channel_label(c) for c in ids]
+        channel = ids[_choose("选要配置的通道：", labels, 1)]
+    title, guide = _CHANNEL_GUIDE.get(channel, (channel_label(channel), ""))
+    print("\n配置%s" % title)
+    print("开通方法：%s" % guide)
+    print("详细分步说明见 docs/channels.md（凭证只存本机，输入时不显示）\n")
+    fields = {
+        "feishu_webhook": [("feishu_webhook", "粘贴飞书群 webhook 地址", True)],
+        "feishu_bot": [("feishu_app_id", "App ID", False),
+                       ("feishu_app_secret", "App Secret", True),
+                       ("feishu_verification_token", "Verification Token（没设可回车跳过）", True)],
+        "telegram": [("telegram_bot_token", "粘贴 Bot Token", True)],
+        "discord": [("discord_webhook", "粘贴 Discord Webhook URL", True),
+                    ("discord_bot_token", "Bot Token（接收预留，可回车跳过）", True)],
+        "wecom": [("wecom_webhook", "粘贴企业微信群 webhook 地址", True)],
+        "dingtalk": [("dingtalk_webhook", "粘贴钉钉群 webhook 地址", True),
+                     ("dingtalk_secret", "加签密钥（没开加签可回车跳过）", True)],
+        "whatsapp": [("whatsapp_token", "粘贴 WhatsApp token", True)],
+        "wechat": [("wechat_app_id", "App ID", False),
+                   ("wechat_app_secret", "App Secret", True)],
+    }.get(channel, [])
+    for key, label, secret in fields:
+        hint = "（回车保留已有）" if cfg.get(key) else "（回车跳过）"
+        value = _ask_secret("  %s%s：" % (label, hint)) if secret else _ask(
+            "  %s%s：" % (label, hint))
+        if value:
+            cfg[key] = value
+    if channel not in cfg["channels"]:
+        cfg["channels"].append(channel)
+    save_config(cfg)
+    print("已保存，通道已开启：%s" % channel_label(channel))
+    yn = _ask("现在测一下这个通道吗？(y/N)：").lower()
+    if yn in ("y", "yes"):
+        return cmd_channels_full(["doctor", "--test"])
+    print("之后随时体检：olaagent channels doctor --test")
+    return 0
+
+
 def cmd_channels_full(args):
     if not args:
         return cmd_channels()
@@ -732,14 +869,62 @@ def cmd_channels_full(args):
     if sub in ("list", "status"):
         return cmd_channels()
     if sub == "add":
-        if not rest or rest[0] not in [c["id"] for c in CHANNELS]:
+        if not rest:
+            return _channel_wizard(cfg)
+        if rest[0] not in [c["id"] for c in CHANNELS]:
             print("可加的通道：%s" % "、".join(c["id"] for c in CHANNELS))
+            print("不带名字运行 olaagent channels add 进入中文配置向导。")
             return 1
-        if rest[0] not in cfg["channels"]:
-            cfg["channels"].append(rest[0])
+        channel = rest[0]
+        if "--wizard" in rest or sys.stdin.isatty():
+            return _channel_wizard(cfg, channel)
+        if channel not in cfg["channels"]:
+            cfg["channels"].append(channel)
             save_config(cfg)
-        print("通道已开启：%s" % channel_label(rest[0]))
+        print("通道已开启：%s" % channel_label(channel))
+        print("配置凭证：olaagent channels add %s --wizard；体检：olaagent channels doctor"
+              % channel)
         return 0
+    if sub == "doctor":
+        from ..channels.im import channel_doctor
+        rows = channel_doctor(cfg, send_test="--test" in rest)
+        print("通道体检（%s）：" % ("含真发测试" if "--test" in rest else "只查配置，--test 真发验证"))
+        bad = 0
+        for cid, ok, note in rows:
+            print("  %s %s（%s）：%s" % ("[好]" if ok else "[注意]",
+                  channel_label(cid), cid, note))
+            bad += 0 if ok else 1
+        print("开通步骤见 docs/channels.md" if bad else "通道都正常。")
+        return 0 if not bad else 1
+    if sub == "pair":
+        if len(rest) >= 2 and rest[0] == "telegram":
+            from ..channels.im import telegram_pair_approve
+            ok, msg = telegram_pair_approve(rest[1])
+            print(msg)
+            return 0 if ok else 1
+        print("用法：olaagent channels pair telegram <配对码>")
+        return 1
+    if sub == "test":
+        channel = rest[0] if rest else ""
+        from ..channels.im import WEBHOOK_CHANNELS, webhook_send
+        if channel in WEBHOOK_CHANNELS:
+            key = WEBHOOK_CHANNELS[channel]["config_key"]
+            if not cfg.get(key):
+                print("%s还没填 webhook 地址，先运行 olaagent channels add %s --wizard"
+                      % (channel_label(channel), channel))
+                return 1
+            try:
+                resp = webhook_send(channel, cfg,
+                                    "olaagent 通道测试：能看到这条说明通道通了。")
+                print("测试消息已发送到%s，响应：%s"
+                      % (channel_label(channel), str(resp)[:200]))
+                return 0
+            except Exception as e:
+                from ..core.errors import friendly_channel
+                print(friendly_channel(channel_label(channel), e))
+                return 1
+        print("可测试的 webhook 通道：%s" % "、".join(WEBHOOK_CHANNELS))
+        return 1
     if sub == "remove":
         if not rest:
             print("用法：olaagent channels remove <通道id>")
@@ -795,7 +980,12 @@ def cmd_channels_full(args):
             cfg["feishu_webhook"] = ""
         elif channel == "telegram":
             cfg["telegram_bot_token"] = ""
-        elif channel in ("discord", "whatsapp", "wechat"):
+        elif channel in ("discord", "wecom", "dingtalk"):
+            from ..channels.im import WEBHOOK_CHANNELS
+            cfg[WEBHOOK_CHANNELS[channel]["config_key"]] = ""
+            if channel == "dingtalk":
+                cfg["dingtalk_secret"] = ""
+        elif channel in ("whatsapp", "wechat"):
             from ..channels.im import PLUGIN_CHANNELS
             cfg[PLUGIN_CHANNELS[channel]["config_key"]] = ""
         save_config(cfg)
@@ -810,7 +1000,9 @@ def cmd_channels_full(args):
             "feishu_webhook": ["往飞书群发消息"],
             "feishu_bot": ["事件回调接收", "应用 API 回复", "群 webhook 回复"],
             "telegram": ["Bot API 长轮询接收", "sendMessage 回复"],
-            "discord": ["插件式预留（配置入口）"],
+            "discord": ["webhook 往频道发消息", "Bot Gateway 接收预留"],
+            "wecom": ["webhook 往企业微信群发消息"],
+            "dingtalk": ["webhook 往钉钉群发消息（支持加签）"],
             "whatsapp": ["插件式预留（配置入口）"],
             "wechat": ["插件式预留（配置入口）"],
         }
@@ -834,7 +1026,7 @@ def cmd_channels_full(args):
             print("- %s" % json.dumps(item, ensure_ascii=False))
         return 0
     print("channels 用法：olaagent channels add|remove|list|status|login|logout|logs|"
-          "capabilities|resolve|dead-letters")
+          "capabilities|resolve|dead-letters|doctor|pair|test")
     return 1
 
 
@@ -1031,12 +1223,29 @@ def cmd_models_full(args):
                            if cfg.get("api_key") else "未填，运行 olaagent onboard"))
         return 0
     if sub == "scan":
-        print("扫描可用服务商（本地清单，不联网）：")
+        print("服务商清单（共 %d 家，olaagent setup 选择）：" % len(PROVIDERS))
         for prov in PROVIDERS:
             print("  %s（%s）：%s" % (prov["label"], prov["id"],
                   "、".join(prov["models"]) or "自定义模型"))
-        ok, msg = test_connection(cfg)
-        print("当前接口连通性：%s" % msg)
+        print("\n探测连通性（当前服务商 + 本地 Ollama；--all 探测全部）：")
+        targets = [provider_by_id(cfg.get("provider"))]
+        ollama = provider_by_id("ollama")
+        if ollama not in targets:
+            targets.append(ollama)
+        if "--all" in rest:
+            targets = list(PROVIDERS)
+        for prov in targets:
+            probe = dict(cfg)
+            probe["provider"] = prov["id"]
+            if prov["base_url"]:
+                probe["base_url"] = prov["base_url"]
+            if prov["id"] != cfg.get("provider"):
+                probe["api_key"] = cfg.get("api_key") if prov["id"] == "custom" else ""
+            if not probe.get("base_url"):
+                print("  %s：自定义接口，未填写地址，跳过" % prov["label"])
+                continue
+            ok, msg = test_connection(probe)
+            print("  %s：%s" % (prov["label"], msg))
         return 0
     print("models 用法：olaagent models list|status|set|fallbacks|aliases|auth|scan")
     return 1

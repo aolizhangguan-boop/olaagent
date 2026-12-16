@@ -125,8 +125,7 @@ def cmd_setup():
         secret = _ask_secret("  飞书机器人 App Secret（输入不显示，回车保留已有/跳过）：")
         if secret:
             cfg["feishu_app_secret"] = secret
-        print("  说明：凭证先存本机；你在飞书发消息让 ola 干活的接收功能二期开通，"
-              "现在飞书群发消息可用 webhook 通道。")
+        print("  说明：凭证先存本机；事件订阅地址 /channels/feishu/event，开通步骤见 docs/channels.md。")
     print("  已选通道：%s" % "、".join(channel_label(c) for c in cfg["channels"]))
 
     # 第 5 步：版本通道

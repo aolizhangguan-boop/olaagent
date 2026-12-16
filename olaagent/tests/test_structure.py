@@ -40,8 +40,8 @@ for mod in MODULES:
         check("模块可导入 " + mod, False, e)
 
 from olaagent.core.config import VERSION  # noqa: E402
-check("版本号 3.0.0", VERSION == "3.0.0", VERSION)
-check("VERSION 文件", (APP / "VERSION").read_text(encoding="utf-8").strip() == "3.0.0")
+check("版本号 3.1.0", VERSION == "3.1.0", VERSION)
+check("VERSION 文件", (APP / "VERSION").read_text(encoding="utf-8").strip() == "3.1.0")
 check("ARCHITECTURE.md 在位", (APP / "ARCHITECTURE.md").exists())
 check("CHANGELOG.md 在位", (APP / "CHANGELOG.md").exists())
 check("ui/index.html 在位", (APP / "olaagent/ui/index.html").exists())
@@ -58,7 +58,7 @@ check("工具注册表齐全", names == ["list_files", "read_file", "write_file"
       "list_reminders", "run_command", "browser_open", "browser_click",
       "browser_type", "browser_scroll", "browser_screenshot",
       "browser_extract", "browser_wait", "browser_close",
-      "send_feishu"], names)
+      "send_feishu", "send_channel"], names)
 
 passed = sum(1 for _, ok in RESULTS if ok)
 print("\n%d/%d 通过" % (passed, len(RESULTS)))

@@ -48,6 +48,6 @@
     "Node.js": "nodejs-lts",
     "Python": "python"
   },
-  "url": "https://github.com/aolizhangguan-boop/olaagent/releases/download/v3.0.0/olaagent-3.0.0.zip",
-  "version": "3.0.0"
+  "url": "https://github.com/aolizhangguan-boop/olaagent/releases/download/v3.1.0/olaagent-3.1.0.zip",
+  "version": "3.1.0"
 }

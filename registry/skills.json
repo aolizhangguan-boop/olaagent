@@ -313,6 +313,84 @@
         "文案",
         "短视频"
       ]
+    },
+    {
+      "id": "xiaohongshu-copy",
+      "name": "小红书文案",
+      "description": "小红书笔记全流程：选题角度、标题备选、封面文案、正文结构、分层标签",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/xiaohongshu-copy/SKILL.md",
+      "tags": [
+        "小红书",
+        "文案",
+        "自媒体"
+      ]
+    },
+    {
+      "id": "resume-polish",
+      "name": "简历优化",
+      "description": "简历诊断与改写：经历量化、关键词对齐 JD、删冗余，不编造经历",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/resume-polish/SKILL.md",
+      "tags": [
+        "简历",
+        "求职",
+        "职场"
+      ]
+    },
+    {
+      "id": "contract-review",
+      "name": "合同审阅要点",
+      "description": "逐条标出合同风险点、模糊表述和缺失条款，给修改建议（不构成法律意见）",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/contract-review/SKILL.md",
+      "tags": [
+        "合同",
+        "法务",
+        "风险"
+      ]
+    },
+    {
+      "id": "recipe-planner",
+      "name": "菜谱规划",
+      "description": "按人数预算忌口排一周菜单，生成合并采购清单，记住口味偏好",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/recipe-planner/SKILL.md",
+      "tags": [
+        "菜谱",
+        "做饭",
+        "生活"
+      ]
+    },
+    {
+      "id": "mock-interview",
+      "name": "面试模拟",
+      "description": "按岗位 JD 和简历出题模拟面试，逐题追问点评，出评估报告",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/mock-interview/SKILL.md",
+      "tags": [
+        "面试",
+        "求职",
+        "职场"
+      ]
+    },
+    {
+      "id": "reading-notes",
+      "name": "读书笔记",
+      "description": "结构化读书笔记：一句话主旨、核心观点、行动清单，间隔回顾防遗忘",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/reading-notes/SKILL.md",
+      "tags": [
+        "读书",
+        "笔记",
+        "学习"
+      ]
     }
   ]
 }

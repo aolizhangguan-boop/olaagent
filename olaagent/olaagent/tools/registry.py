@@ -51,6 +51,16 @@ def execute_tool(name, args, cfg):
             return tool_run_command(args)
         if name == "send_feishu":
             return tool_send_feishu(args, cfg)
+        if name == "send_channel":
+            from ..channels.im import WEBHOOK_CHANNELS, webhook_send
+            channel = str(args.get("channel") or "")
+            if channel not in WEBHOOK_CHANNELS:
+                return "不支持的通道：%s（可选 %s）" % (channel, "、".join(WEBHOOK_CHANNELS))
+            if not cfg.get(WEBHOOK_CHANNELS[channel]["config_key"]):
+                return "%s还没配置 webhook，先运行 olaagent channels add %s --wizard" % (
+                    WEBHOOK_CHANNELS[channel]["label"], channel)
+            resp = webhook_send(channel, cfg, str(args.get("text") or ""))
+            return "已发送到%s，响应：%s" % (WEBHOOK_CHANNELS[channel]["label"], str(resp)[:200])
         if name.startswith("browser_"):
             from . import browser_tool
             fn = getattr(browser_tool, "tool_" + name, None)
@@ -106,6 +116,13 @@ def tool_definitions(cfg):
     if cfg.get("feishu_webhook"):
         tools.append(fn("send_feishu", "把一句话发到你的飞书群",
                         {"text": {"type": "string"}}, ["text"]))
+    from ..channels.im import WEBHOOK_CHANNELS as _WH
+    _configured = [c for c, info in _WH.items() if cfg.get(info["config_key"])]
+    if _configured:
+        tools.append(fn("send_channel",
+                        "把一句话发到群通道（可选：%s）" % "、".join(_configured),
+                        {"channel": {"type": "string"}, "text": {"type": "string"}},
+                        ["channel", "text"]))
     try:
         from ..core.mcp import mcp_tool_definitions
         tools.extend(mcp_tool_definitions())

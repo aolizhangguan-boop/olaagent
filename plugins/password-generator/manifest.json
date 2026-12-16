@@ -1,0 +1,44 @@
+{
+  "author": "olaagent contributors",
+  "description": "安全随机生成强密码：可选长度、符号、易读模式，一次可生成多个",
+  "entry": {
+    "node": "plugin.js",
+    "python": "plugin.py"
+  },
+  "id": "password-generator",
+  "name": "密码生成",
+  "tags": [
+    "密码",
+    "安全",
+    "工具"
+  ],
+  "tools": [
+    {
+      "description": "生成安全随机密码，可选长度/是否含符号/易读模式/个数，并估算强度",
+      "name": "password_generate",
+      "parameters": {
+        "properties": {
+          "count": {
+            "description": "生成个数，默认 1，最多 20",
+            "type": "number"
+          },
+          "length": {
+            "description": "密码长度，默认 16，范围 4-128",
+            "type": "number"
+          },
+          "readable": {
+            "description": "易读模式：辅音元音交替好读好记，默认 false",
+            "type": "boolean"
+          },
+          "symbols": {
+            "description": "是否包含符号，默认 true",
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "type": "object"
+      }
+    }
+  ],
+  "version": "1.0.0"
+}

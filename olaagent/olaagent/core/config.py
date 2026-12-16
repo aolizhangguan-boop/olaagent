@@ -29,9 +29,9 @@ LOCK = threading.RLock()
 def _read_version():
     try:
         v = (APP_HOME / "VERSION").read_text(encoding="utf-8").strip()
-        return v or "3.0.0"
+        return v or "3.1.0"
     except Exception:
-        return "3.0.0"
+        return "3.1.0"
 
 
 VERSION = _read_version()
@@ -41,11 +41,25 @@ PROVIDERS = [
     {"id": "deepseek", "label": "DeepSeek", "base_url": "https://api.deepseek.com",
      "models": ["deepseek-chat", "deepseek-reasoner"], "need_key": True},
     {"id": "qwen", "label": "通义千问", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
-     "models": ["qwen-plus", "qwen-max", "qwen-turbo"], "need_key": True},
+     "models": ["qwen-plus", "qwen-max", "qwen-turbo", "qwen3-coder-plus"], "need_key": True},
     {"id": "kimi", "label": "Kimi", "base_url": "https://api.moonshot.cn/v1",
      "models": ["moonshot-v1-8k", "moonshot-v1-32k", "kimi-k2-0711-preview"], "need_key": True},
     {"id": "zhipu", "label": "智谱", "base_url": "https://open.bigmodel.cn/api/paas/v4",
-     "models": ["glm-4-flash", "glm-4-plus", "glm-4-air"], "need_key": True},
+     "models": ["glm-4-flash", "glm-4-plus", "glm-4-air", "glm-4.5"], "need_key": True},
+    {"id": "openai", "label": "OpenAI", "base_url": "https://api.openai.com/v1",
+     "models": ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"], "need_key": True},
+    {"id": "claude", "label": "Claude（OpenAI 兼容网关）", "base_url": "https://api.anthropic.com/v1",
+     "models": ["claude-sonnet-4-5", "claude-3-5-haiku-latest"], "need_key": True},
+    {"id": "gemini", "label": "Gemini", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+     "models": ["gemini-2.5-flash", "gemini-2.5-pro"], "need_key": True},
+    {"id": "openrouter", "label": "OpenRouter", "base_url": "https://openrouter.ai/api/v1",
+     "models": ["deepseek/deepseek-chat-v3-0324", "openai/gpt-4o-mini", "anthropic/claude-sonnet-4.5"], "need_key": True},
+    {"id": "siliconflow", "label": "SiliconFlow 硅基流动", "base_url": "https://api.siliconflow.cn/v1",
+     "models": ["deepseek-ai/DeepSeek-V3", "Qwen/Qwen2.5-72B-Instruct", "Pro/deepseek-ai/DeepSeek-R1"], "need_key": True},
+    {"id": "volcengine", "label": "火山引擎（豆包）", "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+     "models": ["doubao-1-5-pro-32k-250115", "doubao-1-5-lite-32k-250115", "deepseek-v3-250324"], "need_key": True},
+    {"id": "baidu", "label": "百度千帆", "base_url": "https://qianfan.baidubce.com/v2",
+     "models": ["ernie-4.5-turbo-128k", "ernie-4.0-8k", "deepseek-v3"], "need_key": True},
     {"id": "custom", "label": "OpenAI 兼容自定义", "base_url": "",
      "models": [], "need_key": True},
     {"id": "ollama", "label": "Ollama 本地", "base_url": "http://127.0.0.1:11434/v1",
@@ -57,8 +71,10 @@ CHANNELS = [
     {"id": "terminal", "label": "终端聊天"},
     {"id": "feishu_webhook", "label": "飞书群 webhook（往群里发消息）"},
     {"id": "feishu_bot", "label": "飞书机器人（事件回调接收+回复）"},
-    {"id": "telegram", "label": "Telegram 机器人（Bot API 长轮询收发）"},
-    {"id": "discord", "label": "Discord（插件式通道，配置入口预留）"},
+    {"id": "telegram", "label": "Telegram 机器人（长轮询收发）"},
+    {"id": "discord", "label": "Discord（webhook 发送+Bot 预留）"},
+    {"id": "wecom", "label": "企业微信群 webhook（往群里发消息）"},
+    {"id": "dingtalk", "label": "钉钉群 webhook（往群里发消息）"},
     {"id": "whatsapp", "label": "WhatsApp（插件式通道，配置入口预留）"},
     {"id": "wechat", "label": "微信（插件式通道，配置入口预留）"},
 ]
@@ -82,6 +98,12 @@ DEFAULT_CONFIG = {
     "feishu_app_secret": "",
     "feishu_verification_token": "",
     "telegram_bot_token": "",
+    "telegram_allowed_chats": [],
+    "discord_webhook": "",
+    "wecom_webhook": "",
+    "dingtalk_webhook": "",
+    "dingtalk_secret": "",
+    "feishu_encrypt_key": "",
     "discord_bot_token": "",
     "whatsapp_token": "",
     "wechat_app_id": "",

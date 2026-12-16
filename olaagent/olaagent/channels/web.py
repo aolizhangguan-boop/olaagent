@@ -67,7 +67,148 @@ def build_status():
         "usage": _usage_summary(),
         "browser": load_json(DATA_DIR / "browser_state.json",
                              {"running": False, "step": "空闲", "url": ""}),
+        "channels_detail": _channels_detail(cfg),
+        "heartbeat": _heartbeat_status(),
     }
+
+
+# 通道状态卡：(id, 中文名, 凭证判断用的 config 键组, 未配置时的人话提示)
+# 键组里任一组全部填了就算已配置；网页/终端不需要凭证。
+_CHANNEL_DETAIL_DEFS = [
+    ("web", "网页窗口", [], "用浏览器打开就能聊天"),
+    ("terminal", "终端聊天", [], "在黑色窗口里打字聊天"),
+    ("feishu_webhook", "飞书群通知", [("feishu_webhook",)],
+     "还没填飞书群 webhook，填了 ola 就能往群里发消息"),
+    ("feishu_bot", "飞书机器人", [("feishu_app_id", "feishu_app_secret")],
+     "还没填飞书应用的 App ID 和 Secret，填了才能在飞书里跟 ola 对话"),
+    ("telegram", "Telegram 机器人", [("telegram_bot_token",)],
+     "还没填 Telegram 机器人 Token，填了就能在 Telegram 里聊天"),
+    ("discord", "Discord", [("discord_webhook",), ("discord_bot_token",)],
+     "还没填 Discord 频道 webhook，填了 ola 就能往频道发消息（Bot 接收预留）"),
+    ("wecom", "企业微信",
+     [("wecom_webhook",), ("wecom_corp_id", "wecom_corp_secret")],
+     "还没填企业微信群 webhook，填了 ola 就能往群里发消息"),
+    ("dingtalk", "钉钉",
+     [("dingtalk_webhook",), ("dingtalk_app_key", "dingtalk_app_secret")],
+     "还没填钉钉群 webhook，填了 ola 就能往群里发消息"),
+    ("whatsapp", "WhatsApp", [("whatsapp_token",)],
+     "还没填 WhatsApp Token；这是预留通道，需 Business 账号与审核"),
+    ("wechat", "微信", [("wechat_app_id", "wechat_app_secret")],
+     "还没填微信 AppID 和 Secret；这是预留通道，需公众号/企业微信资质与审核"),
+]
+
+
+def _channels_detail(cfg):
+    """每个通道一张状态卡：是否开启、凭证是否填好、一句人话说明。
+
+    企业微信/钉钉的凭证键不在 DEFAULT_CONFIG 里（load_config 会过滤掉），
+    所以额外直读 config.json 原文来判断，避免填了也显示未配置。
+    """
+    raw = load_json(CONFIG_FILE, {})
+    if not isinstance(raw, dict):
+        raw = {}
+    merged = dict(raw)
+    merged.update(cfg)
+    enabled_set = set(cfg.get("channels") or [])
+    detail = []
+    for cid, label, key_groups, hint in _CHANNEL_DETAIL_DEFS:
+        configured = (not key_groups) or any(
+            all(str(merged.get(k) or "").strip() for k in group)
+            for group in key_groups)
+        enabled = cid in enabled_set or cid == "web"
+        if not configured:
+            note = hint
+        elif enabled:
+            note = "已配置好，正在使用" if key_groups else hint + "，正在使用"
+        else:
+            note = "凭证已填好，还没开启这个通道"
+        detail.append({"id": cid, "label": label, "enabled": enabled,
+                       "configured": configured, "note": note})
+    return detail
+
+
+def _heartbeat_status():
+    """主动心跳状态：与 cli/extra.py 的 system heartbeat 共用 data/system.json。
+
+    heartbeat_enabled 缺省为开启，last_heartbeat 是 "YYYY-MM-DD HH:MM:SS"
+    字符串（还没跑过则为空字符串），interval 是检查间隔秒数（30 分钟）。
+    """
+    data = load_json(DATA_DIR / "system.json", {})
+    if not isinstance(data, dict):
+        data = {}
+    return {
+        "enabled": bool(data.get("heartbeat_enabled", True)),
+        "last": data.get("last_heartbeat") or "",
+        "interval": 1800,
+    }
+
+
+def _market_catalog(query=""):
+    """技能/插件市场列表：注册表条目 + 本机已装状态。"""
+    from ..core.ecosystem import plugins_registry_data, search_registry
+    installed_skills = {name for name, _ in load_ability_texts()}
+    installed_plugins = set()
+    for entry in plugins_registry_data().get("plugins", []):
+        if entry.get("id"):
+            installed_plugins.add(entry["id"])
+        if entry.get("name"):
+            installed_plugins.add(entry["name"])
+
+    def items(kind, installed):
+        return [{
+            "id": e.get("id", ""),
+            "name": e.get("name", ""),
+            "description": e.get("description", ""),
+            "version": e.get("version", ""),
+            "installed": e.get("id") in installed
+                         or e.get("name") in installed,
+        } for e in search_registry(kind, query)]
+
+    return {
+        "ok": True,
+        "q": query or "",
+        "skills": items("skills", installed_skills),
+        "plugins": items("plugins", installed_plugins),
+    }
+
+
+def _market_install(kind, item_id):
+    """一键安装市场技能/插件，返回结果 dict（ok 标记成败，人话 message/error）。"""
+    kind = {"skill": "skill", "skills": "skill",
+            "plugin": "plugin", "plugins": "plugin"}.get(
+                str(kind or "").strip().lower())
+    item_id = str(item_id or "").strip()
+    if not kind:
+        return {"ok": False, "error": "要装的是技能还是插件没说清（kind 应为 skill 或 plugin）。"}
+    if not item_id:
+        return {"ok": False, "error": "没说要装哪一个（缺 id）。"}
+    from ..core.ecosystem import (find_registry_entry, install_plugin_entry,
+                                  install_skill_entry)
+    entry = find_registry_entry(kind + "s", item_id)
+    if not entry:
+        return {"ok": False, "kind": kind, "id": item_id,
+                "error": "市场里没找到这个%s：%s" % (
+                    "技能" if kind == "skill" else "插件", item_id)}
+    name = entry.get("name") or entry.get("id") or item_id
+    try:
+        if kind == "skill":
+            dest, source = install_skill_entry(entry)
+            return {"ok": True, "kind": kind, "id": entry.get("id", item_id),
+                    "name": name, "version": entry.get("version", ""),
+                    "installed": True, "source": source, "path": str(dest),
+                    "message": "技能「%s」装好了（来源：%s），下次对话自动生效。"
+                               % (name, source)}
+        registered = install_plugin_entry(entry)
+        return {"ok": True, "kind": kind, "id": registered.get("id", item_id),
+                "name": registered.get("name", name),
+                "version": registered.get("version", ""),
+                "installed": True, "tools": registered.get("tools", []),
+                "message": "插件「%s」装好了，它的工具已经注册，聊天时就能调用。"
+                           % registered.get("name", name)}
+    except Exception as e:
+        return {"ok": False, "kind": kind, "id": entry.get("id", item_id),
+                "name": name, "installed": False,
+                "error": "安装失败：%s" % e}
 
 
 def _usage_summary():
@@ -177,6 +318,14 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(_usage_summary())
         elif path == "/api/reminders":
             self.send_json({"reminders": load_json(REMINDERS_FILE, [])})
+        elif path == "/api/market":
+            query = (parse_qs(parsed.query).get("q") or [""])[0]
+            try:
+                self.send_json(_market_catalog(query))
+            except Exception as e:
+                self.send_json({"ok": False, "q": query, "skills": [],
+                                "plugins": [],
+                                "error": "市场列表读不出来：%s" % e})
         else:
             self.send_json({"error": "not found"}, 404)
 
@@ -232,6 +381,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(payload, status)
         elif path == "/api/stt":
             self.send_json(_transcribe(body))
+        elif path == "/api/market/install":
+            with LOCK:
+                self.send_json(_market_install(body.get("kind"),
+                                               body.get("id")))
         elif path in ("/api/browser/pause", "/api/browser/resume",
                       "/api/browser/stop"):
             state = load_json(DATA_DIR / "browser_state.json", {})
@@ -248,7 +401,6 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"ok": True, "browser": state})
         elif path.startswith("/hooks/"):
             name = path[len("/hooks/"):]
-            from ..core.config import DATA_DIR
             data = load_json(DATA_DIR / "webhooks.json", {"webhooks": [], "events": []})
             known = [h.get("name") for h in data.get("webhooks", [])]
             if name not in known:

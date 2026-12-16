@@ -7,7 +7,7 @@ olaagent 有两层扩展：
 - **插件（plugins）**：一段代码，给大脑注册新工具（查天气、记待办、算数……）。
   Python 和 Node 双入口，两个运行时共用同一份安装登记和数据。
 
-内置市场：技能库 `skills-library/`（24 个技能）、插件 `plugins/`（6 个插件）、
+内置市场：技能库 `skills-library/`（30 个技能）、插件 `plugins/`（10 个插件）、
 索引 `registry/skills.json` / `registry/plugins.json`。
 
 ## 用户怎么装

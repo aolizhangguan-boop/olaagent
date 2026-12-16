@@ -7,13 +7,14 @@ import urllib.error
 import urllib.request
 
 from ..tools.registry import tool_definitions
+from .errors import friendly_http, friendly_network
 
 
 class LLMError(Exception):
     pass
 
 
-def call_llm(cfg, messages):
+def _call_once(cfg, messages):
     base = (cfg.get("base_url") or "https://api.deepseek.com").rstrip("/")
     url = base if base.endswith("/chat/completions") else base + "/chat/completions"
     payload = {
@@ -37,13 +38,9 @@ def call_llm(cfg, messages):
             data = json.loads(resp.read().decode("utf-8", errors="replace"))
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", errors="replace")[:500]
-        if e.code in (401, 403):
-            raise LLMError("API Key 好像不对（服务器返回 %d）。请运行 olaagent setup 或到设置页检查 Key 有没有粘贴完整。" % e.code)
-        if e.code == 402:
-            raise LLMError("大脑服务商账户余额不足，请充值后再试。")
-        raise LLMError("大脑接口返回错误 %d：%s" % (e.code, body))
+        raise LLMError(friendly_http(e.code) + ("（原始信息：%s）" % body[:200] if body else ""))
     except urllib.error.URLError as e:
-        raise LLMError("连不上大脑接口（%s）。请检查电脑网络，或设置页里的接口地址。" % e.reason)
+        raise LLMError(friendly_network(e.reason))
     except Exception as e:
         raise LLMError("调用大脑时出错：%s" % e)
     try:
@@ -55,3 +52,56 @@ def call_llm(cfg, messages):
         return data["choices"][0]["message"]
     except Exception:
         raise LLMError("大脑返回的内容看不懂：%s" % json.dumps(data, ensure_ascii=False)[:500])
+
+
+def _models_data():
+    from .config import DATA_DIR, load_json
+    return load_json(DATA_DIR / "models.json", {"fallbacks": [], "aliases": {}})
+
+
+def resolve_model_name(name):
+    """别名解析：models aliases set 快 deepseek-chat 后，model=快 也能用。"""
+    aliases = _models_data().get("aliases") or {}
+    return aliases.get(name, name)
+
+
+def _fallback_configs(cfg):
+    """备用链：每项可以是「模型名」或「服务商id:模型名」。"""
+    from .config import provider_by_id
+    out = []
+    for item in _models_data().get("fallbacks") or []:
+        item = str(item).strip()
+        if not item:
+            continue
+        alt = dict(cfg)
+        if ":" in item and not item.startswith("http"):
+            pid, model = item.split(":", 1)
+            prov = provider_by_id(pid)
+            if prov["id"] == pid:
+                alt["provider"] = pid
+                if prov["base_url"]:
+                    alt["base_url"] = prov["base_url"]
+                alt["model"] = resolve_model_name(model)
+                out.append(alt)
+                continue
+        alt["model"] = resolve_model_name(item)
+        out.append(alt)
+    return out
+
+
+def call_llm(cfg, messages):
+    """主模型失败时按备用链逐个切换（fallbacks），全部失败才报错。"""
+    primary = dict(cfg)
+    primary["model"] = resolve_model_name(cfg.get("model") or "")
+    chain = [primary] + _fallback_configs(cfg)
+    last_error = None
+    for attempt in chain:
+        try:
+            return _call_once(attempt, messages)
+        except LLMError as e:
+            last_error = e
+            continue
+    if len(chain) > 1:
+        raise LLMError("主模型和 %d 个备用模型都失败了。最后的错误：%s"
+                       % (len(chain) - 1, last_error))
+    raise last_error

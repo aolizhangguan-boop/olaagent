@@ -40,7 +40,16 @@ def cmd_channels():
             extra = ("，Bot Token 已存本机，长轮询收发"
                      if cfg.get("telegram_bot_token")
                      else "，还没填 Bot Token（channels login telegram）")
-        if ch["id"] in ("discord", "whatsapp", "wechat"):
+        if ch["id"] == "discord":
+            extra = ("，webhook 已填可发消息（Bot 接收预留）" if cfg.get("discord_webhook")
+                     else "，还没填 webhook（channels add discord）")
+        if ch["id"] == "wecom":
+            extra = ("，webhook 已填可发消息" if cfg.get("wecom_webhook")
+                     else "，还没填 webhook（channels add wecom）")
+        if ch["id"] == "dingtalk":
+            extra = ("，webhook 已填可发消息" if cfg.get("dingtalk_webhook")
+                     else "，还没填 webhook（channels add dingtalk）")
+        if ch["id"] in ("whatsapp", "wechat"):
             extra = "，插件式预留（配置入口已就绪）"
         print("  %s %s%s" % ("[开]" if on else "[关]", ch["label"], extra))
     print("\n主通道：%s" % channel_label(cfg.get("channel", "web")))
@@ -48,12 +57,16 @@ def cmd_channels():
 
 
 CONFIG_KEYS = ["name", "provider", "model", "base_url", "api_key", "channel",
-               "telegram_bot_token", "discord_bot_token", "whatsapp_token",
+               "telegram_bot_token", "discord_bot_token", "discord_webhook",
+               "wecom_webhook", "dingtalk_webhook", "dingtalk_secret",
+               "feishu_encrypt_key", "whatsapp_token",
                "wechat_app_id", "wechat_app_secret", "feishu_verification_token",
                "tts_provider", "stt_base_url", "stt_api_key", "stt_model",
                "version_channel", "feishu_webhook", "feishu_app_id", "feishu_app_secret"]
 SECRET_KEYS = {"api_key", "feishu_webhook", "feishu_app_secret",
-               "telegram_bot_token", "discord_bot_token", "whatsapp_token",
+               "telegram_bot_token", "discord_bot_token", "discord_webhook",
+               "wecom_webhook", "dingtalk_webhook", "dingtalk_secret",
+               "feishu_encrypt_key", "whatsapp_token",
                "wechat_app_secret", "feishu_verification_token", "stt_api_key"}
 
 
@@ -167,7 +180,6 @@ def cmd_update():
     vc = version_channel_label(cfg.get("version_channel", "stable"))
     print("当前版本：olaagent v%s" % VERSION)
     print("版本通道：%s" % vc)
-    print("检查更新：这一版还没有接更新服务器，所以没有新版可下载，也不会假装有。")
-    print("以后有新版时，会按你选的版本通道推送；想换通道运行 olaagent setup，"
-          "或 olaagent config set version_channel=beta（尝鲜版）/stable（稳定版）。")
+    print("检查更新：运行 olaagent update status 从 GitHub 查新版，"
+          "olaagent update 一键更新（保留配置/记忆/数据）。")
     return 0

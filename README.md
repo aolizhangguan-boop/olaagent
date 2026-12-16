@@ -47,9 +47,12 @@ node bin/olaagent.js setup
 - 两个版本共用同一份数据：`config.json` / `identity.md` / `owner.md` /
   `memory.md` / `abilities/` / `workspace/` / `data/`，换运行时记忆不丢。
 
-安装时跟着中文向导选：大脑服务商（DeepSeek / 通义千问 / Kimi / 智谱 /
+安装时跟着中文向导选：大脑服务商（13 家：DeepSeek / 通义千问 / Kimi / 智谱 /
+OpenAI / Claude / Gemini / OpenRouter / SiliconFlow / 火山引擎 / 百度千帆 /
 OpenAI 兼容自定义 / 本地 Ollama）→ 模型 → API Key（掩码输入，只存本机）→
-通道（网页窗口 / 终端聊天 / 飞书群 webhook / 飞书机器人）→ 稳定版或尝鲜版 → 名字。
+通道（网页窗口 / 终端聊天 / 飞书 / Telegram / Discord / 企业微信 / 钉钉）→
+稳定版或尝鲜版 → 名字。主模型出问题时自动切备用模型：
+`olaagent models fallbacks add qwen:qwen-plus`。
 
 ## 三个窗口
 
@@ -104,11 +107,13 @@ olaagent help        # 全部命令（完整表见 COMMANDS.md）
 
 ## 技能与插件（市场）
 
-内置市场：**24 个技能**（每日简报、英语陪练、文件整理、网页调研、代码助手、
+内置市场：**30 个技能**（每日简报、英语陪练、文件整理、网页调研、代码助手、
 会议纪要、邮件起草、翻译、旅行规划、健身计划、记账、新闻摘要、图片提示词、
 音乐创作、学习计划、浏览器自动化指南、MCP 接入指南、Git 助手、文档写作、
-数据分析、写作助手、购物比价、健康习惯、自媒体文案）和
-**6 个插件**（天气查询、计算器、待办清单、笔记、番茄钟、单位换算）。
+数据分析、写作助手、购物比价、健康习惯、自媒体文案、小红书文案、简历优化、
+合同审阅要点、菜谱规划、面试模拟、读书笔记）和
+**10 个插件**（天气查询、计算器、待办清单、笔记、番茄钟、单位换算、
+汇率换算、二维码生成、密码生成、文本统计）。仪表盘「市场」页也能搜索一键安装。
 
 ```bash
 olaagent skills library        # 看技能市场
@@ -126,6 +131,28 @@ olaagent plugins doctor        # 检查插件是否正常加载
 - 自己写技能/插件、投稿进市场：见
   [docs/skills-and-plugins.md](docs/skills-and-plugins.md)。
   `olaagent plugins init 我的插件` 一键生成可运行脚手架。
+
+## 通道（在飞书/Telegram/群里跟它说话）
+
+```bash
+olaagent channels add              # 中文向导：选通道→看开通说明→填凭证→测连接
+olaagent channels doctor --test    # 逐通道体检并真发测试消息
+olaagent channels pair telegram <配对码>  # 批准 Telegram 配对（白名单）
+olaagent message send "你好" --channel dingtalk  # 往群里发一条
+```
+
+支持：飞书群 webhook 发送、飞书机器人事件回调接收+回复、Telegram 长轮询
+收发（/start 配对码+白名单）、Discord webhook 发送、企业微信/钉钉群 webhook
+发送（钉钉支持加签）。每个通道怎么开通（分步说明）见
+[docs/channels.md](docs/channels.md)。
+
+## 更新
+
+```bash
+olaagent update status    # 从 GitHub 查新版并看更新说明
+olaagent update --dry-run # 预览将覆盖/保留哪些文件，不真改
+olaagent update           # 一键更新：覆盖程序文件，配置/记忆/数据保留原样
+```
 
 ## MCP（接入外部工具，也能被外部接入）
 
@@ -182,6 +209,6 @@ olaagent mcp serve
   发布步骤见 `packaging/README.md`。
 
 ## 说明与限制
-- 更新源尚未接入，`olaagent update` 不会假装有新版；版本通道可先选好。
+- 更新走 GitHub 仓库：一键更新只覆盖程序文件，配置/记忆/数据保留；更新前可用 `--dry-run` 预览。
 - 架构说明见 `olaagent/ARCHITECTURE.md`，命令全集见 `COMMANDS.md`，
   参与贡献见 `CONTRIBUTING.md`，安全说明见 `SECURITY.md`，许可为 MIT（`LICENSE`）。

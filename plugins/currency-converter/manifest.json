@@ -1,0 +1,49 @@
+{
+  "author": "olaagent contributors",
+  "description": "常用货币互转：内置静态参考汇率离线可用，可选免费接口查实时汇率",
+  "entry": {
+    "node": "plugin.js",
+    "python": "plugin.py"
+  },
+  "id": "currency-converter",
+  "name": "汇率换算",
+  "tags": [
+    "汇率",
+    "货币",
+    "换算",
+    "工具"
+  ],
+  "tools": [
+    {
+      "description": "货币换算，如 100 美元换人民币；默认用内置参考汇率（非实时），live=true 时尝试免费接口查实时汇率",
+      "name": "currency_convert",
+      "parameters": {
+        "properties": {
+          "amount": {
+            "description": "金额",
+            "type": "number"
+          },
+          "from": {
+            "description": "源货币代码或中文名，如 USD、美元",
+            "type": "string"
+          },
+          "live": {
+            "description": "是否尝试联网查实时汇率（免费接口，无需 Key），失败自动回退内置汇率",
+            "type": "boolean"
+          },
+          "to": {
+            "description": "目标货币代码或中文名，如 CNY、人民币",
+            "type": "string"
+          }
+        },
+        "required": [
+          "amount",
+          "from",
+          "to"
+        ],
+        "type": "object"
+      }
+    }
+  ],
+  "version": "1.0.0"
+}

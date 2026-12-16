@@ -1,0 +1,35 @@
+{
+  "author": "olaagent contributors",
+  "description": "统计中英文文本：字数、词数、句数、段落、阅读时长和高频词",
+  "entry": {
+    "node": "plugin.js",
+    "python": "plugin.py"
+  },
+  "id": "text-stats",
+  "name": "文本统计",
+  "tags": [
+    "文本",
+    "统计",
+    "字数",
+    "工具"
+  ],
+  "tools": [
+    {
+      "description": "统计一段文本的字数/词数/句数/段落/阅读时长/高频词，中英文都支持",
+      "name": "text_stats",
+      "parameters": {
+        "properties": {
+          "text": {
+            "description": "要统计的文本",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      }
+    }
+  ],
+  "version": "1.0.0"
+}

@@ -64,7 +64,7 @@ class StdioMCPClient:
         result = self.request("initialize", {
             "protocolVersion": PROTOCOL_VERSION,
             "capabilities": {},
-            "clientInfo": {"name": "olaagent", "version": "3.0.0"},
+            "clientInfo": {"name": "olaagent", "version": "3.1.0"},
         })
         self.notify("notifications/initialized", {})
         return result
@@ -141,7 +141,7 @@ class HttpMCPClient:
     def start(self):
         return self.request("initialize", {
             "protocolVersion": PROTOCOL_VERSION, "capabilities": {},
-            "clientInfo": {"name": "olaagent", "version": "3.0.0"}})
+            "clientInfo": {"name": "olaagent", "version": "3.1.0"}})
 
     def request(self, method, params=None):
         self._id += 1
@@ -295,7 +295,7 @@ def serve_mcp(stdin=None, stdout=None):
                 result = {
                     "protocolVersion": PROTOCOL_VERSION,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "olaagent", "version": "3.0.0"},
+                    "serverInfo": {"name": "olaagent", "version": "3.1.0"},
                 }
             elif method == "ping":
                 result = {}

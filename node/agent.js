@@ -58,34 +58,193 @@ const MAX_STEPS = 12;
 function readVersion() {
   try {
     const v = fs.readFileSync(path.join(APP_HOME, "VERSION"), "utf8").trim();
-    return v || "3.0.0";
-  } catch (_) { return "3.0.0"; }
+    return v || "3.1.0";
+  } catch (_) { return "3.1.0"; }
 }
 const VERSION = readVersion();
 
 // ---------- 配置（与 Python 版 core/config.py 完全一致） ----------
 const PROVIDERS = [
-  { id: "deepseek", label: "DeepSeek", base_url: "https://api.deepseek.com",
-    models: ["deepseek-chat", "deepseek-reasoner"], need_key: true },
-  { id: "qwen", label: "通义千问", base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-    models: ["qwen-plus", "qwen-max", "qwen-turbo"], need_key: true },
-  { id: "kimi", label: "Kimi", base_url: "https://api.moonshot.cn/v1",
-    models: ["moonshot-v1-8k", "moonshot-v1-32k", "kimi-k2-0711-preview"], need_key: true },
-  { id: "zhipu", label: "智谱", base_url: "https://open.bigmodel.cn/api/paas/v4",
-    models: ["glm-4-flash", "glm-4-plus", "glm-4-air"], need_key: true },
-  { id: "custom", label: "OpenAI 兼容自定义", base_url: "", models: [], need_key: true },
-  { id: "ollama", label: "Ollama 本地", base_url: "http://127.0.0.1:11434/v1",
-    models: ["llama3.1", "qwen2.5", "deepseek-r1"], need_key: false },
+  {
+    "id": "deepseek",
+    "label": "DeepSeek",
+    "base_url": "https://api.deepseek.com",
+    "models": [
+      "deepseek-chat",
+      "deepseek-reasoner"
+    ],
+    "need_key": true
+  },
+  {
+    "id": "qwen",
+    "label": "通义千问",
+    "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "models": [
+      "qwen-plus",
+      "qwen-max",
+      "qwen-turbo",
+      "qwen3-coder-plus"
+    ],
+    "need_key": true
+  },
+  {
+    "id": "kimi",
+    "label": "Kimi",
+    "base_url": "https://api.moonshot.cn/v1",
+    "models": [
+      "moonshot-v1-8k",
+      "moonshot-v1-32k",
+      "kimi-k2-0711-preview"
+    ],
+    "need_key": true
+  },
+  {
+    "id": "zhipu",
+    "label": "智谱",
+    "base_url": "https://open.bigmodel.cn/api/paas/v4",
+    "models": [
+      "glm-4-flash",
+      "glm-4-plus",
+      "glm-4-air",
+      "glm-4.5"
+    ],
+    "need_key": true
+  },
+  {
+    "id": "openai",
+    "label": "OpenAI",
+    "base_url": "https://api.openai.com/v1",
+    "models": [
+      "gpt-4o-mini",
+      "gpt-4o",
+      "gpt-4.1-mini"
+    ],
+    "need_key": true
+  },
+  {
+    "id": "claude",
+    "label": "Claude（OpenAI 兼容网关）",
+    "base_url": "https://api.anthropic.com/v1",
+    "models": [
+      "claude-sonnet-4-5",
+      "claude-3-5-haiku-latest"
+    ],
+    "need_key": true
+  },
+  {
+    "id": "gemini",
+    "label": "Gemini",
+    "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+    "models": [
+      "gemini-2.5-flash",
+      "gemini-2.5-pro"
+    ],
+    "need_key": true
+  },
+  {
+    "id": "openrouter",
+    "label": "OpenRouter",
+    "base_url": "https://openrouter.ai/api/v1",
+    "models": [
+      "deepseek/deepseek-chat-v3-0324",
+      "openai/gpt-4o-mini",
+      "anthropic/claude-sonnet-4.5"
+    ],
+    "need_key": true
+  },
+  {
+    "id": "siliconflow",
+    "label": "SiliconFlow 硅基流动",
+    "base_url": "https://api.siliconflow.cn/v1",
+    "models": [
+      "deepseek-ai/DeepSeek-V3",
+      "Qwen/Qwen2.5-72B-Instruct",
+      "Pro/deepseek-ai/DeepSeek-R1"
+    ],
+    "need_key": true
+  },
+  {
+    "id": "volcengine",
+    "label": "火山引擎（豆包）",
+    "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+    "models": [
+      "doubao-1-5-pro-32k-250115",
+      "doubao-1-5-lite-32k-250115",
+      "deepseek-v3-250324"
+    ],
+    "need_key": true
+  },
+  {
+    "id": "baidu",
+    "label": "百度千帆",
+    "base_url": "https://qianfan.baidubce.com/v2",
+    "models": [
+      "ernie-4.5-turbo-128k",
+      "ernie-4.0-8k",
+      "deepseek-v3"
+    ],
+    "need_key": true
+  },
+  {
+    "id": "custom",
+    "label": "OpenAI 兼容自定义",
+    "base_url": "",
+    "models": [],
+    "need_key": true
+  },
+  {
+    "id": "ollama",
+    "label": "Ollama 本地",
+    "base_url": "http://127.0.0.1:11434/v1",
+    "models": [
+      "llama3.1",
+      "qwen2.5",
+      "deepseek-r1"
+    ],
+    "need_key": false
+  }
 ];
 const CHANNELS = [
-  { id: "web", label: "网页窗口" },
-  { id: "terminal", label: "终端聊天" },
-  { id: "feishu_webhook", label: "飞书群 webhook（往群里发消息）" },
-  { id: "feishu_bot", label: "飞书机器人（事件回调接收+回复）" },
-  { id: "telegram", label: "Telegram 机器人（Bot API 长轮询收发）" },
-  { id: "discord", label: "Discord（插件式通道，配置入口预留）" },
-  { id: "whatsapp", label: "WhatsApp（插件式通道，配置入口预留）" },
-  { id: "wechat", label: "微信（插件式通道，配置入口预留）" },
+  {
+    "id": "web",
+    "label": "网页窗口"
+  },
+  {
+    "id": "terminal",
+    "label": "终端聊天"
+  },
+  {
+    "id": "feishu_webhook",
+    "label": "飞书群 webhook（往群里发消息）"
+  },
+  {
+    "id": "feishu_bot",
+    "label": "飞书机器人（事件回调接收+回复）"
+  },
+  {
+    "id": "telegram",
+    "label": "Telegram 机器人（长轮询收发）"
+  },
+  {
+    "id": "discord",
+    "label": "Discord（webhook 发送+Bot 预留）"
+  },
+  {
+    "id": "wecom",
+    "label": "企业微信群 webhook（往群里发消息）"
+  },
+  {
+    "id": "dingtalk",
+    "label": "钉钉群 webhook（往群里发消息）"
+  },
+  {
+    "id": "whatsapp",
+    "label": "WhatsApp（插件式通道，配置入口预留）"
+  },
+  {
+    "id": "wechat",
+    "label": "微信（插件式通道，配置入口预留）"
+  }
 ];
 const VERSION_CHANNELS = [
   { id: "stable", label: "稳定版（推荐，少出问题）" },
@@ -102,6 +261,8 @@ const DEFAULT_CONFIG = {
   tts_provider: "browser", stt_base_url: "", stt_api_key: "",
   stt_model: "whisper-1",
   mcp_servers: {},
+  telegram_allowed_chats: [], discord_webhook: "", wecom_webhook: "",
+  dingtalk_webhook: "", dingtalk_secret: "", feishu_encrypt_key: "",
 };
 
 function providerById(pid) { return PROVIDERS.find(p => p.id === pid) || PROVIDERS[0]; }
@@ -250,12 +411,15 @@ function httpRequest(method, urlStr, headers, bodyBuf, timeoutMs) {
     }, res => {
       const chunks = [];
       let total = 0;
-      res.on("data", c => { total += c.length; if (total <= 2000000) chunks.push(c); });
+      res.on("data", c => { total += c.length; if (total <= 67108864) chunks.push(c); });
       res.on("end", () => resolve({
         status: res.statusCode, headers: res.headers,
         body: Buffer.concat(chunks),
       }));
     });
+    const timer = setTimeout(() => req.destroy(new Error("请求超时")),
+      timeoutMs || 30000);
+    req.on("close", () => clearTimeout(timer));
     req.setTimeout(timeoutMs || 30000, () => req.destroy(new Error("请求超时")));
     req.on("error", reject);
     if (bodyBuf) req.write(bodyBuf);
@@ -415,6 +579,13 @@ const USAGE_PRICES = {
   "qwen-plus": [0.8, 2], "qwen-max": [2.4, 9.6], "qwen-turbo": [0.3, 0.6],
   "moonshot-v1-8k": [12, 12], "moonshot-v1-32k": [24, 24],
   "glm-4-flash": [0, 0], "glm-4-plus": [50, 50], "glm-4-air": [0.5, 0.5],
+  "glm-4.5": [0.8, 2], "qwen3-coder-plus": [4, 16], "kimi-k2-0711-preview": [4, 16],
+  "gpt-4o-mini": [1.1, 4.3], "gpt-4o": [18, 72], "gpt-4.1-mini": [2.9, 11.5],
+  "claude-sonnet-4-5": [21.6, 108], "claude-3-5-haiku-latest": [5.8, 28.8],
+  "gemini-2.5-flash": [2.2, 18], "gemini-2.5-pro": [9, 72],
+  "deepseek-ai/DeepSeek-V3": [2, 8], "Qwen/Qwen2.5-72B-Instruct": [4.1, 4.1],
+  "doubao-1-5-pro-32k-250115": [0.8, 2], "doubao-1-5-lite-32k-250115": [0.3, 0.6],
+  "ernie-4.5-turbo-128k": [0.8, 3.2], "ernie-4.0-8k": [4, 12],
 };
 function recordUsage(cfg, usage) {
   if (!usage || typeof usage !== "object") return;
@@ -452,7 +623,55 @@ function usageSummary() {
     completion_tokens: sum("completion_tokens"),
     total_tokens: sum("total_tokens"),
     est_cost_cny: Math.round(sum("est_cost_cny") * 1e6) / 1e6,
-    by_model: byModel, recent: entries.slice(-10) };
+    by_model: byModel, recent: entries.slice(-10),
+    daily: dailySeries(entries) };
+}
+function dailySeries(entries, days) {
+  days = days || 7;
+  const buckets = {};
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  for (let i = days - 1; i >= 0; i--) {
+    const d = new Date(today.getTime() - i * 86400000);
+    const key = d.toISOString().slice(0, 10);
+    buckets[key] = { date: key, calls: 0, total_tokens: 0, est_cost_cny: 0 };
+  }
+  for (const e of entries) {
+    const key = new Date((e.ts || 0) * 1000).toISOString().slice(0, 10);
+    if (buckets[key]) {
+      buckets[key].calls++;
+      buckets[key].total_tokens += e.total_tokens || 0;
+      buckets[key].est_cost_cny = Math.round(
+        (buckets[key].est_cost_cny + (e.est_cost_cny || 0)) * 1e6) / 1e6;
+    }
+  }
+  return Object.values(buckets);
+}
+// ---------- 中文人话错误（与 Python core/errors.py 一致） ----------
+function friendlyHttp(code, what) {
+  what = what || "大脑接口";
+  if (code === 401 || code === 403) return what + "拒绝了请求（" + code +
+    "）：多半是 Key 不对或没粘贴完整。解决：运行 olaagent setup 重新粘贴 Key，" +
+    "注意不要带空格和引号；通道凭证不对时运行 olaagent channels doctor 看是哪一项。";
+  if (code === 402) return what + "账户余额不足（402）。解决：去服务商后台充值，或换一个服务商：olaagent setup。";
+  if (code === 404) return what + "找不到这个地址或模型（404）。解决：检查模型名拼写（olaagent models 看清单），或接口地址是否正确（olaagent config 看 base_url）。";
+  if (code === 429) return what + "请求太频繁被限流了（429）。解决：等一分钟再试；经常出现就配备用模型：olaagent models fallbacks add <模型名>。";
+  if (code >= 500) return what + "那边出问题了（" + code + "），不是你的错。解决：稍后再试，或配备用模型自动切换。";
+  return what + "返回错误 " + code + "。解决：运行 olaagent doctor --net 自检，按提示处理。";
+}
+function friendlyNetwork(reason, what) {
+  what = what || "大脑接口";
+  const text = String(reason || "");
+  if (/timed out|timeout/i.test(text)) return "连" + what +
+    "超时了。解决：检查电脑能不能上网；国内网络连国外服务商可能慢，可换国内服务商：olaagent setup。";
+  if (/ENOTFOUND|EAI_AGAIN|getaddrinfo/i.test(text)) return "找不到" + what +
+    "的地址（域名解析失败）。解决：检查网络和 DNS，再确认接口地址没写错：olaagent config。";
+  if (/ECONNREFUSED/i.test(text)) return "连不上" + what +
+    "（对方没开门）。如果是 Ollama 本地模型，先启动 Ollama 再试；本地服务运行 olaagent gateway status 看在不在。";
+  return "连不上" + what + "（" + text + "）。解决：先确认电脑能上网，再运行 olaagent doctor --net 自检。";
+}
+function friendlyChannel(label, reason) {
+  return label + "通道出错：" + reason + "。解决：运行 olaagent channels doctor 逐项体检，" +
+    "凭证问题运行 olaagent channels add 重新配置，开通步骤见 docs/channels.md。";
 }
 
 async function executeTool(name, args, cfg) {
@@ -470,6 +689,20 @@ async function executeTool(name, args, cfg) {
       case "list_reminders": return toolListReminders();
       case "run_command": return await toolRunCommand(args);
       case "send_feishu": return await toolSendFeishu(args, cfg);
+      case "send_channel": {
+        const channel = String(args.channel || "");
+        if (!WEBHOOK_CHANNELS[channel]) {
+          return "不支持的通道：" + channel + "（可选 " +
+            Object.keys(WEBHOOK_CHANNELS).join("、") + "）";
+        }
+        if (!cfg[WEBHOOK_CHANNELS[channel].config_key]) {
+          return WEBHOOK_CHANNELS[channel].label +
+            "还没配置 webhook，先运行 olaagent channels add " + channel + " --wizard";
+        }
+        const resp = await webhookSend(channel, cfg, String(args.text || ""));
+        return "已发送到" + WEBHOOK_CHANNELS[channel].label + "，响应：" +
+          JSON.stringify(resp).slice(0, 200);
+      }
       default:
         if (name.startsWith("browser_")) {
           const bt = require("./browser-tool.js");
@@ -524,6 +757,13 @@ function toolDefinitions(cfg) {
   if (cfg.feishu_webhook) {
     tools.push(fn("send_feishu", "把一句话发到你的飞书群", { text: { type: "string" } }, ["text"]));
   }
+  const configuredChannels = Object.keys(WEBHOOK_CHANNELS)
+    .filter(c => cfg[WEBHOOK_CHANNELS[c].config_key]);
+  if (configuredChannels.length) {
+    tools.push(fn("send_channel",
+      "把一句话发到群通道（可选：" + configuredChannels.join("、") + "）",
+      { channel: { type: "string" }, text: { type: "string" } }, ["channel", "text"]));
+  }
   try { tools.push(...mcpToolDefinitions()); } catch (_) {}
   try {
     const existing = new Set(tools.map(t => t.function.name));
@@ -536,7 +776,7 @@ function toolDefinitions(cfg) {
 
 // ---------- 大脑调用 ----------
 class LLMError extends Error {}
-async function callLLM(cfg, messages) {
+async function callLLMOnce(cfg, messages) {
   const base = (cfg.base_url || "https://api.deepseek.com").replace(/\/+$/, "");
   const url = base.endsWith("/chat/completions") ? base : base + "/chat/completions";
   const payload = Buffer.from(JSON.stringify({
@@ -549,16 +789,12 @@ async function callLLM(cfg, messages) {
   try {
     resp = await httpRequest("POST", url, headers, payload, 120000);
   } catch (e) {
-    throw new LLMError("连不上大脑接口（" + e.message + "）。请检查电脑网络，或设置页里的接口地址。");
+    throw new LLMError(friendlyNetwork(e.message));
   }
   const text = resp.body.toString("utf8");
-  if (resp.status === 401 || resp.status === 403) {
-    throw new LLMError("API Key 好像不对（服务器返回 " + resp.status +
-      "）。请运行 olaagent setup 或到设置页检查 Key 有没有粘贴完整。");
-  }
-  if (resp.status === 402) throw new LLMError("大脑服务商账户余额不足，请充值后再试。");
   if (resp.status < 200 || resp.status >= 300) {
-    throw new LLMError("大脑接口返回错误 " + resp.status + "：" + text.slice(0, 500));
+    throw new LLMError(friendlyHttp(resp.status) +
+      (text ? "（原始信息：" + text.slice(0, 200) + "）" : ""));
   }
   let data;
   try { data = JSON.parse(text); } catch (_) {
@@ -569,13 +805,55 @@ async function callLLM(cfg, messages) {
     throw new LLMError("大脑返回的内容看不懂：" + JSON.stringify(data).slice(0, 500));
   }
 }
-async function testConnection(cfg) {
+function modelsData() {
+  return loadJson(path.join(DATA_DIR, "models.json"), { fallbacks: [], aliases: {} });
+}
+function resolveModelName(name) {
+  const aliases = modelsData().aliases || {};
+  return aliases[name] || name;
+}
+function fallbackConfigs(cfg) {
+  const out = [];
+  for (const raw of modelsData().fallbacks || []) {
+    const item = String(raw || "").trim();
+    if (!item) continue;
+    const alt = Object.assign({}, cfg);
+    const idx = item.indexOf(":");
+    if (idx > 0 && !item.startsWith("http")) {
+      const pid = item.slice(0, idx), model = item.slice(idx + 1);
+      const prov = PROVIDERS.find(p => p.id === pid);
+      if (prov) {
+        alt.provider = pid;
+        if (prov.base_url) alt.base_url = prov.base_url;
+        alt.model = resolveModelName(model);
+        out.push(alt);
+        continue;
+      }
+    }
+    alt.model = resolveModelName(item);
+    out.push(alt);
+  }
+  return out;
+}
+async function callLLM(cfg, messages) {
+  const primary = Object.assign({}, cfg, { model: resolveModelName(cfg.model || "") });
+  const chain = [primary].concat(fallbackConfigs(cfg));
+  let lastError = null;
+  for (const attempt of chain) {
+    try { return await callLLMOnce(attempt, messages); }
+    catch (e) { lastError = e; }
+  }
+  if (chain.length > 1) throw new LLMError("主模型和 " + (chain.length - 1) +
+    " 个备用模型都失败了。最后的错误：" + (lastError && lastError.message));
+  throw lastError;
+}
+async function testConnection(cfg, timeoutMs) {
   const base = (cfg.base_url || "").replace(/\/+$/, "");
   if (!base) return [false, "接口地址是空的"];
   const headers = {};
   if (cfg.api_key) headers.Authorization = "Bearer " + cfg.api_key;
   try {
-    const resp = await httpRequest("GET", base + "/models", headers, null, 10000);
+    const resp = await httpRequest("GET", base + "/models", headers, null, timeoutMs || 10000);
     if (resp.status === 401 || resp.status === 403) {
       return [false, "服务器拒绝了（" + resp.status + "），Key 可能不对或没粘贴完整"];
     }
@@ -970,7 +1248,7 @@ async function cmdSetup() {
     if (appId) cfg.feishu_app_id = appId;
     const secret = await askSecret("  飞书机器人 App Secret（输入时不显示，回车保留已有/跳过）：");
     if (secret) cfg.feishu_app_secret = secret;
-    console.log("  说明：凭证先存本机；你在飞书发消息让 ola 干活的接收功能二期开通，现在飞书群发消息可用 webhook 通道。");
+    console.log("  说明：凭证先存本机；事件订阅地址 /channels/feishu/event，开通步骤见 docs/channels.md。");
   }
   console.log("  已选通道：" + cfg.channels.map(channelLabel).join("、"));
 
@@ -1025,7 +1303,19 @@ function cmdChannels() {
       extra = cfg.telegram_bot_token ? "，Bot Token 已存本机，长轮询收发"
         : "，还没填 Bot Token（channels login telegram）";
     }
-    if (["discord", "whatsapp", "wechat"].includes(ch.id)) {
+    if (ch.id === "discord") {
+      extra = cfg.discord_webhook ? "，webhook 已填可发消息（Bot 接收预留）"
+        : "，还没填 webhook（channels add discord）";
+    }
+    if (ch.id === "wecom") {
+      extra = cfg.wecom_webhook ? "，webhook 已填可发消息"
+        : "，还没填 webhook（channels add wecom）";
+    }
+    if (ch.id === "dingtalk") {
+      extra = cfg.dingtalk_webhook ? "，webhook 已填可发消息"
+        : "，还没填 webhook（channels add dingtalk）";
+    }
+    if (["whatsapp", "wechat"].includes(ch.id)) {
       extra = "，插件式预留（配置入口已就绪）";
     }
     console.log("  " + (on ? "[开]" : "[关]") + " " + ch.label + extra);
@@ -1034,12 +1324,16 @@ function cmdChannels() {
   return 0;
 }
 const CONFIG_KEYS = ["name", "provider", "model", "base_url", "api_key", "channel",
-  "telegram_bot_token", "discord_bot_token", "whatsapp_token",
+  "telegram_bot_token", "discord_bot_token", "discord_webhook",
+  "wecom_webhook", "dingtalk_webhook", "dingtalk_secret", "feishu_encrypt_key",
+  "whatsapp_token",
   "wechat_app_id", "wechat_app_secret", "feishu_verification_token",
   "tts_provider", "stt_base_url", "stt_api_key", "stt_model",
   "version_channel", "feishu_webhook", "feishu_app_id", "feishu_app_secret"];
 const SECRET_KEYS = new Set(["api_key", "feishu_webhook", "feishu_app_secret",
-  "telegram_bot_token", "discord_bot_token", "whatsapp_token",
+  "telegram_bot_token", "discord_bot_token", "discord_webhook",
+  "wecom_webhook", "dingtalk_webhook", "dingtalk_secret", "feishu_encrypt_key",
+  "whatsapp_token",
   "wechat_app_secret", "feishu_verification_token", "stt_api_key"]);
 function printConfig(cfg) {
   const prov = providerById(cfg.provider);
@@ -1138,7 +1432,7 @@ function cmdUpdate() {
   const cfg = loadConfig();
   console.log("当前版本：olaagent v" + VERSION);
   console.log("版本通道：" + versionChannelLabel(cfg.version_channel || "stable"));
-  console.log("检查更新：这一版还没有接更新服务器，所以没有新版可下载，也不会假装有。");
+  console.log("检查更新：运行 olaagent update status 从 GitHub 查新版，olaagent update 一键更新（保留配置/记忆/数据）。");
   console.log("以后有新版时，会按你选的版本通道推送；想换通道运行 olaagent setup，或 olaagent config set version_channel=beta（尝鲜版）/stable（稳定版）。");
   return 0;
 }
@@ -1202,7 +1496,94 @@ function buildStatus() {
     usage: usageSummary(),
     browser: loadJson(path.join(DATA_DIR, "browser_state.json"),
       { running: false, step: "空闲", url: "" }),
+    channels_detail: channelsDetail(cfg),
+    heartbeat: heartbeatStatus(),
   };
+}
+const CHANNEL_DETAIL_DEFS = [
+  ["web", "网页窗口", [], "用浏览器打开就能聊天"],
+  ["terminal", "终端聊天", [], "在黑色窗口里打字聊天"],
+  ["feishu_webhook", "飞书群通知", [["feishu_webhook"]],
+    "还没填飞书群 webhook，填了 ola 就能往群里发消息"],
+  ["feishu_bot", "飞书机器人", [["feishu_app_id", "feishu_app_secret"]],
+    "还没填飞书应用的 App ID 和 Secret，填了才能在飞书里跟 ola 对话"],
+  ["telegram", "Telegram 机器人", [["telegram_bot_token"]],
+    "还没填 Telegram 机器人 Token，填了就能在 Telegram 里聊天"],
+  ["discord", "Discord", [["discord_webhook"], ["discord_bot_token"]],
+    "还没填 Discord 频道 webhook，填了 ola 就能往频道发消息（Bot 接收预留）"],
+  ["wecom", "企业微信", [["wecom_webhook"], ["wecom_corp_id", "wecom_corp_secret"]],
+    "还没填企业微信群 webhook，填了 ola 就能往群里发消息"],
+  ["dingtalk", "钉钉", [["dingtalk_webhook"], ["dingtalk_app_key", "dingtalk_app_secret"]],
+    "还没填钉钉群 webhook，填了 ola 就能往群里发消息"],
+  ["whatsapp", "WhatsApp", [["whatsapp_token"]],
+    "还没填 WhatsApp Token；这是预留通道，需 Business 账号与审核"],
+  ["wechat", "微信", [["wechat_app_id", "wechat_app_secret"]],
+    "还没填微信 AppID 和 Secret；这是预留通道，需公众号/企业微信资质与审核"],
+];
+function channelsDetail(cfg) {
+  const raw = loadJson(CONFIG_FILE, {});
+  const merged = Object.assign({}, raw && typeof raw === "object" ? raw : {}, cfg);
+  const enabledSet = new Set(cfg.channels || []);
+  return CHANNEL_DETAIL_DEFS.map(([cid, label, keyGroups, hint]) => {
+    const configured = !keyGroups.length || keyGroups.some(group =>
+      group.every(k => String(merged[k] || "").trim()));
+    const enabled = enabledSet.has(cid) || cid === "web";
+    let note;
+    if (!configured) note = hint;
+    else if (enabled) note = keyGroups.length ? "已配置好，正在使用" : hint + "，正在使用";
+    else note = "凭证已填好，还没开启这个通道";
+    return { id: cid, label, enabled, configured, note };
+  });
+}
+function heartbeatStatus() {
+  const data = loadJson(path.join(DATA_DIR, "system.json"), {});
+  return { enabled: data.heartbeat_enabled !== false,
+    last: data.last_heartbeat || "", interval: 1800 };
+}
+function marketCatalog(query) {
+  const installedSkills = new Set(loadAbilityTexts().map(([n]) => n));
+  const installedPlugins = new Set();
+  for (const e of pluginsRegistryData().plugins || []) {
+    if (e.id) installedPlugins.add(e.id);
+    if (e.name) installedPlugins.add(e.name);
+  }
+  const items = (kind, installed) => searchRegistry(kind, query || "").map(e => ({
+    id: e.id || "", name: e.name || "", description: e.description || "",
+    version: e.version || "",
+    installed: installed.has(e.id) || installed.has(e.name),
+  }));
+  return { ok: true, q: query || "",
+    skills: items("skills", installedSkills),
+    plugins: items("plugins", installedPlugins) };
+}
+async function marketInstall(kind, itemId) {
+  const kindMap = { skill: "skill", skills: "skill", plugin: "plugin", plugins: "plugin" };
+  kind = kindMap[String(kind || "").trim().toLowerCase()];
+  itemId = String(itemId || "").trim();
+  if (!kind) return { ok: false, error: "要装的是技能还是插件没说清（kind 应为 skill 或 plugin）。" };
+  if (!itemId) return { ok: false, error: "没说要装哪一个（缺 id）。" };
+  const entry = findRegistryEntry(kind + "s", itemId);
+  if (!entry) {
+    return { ok: false, kind, id: itemId,
+      error: "市场里没找到这个" + (kind === "skill" ? "技能" : "插件") + "：" + itemId };
+  }
+  const name = entry.name || entry.id || itemId;
+  try {
+    if (kind === "skill") {
+      const { dest, source } = await installSkillEntry(entry);
+      return { ok: true, kind, id: entry.id || itemId, name,
+        version: entry.version || "", installed: true, source, path: dest,
+        message: "技能「" + name + "」装好了（来源：" + source + "），下次对话自动生效。" };
+    }
+    const registered = await installPluginEntry(entry);
+    return { ok: true, kind, id: registered.id || itemId,
+      name: registered.name || name, version: registered.version || "",
+      installed: true, tools: registered.tools || [],
+      message: "插件「" + (registered.name || name) + "」装好了，它的工具已经注册，聊天时就能调用。" };
+  } catch (e) {
+    return { ok: false, kind, id: entry.id || itemId, name,
+      installed: false, error: "安装失败：" + e.message };
+  }
 }
 
 // ---------- 网页窗口通道 ----------
@@ -1243,8 +1624,6 @@ function openAppWindow(url) {
 }
 // ---------- 即时通讯通道（飞书事件 / Telegram 长轮询） ----------
 const PLUGIN_CHANNELS = {
-  discord: { label: "Discord", config_key: "discord_bot_token",
-    status: "预留：配置入口已就绪，接收链路待 Discord Gateway 接入" },
   whatsapp: { label: "WhatsApp", config_key: "whatsapp_token",
     status: "预留：配置入口已就绪，需 WhatsApp Business 账号与审核" },
   wechat: { label: "微信", config_key: "wechat_app_secret",
@@ -1311,6 +1690,134 @@ function telegramApiBase(cfg) {
   return process.env.OLA_TELEGRAM_API ||
     "https://api.telegram.org/bot" + (cfg.telegram_bot_token || "");
 }
+
+// ---------- webhook 通道 / Telegram 配对 / 通道体检（与 Python channels/im.py 一致） ----------
+const WEBHOOK_CHANNELS = {
+  feishu_webhook: { label: "飞书群", config_key: "feishu_webhook" },
+  discord: { label: "Discord", config_key: "discord_webhook" },
+  wecom: { label: "企业微信群", config_key: "wecom_webhook" },
+  dingtalk: { label: "钉钉群", config_key: "dingtalk_webhook" },
+};
+async function webhookSend(channel, cfg, text) {
+  if (channel === "feishu_webhook") {
+    return postJson(cfg.feishu_webhook, { msg_type: "text", content: { text } });
+  }
+  if (channel === "discord") {
+    return postJson(cfg.discord_webhook, { content: String(text).slice(0, 2000) });
+  }
+  if (channel === "wecom") {
+    return postJson(cfg.wecom_webhook, { msgtype: "text", text: { content: text } });
+  }
+  if (channel === "dingtalk") {
+    let url = cfg.dingtalk_webhook;
+    const secret = cfg.dingtalk_secret || "";
+    if (secret) {
+      const ts = String(Date.now());
+      const sign = encodeURIComponent(crypto.createHmac("sha256", secret)
+        .update(ts + "\n" + secret).digest("base64"));
+      url += (url.includes("?") ? "&" : "?") + "timestamp=" + ts + "&sign=" + sign;
+    }
+    return postJson(url, { msgtype: "text", text: { content: text } });
+  }
+  throw new Error("不是 webhook 通道：" + channel);
+}
+function telegramPairingCode(chatId) {
+  const file = path.join(DATA_DIR, "telegram_pairing.json");
+  const data = loadJson(file, { pending: {} });
+  data.pending = data.pending || {};
+  for (const [code, cid] of Object.entries(data.pending)) {
+    if (String(cid) === String(chatId)) return code;
+  }
+  const code = String(Math.floor(100000 + Math.random() * 900000));
+  data.pending[code] = chatId;
+  saveJson(file, data);
+  return code;
+}
+function telegramPairApprove(code) {
+  const file = path.join(DATA_DIR, "telegram_pairing.json");
+  const data = loadJson(file, { pending: {} });
+  const pending = data.pending || {};
+  if (!(code in pending)) {
+    return [false, "没有这个配对码：" + code + "（让对方在 Telegram 里发 /start 重新获取）"];
+  }
+  const chatId = pending[code];
+  delete pending[code];
+  data.pending = pending;
+  saveJson(file, data);
+  const cfg = loadConfig();
+  const allowed = (cfg.telegram_allowed_chats || []).map(String);
+  if (!allowed.includes(String(chatId))) allowed.push(String(chatId));
+  cfg.telegram_allowed_chats = allowed;
+  if (!(cfg.channels || []).includes("telegram")) {
+    cfg.channels = (cfg.channels || []).concat(["telegram"]);
+  }
+  saveConfig(cfg);
+  return [true, "配对成功：Telegram 会话 " + chatId + " 已加入白名单，现在可以聊天了。"];
+}
+async function telegramSend(cfg, chatId, text) {
+  return postJson(telegramApiBase(cfg) + "/sendMessage", { chat_id: chatId, text });
+}
+async function channelDoctor(cfg, sendTest) {
+  cfg = cfg || loadConfig();
+  const enabled = cfg.channels || [];
+  const rows = [];
+  const add = (cid, ok, note) => rows.push([cid, ok, note]);
+  add("web", true, "网页窗口/仪表盘本地可用（olaagent dashboard）");
+  add("terminal", true, "终端聊天本地可用（olaagent chat）");
+  for (const [cid, info] of Object.entries(WEBHOOK_CHANNELS)) {
+    const url = cfg[info.config_key] || "";
+    if (!url) {
+      add(cid, !enabled.includes(cid),
+        info.label + "还没填 webhook 地址（olaagent channels add " + cid + " 配置）");
+    } else if (sendTest) {
+      try {
+        const resp = await webhookSend(cid, cfg,
+          "olaagent 通道测试：能看到这条说明" + info.label + "通道通了。");
+        add(cid, true, info.label + "测试消息已发送，响应：" +
+          JSON.stringify(resp).slice(0, 120));
+      } catch (e) { add(cid, false, friendlyChannel(info.label, e.message)); }
+    } else {
+      add(cid, true, info.label + "webhook 已填（--test 可真发一条验证）");
+    }
+  }
+  if (cfg.feishu_app_id && cfg.feishu_app_secret) {
+    if (sendTest) {
+      try {
+        const data = await postJson(
+          feishuApiBase() + "/open-apis/auth/v3/tenant_access_token/internal",
+          { app_id: cfg.feishu_app_id, app_secret: cfg.feishu_app_secret });
+        add("feishu_bot", !!data.tenant_access_token,
+          data.tenant_access_token ? "飞书机器人凭证有效，已拿到访问令牌"
+            : "飞书机器人凭证不对：检查 App ID/Secret，见 docs/channels.md");
+      } catch (e) { add("feishu_bot", false, friendlyChannel("飞书机器人", e.message)); }
+    } else {
+      add("feishu_bot", true,
+        "飞书机器人凭证已填，事件回调 /channels/feishu/event（需公网可达或内网穿透；也可用飞书长连接模式，见 docs/channels.md）");
+    }
+  } else {
+    add("feishu_bot", !enabled.includes("feishu_bot"),
+      "飞书机器人还没填 App ID/Secret（olaagent channels add feishu_bot）");
+  }
+  if (cfg.telegram_bot_token) {
+    if (sendTest) {
+      try {
+        const resp = await httpRequest("GET", telegramApiBase(cfg) + "/getMe", {}, null, 15000);
+        const data = JSON.parse(resp.body.toString("utf8") || "{}");
+        add("telegram", !!data.ok,
+          "Telegram 机器人 @" + ((data.result || {}).username || "") + " 凭证有效，长轮询收发中");
+      } catch (e) { add("telegram", false, friendlyChannel("Telegram", e.message)); }
+    } else {
+      const allowed = cfg.telegram_allowed_chats || [];
+      add("telegram", true, "Telegram Bot Token 已填，长轮询收发；白名单 " +
+        (allowed.length ? "已配 " + allowed.length + " 个会话" : "未设置（任何人可聊，建议配对）"));
+    }
+  } else {
+    add("telegram", !enabled.includes("telegram"),
+      "Telegram 还没填 Bot Token（olaagent channels add telegram）");
+  }
+  for (const [cid, info] of Object.entries(PLUGIN_CHANNELS)) add(cid, true, info.status);
+  return rows;
+}
 async function telegramPollOnce(cfg, timeout) {
   cfg = cfg || loadConfig();
   if (!cfg.telegram_bot_token) return 0;
@@ -1328,6 +1835,29 @@ async function telegramPollOnce(cfg, timeout) {
     const text = String(message.text || "").trim();
     const chatId = (message.chat || {}).id;
     if (!text || chatId === undefined) continue;
+    const allowed = (cfg.telegram_allowed_chats || []).map(String);
+    if (text.startsWith("/start")) {
+      if (!allowed.length || allowed.includes(String(chatId))) {
+        await telegramSend(cfg, chatId,
+          "你好，我是 " + (cfg.name || "ola") + "。直接发消息就能让我干活。");
+      } else {
+        const code = telegramPairingCode(chatId);
+        await telegramSend(cfg, chatId,
+          "你好！为安全起见需要先配对：把这个配对码告诉主人，" +
+          "让主人在电脑上运行 olaagent channels pair telegram " + code +
+          "，配对后就能聊天了。");
+      }
+      handled++;
+      continue;
+    }
+    if (allowed.length && !allowed.includes(String(chatId))) {
+      const code = telegramPairingCode(chatId);
+      await telegramSend(cfg, chatId,
+        "还没配对，不能使用。配对码 " + code +
+        "，请主人运行 olaagent channels pair telegram " + code + "。");
+      handled++;
+      continue;
+    }
     let result = await startChat("telegram-" + chatId, text);
     while (result.status === "pending_approval") {
       result = await resolveApproval(result.approval_id, false);
@@ -1441,6 +1971,9 @@ function serve() {
       sendJson(res, { notifications: loadJson(NOTIFICATIONS_FILE, []) });
     } else if (req.method === "GET" && p === "/api/usage") {
       sendJson(res, usageSummary());
+    } else if (req.method === "GET" && p === "/api/market") {
+      try { sendJson(res, marketCatalog(parsed.searchParams.get("q") || "")); }
+      catch (e) { sendJson(res, { ok: false, error: e.message, skills: [], plugins: [] }); }
     } else if (req.method === "GET" && p === "/api/reminders") {
       sendJson(res, { reminders: loadJson(REMINDERS_FILE, []) });
     } else if (req.method === "POST" && p === "/api/settings") {
@@ -1464,6 +1997,10 @@ function serve() {
         if (body.feishu_app_secret) c.feishu_app_secret = String(body.feishu_app_secret).trim();
         saveConfig(c);
         sendJson(res, publicSettings(c));
+      });
+    } else if (req.method === "POST" && p === "/api/market/install") {
+      readBody(async body => {
+        sendJson(res, await marketInstall(body.kind, body.id));
       });
     } else if (req.method === "POST" && p === "/api/chat") {
       readBody(async body => {
@@ -1544,6 +2081,36 @@ function serve() {
 const PID_FILE = path.join(DATA_DIR, "gateway.pid");
 const LOG_DIR = path.join(DATA_DIR, "logs");
 const LOG_FILE = path.join(LOG_DIR, "olaagent.log");
+const LOG_MAX_BYTES = 2 * 1024 * 1024;
+const LOG_LEVELS = { debug: 10, info: 20, warn: 30, error: 40 };
+function rotateLogs(maxBytes, keep) {
+  maxBytes = maxBytes || LOG_MAX_BYTES; keep = keep || 3;
+  try {
+    if (!fs.existsSync(LOG_FILE) || fs.statSync(LOG_FILE).size < maxBytes) return false;
+  } catch (_) { return false; }
+  for (let i = keep - 1; i >= 1; i--) {
+    const src = path.join(LOG_DIR, "olaagent.log." + i);
+    const dst = path.join(LOG_DIR, "olaagent.log." + (i + 1));
+    if (fs.existsSync(src)) fs.renameSync(src, dst);
+  }
+  fs.renameSync(LOG_FILE, path.join(LOG_DIR, "olaagent.log.1"));
+  return true;
+}
+function logLine(level, message) {
+  const want = LOG_LEVELS[(process.env.OLA_LOG_LEVEL || "info").toLowerCase()] || 20;
+  if ((LOG_LEVELS[level.toLowerCase()] || 20) < want) return false;
+  fs.mkdirSync(LOG_DIR, { recursive: true });
+  rotateLogs();
+  const stamp = new Date().toISOString().slice(0, 19).replace("T", " ");
+  fs.appendFileSync(LOG_FILE,
+    "[" + stamp + "] [" + level.toUpperCase() + "] " + message + "\n", "utf8");
+  return true;
+}
+function friendlyPort(port) {
+  return "本地端口 " + port + " 被占用了。解决：先看是不是 ola 已经在运行" +
+    "（olaagent gateway status）；是就直接用仪表盘，不是就关掉占端口的程序，" +
+    "或换端口启动：PowerShell 里 $env:OLA_PORT=8766; olaagent start。";
+}
 function dashboardUrl() { return "http://127.0.0.1:" + PORT; }
 function readPid() {
   try { return parseInt(fs.readFileSync(PID_FILE, "utf8").trim(), 10) || null; }
@@ -1584,6 +2151,8 @@ async function cmdGatewayStart() {
     return 0;
   }
   fs.mkdirSync(LOG_DIR, { recursive: true });
+  rotateLogs();
+  logLine("info", "gateway start 请求");
   const logFd = fs.openSync(LOG_FILE, "a");
   const env = Object.assign({}, process.env, {
     OLA_NO_BROWSER: "1", OLA_AGENT_HOME: APP_HOME,
@@ -1740,7 +2309,7 @@ class StdioMCPClient {
     this.proc.on("error", err => { this.spawnError = err; });
     const result = await this.request("initialize", {
       protocolVersion: MCP_PROTOCOL, capabilities: {},
-      clientInfo: { name: "olaagent", version: "3.0.0" },
+      clientInfo: { name: "olaagent", version: "3.1.0" },
     });
     this.notify("notifications/initialized", {});
     return result;
@@ -1772,7 +2341,7 @@ class HttpMCPClient {
   async start() {
     return this.request("initialize", {
       protocolVersion: MCP_PROTOCOL, capabilities: {},
-      clientInfo: { name: "olaagent", version: "3.0.0" },
+      clientInfo: { name: "olaagent", version: "3.1.0" },
     });
   }
   async request(method, params) {
@@ -1882,7 +2451,7 @@ function serveMcp() {
         let result;
         if (method === "initialize") {
           result = { protocolVersion: MCP_PROTOCOL, capabilities: { tools: {} },
-            serverInfo: { name: "olaagent", version: "3.0.0" } };
+            serverInfo: { name: "olaagent", version: "3.1.0" } };
         } else if (method === "ping") result = {};
         else if (method === "tools/list") result = { tools: ownTools };
         else if (method === "tools/call") {
@@ -2082,6 +2651,38 @@ async function cmdDoctorFull(args) {
       }
       console.log("已补好示例本事：每日简报、英语陪练");
     }
+    const cfg = loadConfig();
+    const fixed = [];
+    if (!PROVIDERS.some(p => p.id === cfg.provider)) {
+      cfg.provider = "deepseek";
+      cfg.base_url = providerById("deepseek").base_url;
+      fixed.push("服务商已恢复为 DeepSeek");
+    }
+    const validChannels = CHANNELS.map(c => c.id);
+    const cleaned = (cfg.channels || []).filter(c => validChannels.includes(c));
+    if (JSON.stringify(cleaned) !== JSON.stringify(cfg.channels)) {
+      cfg.channels = cleaned.length ? cleaned : ["web", "terminal"];
+      fixed.push("通道列表已清理非法项");
+    }
+    if (!cfg.channels.includes(cfg.channel)) {
+      cfg.channel = cfg.channels[0];
+      fixed.push("主通道已对齐");
+    }
+    if (!String(cfg.model || "").trim()) {
+      cfg.model = providerById(cfg.provider).models[0];
+      fixed.push("模型已恢复默认");
+    }
+    if (fixed.length) {
+      saveConfig(cfg);
+      for (const item of fixed) console.log("已修复：" + item);
+    }
+    if (rotateLogs()) console.log("日志已轮转（旧日志改名保留）。");
+    const portFree = await new Promise(resolve => {
+      const srv = http.createServer();
+      srv.once("error", () => resolve(false));
+      srv.listen(PORT, "127.0.0.1", () => srv.close(() => resolve(true)));
+    });
+    if (!portFree) console.log(friendlyPort(PORT));
     console.log("修复完成，再跑一次自检：");
     return cmdDoctor(args.filter(a => a !== "--fix"));
   }
@@ -2098,7 +2699,110 @@ async function cmdDoctorFull(args) {
   }
   return cmdDoctor(args);
 }
-function cmdUpdateFull(args) {
+// ---------- 真更新机制（与 Python core/updater.py 一致） ----------
+function parseVersion(text) {
+  const parts = String(text || "").trim().replace(/^v/, "").split(".")
+    .map(x => parseInt(x, 10) || 0);
+  while (parts.length < 3) parts.push(0);
+  return parts.slice(0, 3);
+}
+function versionGt(a, b) {
+  for (let i = 0; i < 3; i++) { if (a[i] !== b[i]) return a[i] > b[i]; }
+  return false;
+}
+async function checkUpdate() {
+  const raw = (process.env.OLA_UPDATE_RAW ||
+    "https://raw.githubusercontent.com/aolizhangguan-boop/olaagent/main").replace(/\/+$/, "");
+  const result = { current: VERSION, latest: "", has_update: false, notes: "", error: "" };
+  try {
+    const resp = await httpRequest("GET", raw + "/olaagent/VERSION",
+      { "User-Agent": "olaagent-updater" }, null, 15000);
+    if (resp.status < 200 || resp.status >= 300) throw new Error("HTTP " + resp.status);
+    result.latest = resp.body.toString("utf8").trim();
+  } catch (e) {
+    result.error = friendlyNetwork(e.message, "更新服务器（GitHub）");
+    return result;
+  }
+  result.has_update = versionGt(parseVersion(result.latest), parseVersion(VERSION));
+  if (result.has_update) {
+    try {
+      const resp = await httpRequest("GET", raw + "/olaagent/CHANGELOG.md",
+        { "User-Agent": "olaagent-updater" }, null, 15000);
+      const lines = resp.body.toString("utf8").split("\n");
+      const section = [];
+      let started = false;
+      for (const line of lines) {
+        if (line.startsWith("## ")) { if (started) break; started = true; }
+        if (started) section.push(line);
+      }
+      result.notes = section.slice(0, 30).join("\n").trim();
+    } catch (_) {}
+  }
+  return result;
+}
+async function applyUpdate(dryRun) {
+  const url = process.env.OLA_UPDATE_ZIP ||
+    "https://codeload.github.com/aolizhangguan-boop/olaagent/zip/refs/heads/main";
+  let blob;
+  try {
+    const resp = await httpRequest("GET", url,
+      { "User-Agent": "olaagent-updater" }, null, 120000);
+    if (resp.status < 200 || resp.status >= 300) throw new Error("HTTP " + resp.status);
+    blob = resp.body;
+  } catch (e) {
+    return [false, friendlyNetwork(e.message, "更新服务器（GitHub）"), {}];
+  }
+  const tmpZip = path.join(DATA_DIR, "update-download.zip");
+  ensureDirs();
+  fs.writeFileSync(tmpZip, blob);
+  const entries = unzipEntries(tmpZip);
+  try { fs.unlinkSync(tmpZip); } catch (_) {}
+  if (!entries || !entries.length) {
+    return [false, "下载到的更新包打不开或为空，可能网络中断，稍后再试。", {}];
+  }
+  const names = entries.map(e => e.name).filter(n => !n.endsWith("/"));
+  const first = names[0].split("/")[0] + "/";
+  const prefix = names.every(n => n.startsWith(first)) ? first : "";
+  const preserveNames = new Set(["config.json", "memory.md", "owner.md", "identity.md"]);
+  const preserveDirs = new Set(["abilities", "data", "workspace"]);
+  const update = [], preserve = [];
+  for (const entry of entries) {
+    if (entry.name.endsWith("/")) continue;
+    const rel = entry.name.startsWith(prefix) ? entry.name.slice(prefix.length) : entry.name;
+    if (rel.includes("__pycache__") || rel.endsWith(".pyc")) continue;
+    let appRel, root;
+    if (rel.startsWith("olaagent/")) { appRel = rel.slice("olaagent/".length); root = APP_HOME; }
+    else { appRel = rel; root = path.dirname(APP_HOME); }
+    const top = appRel.split("/")[0];
+    if (root === APP_HOME && (preserveDirs.has(top) || preserveNames.has(appRel))) {
+      preserve.push(appRel);
+    } else {
+      update.push({ name: entry.name, data: entry.data, target: path.join(root, appRel) });
+    }
+  }
+  const detail = { files: update.length, preserved: preserve,
+    sample: update.slice(0, 10).map(u => u.target) };
+  if (dryRun) {
+    return [true, "dry-run：将更新 " + update.length +
+      " 个程序文件，保留你的配置/记忆/数据 " + preserve.length + " 项，不会真的改动。", detail];
+  }
+  const roots = [path.resolve(APP_HOME), path.resolve(path.dirname(APP_HOME))];
+  for (const u of update) {
+    const resolved = path.resolve(u.target);
+    if (!roots.some(r => resolved.startsWith(r + path.sep) || resolved === r)) {
+      return [false, "更新包里有可疑路径（" + u.name + "），已停止更新，没有改动。", detail];
+    }
+  }
+  let written = 0;
+  for (const u of update) {
+    fs.mkdirSync(path.dirname(u.target), { recursive: true });
+    fs.writeFileSync(u.target, u.data);
+    written++;
+  }
+  return [true, "更新完成：覆盖了 " + written +
+    " 个程序文件，你的配置、记忆和数据都保留原样。重启 ola（olaagent gateway restart）后生效。", detail];
+}
+async function cmdUpdateFull(args) {
   const [pos, opts] = parseOpts(args);
   if (opts.channel) {
     if (!VERSION_CHANNELS.some(v => v.id === opts.channel)) {
@@ -2110,18 +2814,42 @@ function cmdUpdateFull(args) {
     console.log("版本通道已切换为：" + versionChannelLabel(cfg.version_channel));
     return 0;
   }
+  const cfg = loadConfig();
   if (pos[0] === "status") {
-    const cfg = loadConfig();
     console.log("当前版本：olaagent v" + VERSION);
     console.log("版本通道：" + versionChannelLabel(cfg.version_channel || "stable"));
-    console.log("更新源：尚未接入（不会假装有新版）");
+    console.log("更新源：GitHub 仓库 aolizhangguan-boop/olaagent");
+    const info = await checkUpdate();
+    if (info.error) { console.log(info.error); return 1; }
+    console.log("最新版本：v" + info.latest +
+      (info.has_update ? "（有新版，运行 olaagent update 一键更新）" : "（已是最新）"));
     return 0;
   }
+  const info = await checkUpdate();
+  if (info.error) { console.log(info.error); return 1; }
+  console.log("当前 v" + info.current + "，最新 v" + info.latest + "。");
+  if (!info.has_update) { console.log("已经是最新版，不用更新。"); return 0; }
+  if (info.notes) console.log("新版说明：\n" + info.notes);
   if (opts["dry-run"]) {
-    console.log("dry-run：只检查不下载。当前 v" + VERSION + "，没有接更新服务器，无新版可装。");
-    return 0;
+    const [ok, msg, detail] = await applyUpdate(true);
+    console.log(msg);
+    for (const sample of detail.sample || []) console.log("  将覆盖：" + sample);
+    if ((detail.preserved || []).length) {
+      console.log("  保留不动：" + detail.preserved.slice(0, 10).join("、"));
+    }
+    return ok ? 0 : 1;
   }
-  return cmdUpdate();
+  if (!opts.yes && process.stdin.isTTY) {
+    const yn = (await ask("现在更新到 v" + info.latest +
+      " 吗？配置/记忆/数据会保留。(y/N)：")).toLowerCase();
+    if (yn !== "y" && yn !== "yes") {
+      console.log("先不更新。想看会改什么：olaagent update --dry-run");
+      return 0;
+    }
+  }
+  const [ok, msg] = await applyUpdate(false);
+  console.log(msg);
+  return ok ? 0 : 1;
 }
 function backupTargets() {
   const targets = [];
@@ -2337,9 +3065,16 @@ async function cmdMessage(args) {
     const [pos, opts] = parseOpts(rest);
     const text = pos.join(" ").trim();
     if (!text) { console.log('用法：olaagent message send "你好" [--channel feishu]'); return 1; }
-    if (opts.channel === "feishu") {
-      console.log(await executeTool("send_feishu", { text }, loadConfig()));
-      return 0;
+    if (opts.channel) {
+      const alias = { feishu: "feishu_webhook" };
+      const channel = alias[opts.channel] || opts.channel;
+      if (WEBHOOK_CHANNELS[channel]) {
+        console.log(await executeTool("send_channel", { channel, text }, loadConfig()));
+        return 0;
+      }
+      console.log("不支持的发送通道：" + opts.channel +
+        "（可选 feishu/discord/wecom/dingtalk）");
+      return 1;
     }
     return oneShot(text, !!opts.json);
   }
@@ -2571,18 +3306,126 @@ function cmdTriage() {
 }
 
 // ----- 通道与设备 -----
+
+const CHANNEL_GUIDE = {
+  feishu_webhook: ["飞书群机器人 webhook",
+    "飞书群 → 设置 → 群机器人 → 添加自定义机器人，复制 webhook 地址。"],
+  feishu_bot: ["飞书机器人（接收+回复）",
+    "飞书开放平台 open.feishu.cn 建企业自建应用，拿 App ID/Secret，开机器人能力与 im.message.receive_v1 事件订阅。"],
+  telegram: ["Telegram 机器人",
+    "在 Telegram 找 @BotFather，发 /newbot 按提示建机器人，拿到 Bot Token。"],
+  discord: ["Discord 频道 webhook",
+    "Discord 服务器 → 频道设置 → 整合 → Webhook → 新建，复制 URL。"],
+  wecom: ["企业微信群机器人",
+    "企业微信群 → 群设置 → 群机器人 → 添加，复制 webhook 地址。"],
+  dingtalk: ["钉钉群机器人",
+    "钉钉群 → 群设置 → 智能群助手 → 添加机器人（自定义），复制 webhook，安全设置选加签时把密钥也填上。"],
+  whatsapp: ["WhatsApp（预留）", "需 WhatsApp Business 账号与审核，先存 token。"],
+  wechat: ["微信（预留）", "需公众号/企业微信资质与审核，先存凭证。"],
+};
+async function channelWizard(cfg, channel) {
+  if (!channel) {
+    const ids = CHANNELS.filter(c => !["web", "terminal"].includes(c.id)).map(c => c.id);
+    channel = ids[await choose("选要配置的通道：", ids.map(channelLabel), 1)];
+  }
+  const [title, guide] = CHANNEL_GUIDE[channel] || [channelLabel(channel), ""];
+  console.log("\n配置" + title);
+  console.log("开通方法：" + guide);
+  console.log("详细分步说明见 docs/channels.md（凭证只存本机，输入时不显示）\n");
+  const fields = {
+    feishu_webhook: [["feishu_webhook", "粘贴飞书群 webhook 地址", true]],
+    feishu_bot: [["feishu_app_id", "App ID", false],
+      ["feishu_app_secret", "App Secret", true],
+      ["feishu_verification_token", "Verification Token（没设可回车跳过）", true]],
+    telegram: [["telegram_bot_token", "粘贴 Bot Token", true]],
+    discord: [["discord_webhook", "粘贴 Discord Webhook URL", true],
+      ["discord_bot_token", "Bot Token（接收预留，可回车跳过）", true]],
+    wecom: [["wecom_webhook", "粘贴企业微信群 webhook 地址", true]],
+    dingtalk: [["dingtalk_webhook", "粘贴钉钉群 webhook 地址", true],
+      ["dingtalk_secret", "加签密钥（没开加签可回车跳过）", true]],
+    whatsapp: [["whatsapp_token", "粘贴 WhatsApp token", true]],
+    wechat: [["wechat_app_id", "App ID", false],
+      ["wechat_app_secret", "App Secret", true]],
+  }[channel] || [];
+  for (const [key, label, secret] of fields) {
+    const hint = cfg[key] ? "（回车保留已有）" : "（回车跳过）";
+    const value = secret ? await askSecret("  " + label + hint + "：")
+      : await ask("  " + label + hint + "：");
+    if (value) cfg[key] = value;
+  }
+  if (!cfg.channels.includes(channel)) cfg.channels.push(channel);
+  saveConfig(cfg);
+  console.log("已保存，通道已开启：" + channelLabel(channel));
+  const yn = (await ask("现在测一下这个通道吗？(y/N)：")).toLowerCase();
+  if (yn === "y" || yn === "yes") return cmdChannelsFull(["doctor", "--test"]);
+  console.log("之后随时体检：olaagent channels doctor --test");
+  return 0;
+}
 async function cmdChannelsFull(args) {
   if (!args.length) return cmdChannels();
   const sub = args[0], rest = args.slice(1);
   const cfg = loadConfig();
   if (sub === "list" || sub === "status") return cmdChannels();
   if (sub === "add") {
-    if (!rest.length || !CHANNELS.some(c => c.id === rest[0])) {
-      console.log("可加的通道：" + CHANNELS.map(c => c.id).join("、")); return 1;
+    if (!rest.length) return channelWizard(cfg);
+    if (!CHANNELS.some(c => c.id === rest[0])) {
+      console.log("可加的通道：" + CHANNELS.map(c => c.id).join("、"));
+      console.log("不带名字运行 olaagent channels add 进入中文配置向导。");
+      return 1;
     }
-    if (!cfg.channels.includes(rest[0])) { cfg.channels.push(rest[0]); saveConfig(cfg); }
-    console.log("通道已开启：" + channelLabel(rest[0]));
+    const channel = rest[0];
+    if (rest.includes("--wizard") || process.stdin.isTTY) {
+      return channelWizard(cfg, channel);
+    }
+    if (!cfg.channels.includes(channel)) { cfg.channels.push(channel); saveConfig(cfg); }
+    console.log("通道已开启：" + channelLabel(channel));
+    console.log("配置凭证：olaagent channels add " + channel +
+      " --wizard；体检：olaagent channels doctor");
     return 0;
+  }
+  if (sub === "doctor") {
+    const rows = await channelDoctor(cfg, rest.includes("--test"));
+    console.log("通道体检（" + (rest.includes("--test")
+      ? "含真发测试" : "只查配置，--test 真发验证") + "）：");
+    let bad = 0;
+    for (const [cid, ok, note] of rows) {
+      console.log("  " + (ok ? "[好]" : "[注意]") + " " + channelLabel(cid) +
+        "（" + cid + "）：" + note);
+      if (!ok) bad++;
+    }
+    console.log(bad ? "开通步骤见 docs/channels.md" : "通道都正常。");
+    return bad ? 1 : 0;
+  }
+  if (sub === "pair") {
+    if (rest.length >= 2 && rest[0] === "telegram") {
+      const [ok, msg] = telegramPairApprove(rest[1]);
+      console.log(msg);
+      return ok ? 0 : 1;
+    }
+    console.log("用法：olaagent channels pair telegram <配对码>");
+    return 1;
+  }
+  if (sub === "test") {
+    const channel = rest[0] || "";
+    if (WEBHOOK_CHANNELS[channel]) {
+      if (!cfg[WEBHOOK_CHANNELS[channel].config_key]) {
+        console.log(channelLabel(channel) +
+          "还没填 webhook 地址，先运行 olaagent channels add " + channel + " --wizard");
+        return 1;
+      }
+      try {
+        const resp = await webhookSend(channel, cfg,
+          "olaagent 通道测试：能看到这条说明通道通了。");
+        console.log("测试消息已发送到" + channelLabel(channel) + "，响应：" +
+          JSON.stringify(resp).slice(0, 200));
+        return 0;
+      } catch (e) {
+        console.log(friendlyChannel(channelLabel(channel), e.message));
+        return 1;
+      }
+    }
+    console.log("可测试的 webhook 通道：" + Object.keys(WEBHOOK_CHANNELS).join("、"));
+    return 1;
   }
   if (sub === "remove") {
     if (!rest.length) { console.log("用法：olaagent channels remove <通道id>"); return 1; }
@@ -2630,6 +3473,10 @@ async function cmdChannelsFull(args) {
     if (channel === "feishu_bot") { cfg.feishu_app_id = ""; cfg.feishu_app_secret = ""; }
     else if (channel === "feishu_webhook") cfg.feishu_webhook = "";
     else if (channel === "telegram") cfg.telegram_bot_token = "";
+    else if (WEBHOOK_CHANNELS[channel]) {
+      cfg[WEBHOOK_CHANNELS[channel].config_key] = "";
+      if (channel === "dingtalk") cfg.dingtalk_secret = "";
+    }
     else if (PLUGIN_CHANNELS[channel]) cfg[PLUGIN_CHANNELS[channel].config_key] = "";
     saveConfig(cfg);
     console.log("已清除 " + channelLabel(channel) + " 的凭证。");
@@ -2643,7 +3490,9 @@ async function cmdChannelsFull(args) {
       feishu_webhook: ["往飞书群发消息"],
       feishu_bot: ["事件回调接收", "应用 API 回复", "群 webhook 回复"],
       telegram: ["Bot API 长轮询接收", "sendMessage 回复"],
-      discord: ["插件式预留（配置入口）"],
+      discord: ["webhook 往频道发消息", "Bot Gateway 接收预留"],
+      wecom: ["webhook 往企业微信群发消息"],
+      dingtalk: ["webhook 往钉钉群发消息（支持加签）"],
       whatsapp: ["插件式预留（配置入口）"],
       wechat: ["插件式预留（配置入口）"],
     };
@@ -2669,7 +3518,7 @@ async function cmdChannelsFull(args) {
     for (const item of items) console.log("- " + JSON.stringify(item));
     return 0;
   }
-  console.log("channels 用法：olaagent channels add|remove|list|status|login|logout|logs|capabilities|resolve|dead-letters");
+  console.log("channels 用法：olaagent channels add|remove|list|status|login|logout|logs|capabilities|resolve|dead-letters|doctor|pair|test");
   return 1;
 }
 function devicesData() {
@@ -2854,13 +3703,27 @@ async function cmdModelsFull(args) {
     return 0;
   }
   if (sub === "scan") {
-    console.log("扫描可用服务商（本地清单，不联网）：");
+    console.log("服务商清单（共 " + PROVIDERS.length + " 家，olaagent setup 选择）：");
     for (const prov of PROVIDERS) {
       console.log("  " + prov.label + "（" + prov.id + "）：" +
         (prov.models.join("、") || "自定义模型"));
     }
-    const [ok, msg] = await testConnection(cfg);
-    console.log("当前接口连通性：" + msg);
+    console.log("\n探测连通性（当前服务商 + 本地 Ollama；--all 探测全部）：");
+    let targets = [providerById(cfg.provider)];
+    const ollama = providerById("ollama");
+    if (!targets.includes(ollama)) targets.push(ollama);
+    if (rest.includes("--all")) targets = PROVIDERS.slice();
+    for (const prov of targets) {
+      const probe = Object.assign({}, cfg, { provider: prov.id });
+      if (prov.base_url) probe.base_url = prov.base_url;
+      if (prov.id !== cfg.provider) probe.api_key = prov.id === "custom" ? cfg.api_key : "";
+      if (!probe.base_url) {
+        console.log("  " + prov.label + "：自定义接口，未填写地址，跳过");
+        continue;
+      }
+      const [ok, msg] = await testConnection(probe, 3000);
+      console.log("  " + prov.label + "：" + msg);
+    }
     return 0;
   }
   console.log("models 用法：olaagent models list|status|set|fallbacks|aliases|auth|scan");
@@ -4441,7 +5304,17 @@ async function main(argv) {
   }
   if (cmd === "setup" || cmd === "install" || cmd === "onboard") return cmdSetup();
   if (cmd === "dashboard") return cmdDashboard(args);
-  if (cmd === "start") { serve(); return 0; }
+  if (cmd === "start") {
+    const cfg = loadConfig();
+    if (!fs.existsSync(CONFIG_FILE) || !cfg.api_key) {
+      console.log("欢迎使用 olaagent！第一次启动先花一分钟配置：");
+      console.log("  1. 运行 olaagent setup，选大脑服务商、填 Key、选通道");
+      console.log("  2. 然后 olaagent chat 在终端聊天，或 olaagent dashboard 打开仪表盘");
+      console.log("  3. 不确定配没配好，运行 olaagent doctor 自检");
+      console.log("（现在先打开聊天窗口，设置页里也能填 Key）\n");
+    }
+    serve(); return 0;
+  }
   if (cmd === "chat" || cmd === "tui" || cmd === "terminal") return cmdChat();
   const rc = await dispatchExtra(filtered);
   if (rc === null) {

@@ -20,6 +20,38 @@ from ..core.config import (APP_HOME, DATA_DIR, PORT, VERSION, channel_label,
 PID_FILE = DATA_DIR / "gateway.pid"
 LOG_DIR = DATA_DIR / "logs"
 LOG_FILE = LOG_DIR / "olaagent.log"
+LOG_MAX_BYTES = 2 * 1024 * 1024
+LOG_KEEP = 3
+LOG_LEVELS = {"debug": 10, "info": 20, "warn": 30, "error": 40}
+
+
+def rotate_logs(max_bytes=LOG_MAX_BYTES, keep=LOG_KEEP):
+    """日志超过上限就轮转：olaagent.log -> .1 -> .2 -> .3。返回是否轮转。"""
+    try:
+        if not LOG_FILE.exists() or LOG_FILE.stat().st_size < max_bytes:
+            return False
+    except Exception:
+        return False
+    for i in range(keep - 1, 0, -1):
+        src = LOG_DIR / ("olaagent.log.%d" % i)
+        dst = LOG_DIR / ("olaagent.log.%d" % (i + 1))
+        if src.exists():
+            src.replace(dst)
+    LOG_FILE.replace(LOG_DIR / "olaagent.log.1")
+    return True
+
+
+def log_line(level, message):
+    """分级日志：低于 OLA_LOG_LEVEL 的不写。"""
+    want = LOG_LEVELS.get(os.environ.get("OLA_LOG_LEVEL", "info").lower(), 20)
+    if LOG_LEVELS.get(level.lower(), 20) < want:
+        return False
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    rotate_logs()
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    with open(LOG_FILE, "a", encoding="utf-8") as f:
+        f.write("[%s] [%s] %s\n" % (stamp, level.upper(), message))
+    return True
 
 
 def dashboard_url():
@@ -88,6 +120,8 @@ def cmd_gateway_start():
         print("仪表盘地址：%s" % dashboard_url())
         return 0
     LOG_DIR.mkdir(parents=True, exist_ok=True)
+    rotate_logs()
+    log_line("info", "gateway start 请求")
     agent_py = Path(__file__).resolve().parents[2] / "agent.py"
     if not agent_py.exists():
         agent_py = APP_HOME / "agent.py"

@@ -21,6 +21,22 @@ PRICES = {
     "glm-4-flash": (0.0, 0.0),
     "glm-4-plus": (50.0, 50.0),
     "glm-4-air": (0.5, 0.5),
+    "glm-4.5": (0.8, 2.0),
+    "qwen3-coder-plus": (4.0, 16.0),
+    "kimi-k2-0711-preview": (4.0, 16.0),
+    "gpt-4o-mini": (1.1, 4.3),
+    "gpt-4o": (18.0, 72.0),
+    "gpt-4.1-mini": (2.9, 11.5),
+    "claude-sonnet-4-5": (21.6, 108.0),
+    "claude-3-5-haiku-latest": (5.8, 28.8),
+    "gemini-2.5-flash": (2.2, 18.0),
+    "gemini-2.5-pro": (9.0, 72.0),
+    "deepseek-ai/DeepSeek-V3": (2.0, 8.0),
+    "Qwen/Qwen2.5-72B-Instruct": (4.1, 4.1),
+    "doubao-1-5-pro-32k-250115": (0.8, 2.0),
+    "doubao-1-5-lite-32k-250115": (0.3, 0.6),
+    "ernie-4.5-turbo-128k": (0.8, 3.2),
+    "ernie-4.0-8k": (4.0, 12.0),
 }
 
 
@@ -78,4 +94,27 @@ def usage_summary():
                                   for e in entries), 6),
         "by_model": by_model,
         "recent": entries[-10:],
+        "daily": _daily_series(entries),
     }
+
+
+def _daily_series(entries, days=7):
+    """近 N 天每天 token/费用，给仪表盘画图。"""
+    import datetime
+    today = datetime.date.today()
+    buckets = {}
+    for i in range(days - 1, -1, -1):
+        day = today - datetime.timedelta(days=i)
+        buckets[day.isoformat()] = {"date": day.isoformat(), "calls": 0,
+                                    "total_tokens": 0, "est_cost_cny": 0.0}
+    for e in entries:
+        try:
+            day = datetime.date.fromtimestamp(e.get("ts", 0)).isoformat()
+        except Exception:
+            continue
+        if day in buckets:
+            b = buckets[day]
+            b["calls"] += 1
+            b["total_tokens"] += e.get("total_tokens", 0)
+            b["est_cost_cny"] = round(b["est_cost_cny"] + e.get("est_cost_cny", 0), 6)
+    return list(buckets.values())

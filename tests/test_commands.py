@@ -114,7 +114,7 @@ def test_runtime(runtime, port):
     expect("doctor --fix", ["doctor", "--fix"])
     expect("doctor --lint", ["doctor", "--lint"])
     expect("update status", ["update", "status"], "当前版本")
-    expect("update --dry-run", ["update", "--dry-run"], "dry-run")
+    expect("update --dry-run", ["update", "--dry-run"], "最新")
     expect("update --channel beta", ["update", "--channel", "beta"])
     expect("update --channel stable", ["update", "--channel", "stable"])
 
@@ -130,7 +130,7 @@ def test_runtime(runtime, port):
            ["models", "aliases", "set", "快", "mock-model"])
     expect("models aliases", ["models", "aliases"], "mock-model")
     expect("models auth", ["models", "auth"], "鉴权")
-    expect("models scan", ["models", "scan"], "扫描")
+    expect("models scan", ["models", "scan"], "服务商清单")
     expect("channels list", ["channels", "list"], "网页")
     expect("channels add", ["channels", "add", "feishu_webhook"])
     expect("channels remove", ["channels", "remove", "feishu_webhook"])
