@@ -371,7 +371,7 @@ def main():
     _ids = _re.findall(r'id="([^"]+)"', html)
     check("UI 无重复 id", len(_ids) == len(set(_ids)),
           [i for i in set(_ids) if _ids.count(i) > 1])
-    check("UI 默认黑客黑", "ola_theme')||'dark'" in html)
+    check("UI 默认黑客黑", "ola_theme_migrated" in html and "_t='dark'" in html)
     # 市场页：能力扩展/技能库/我的本事页签 + 分类 chips + 精选/热门 + 卸载
     for needle in ("marketTabWorkshop", "我的本事", "marketChips",
                    "MARKET_FEATURED", "精选", "热门", "查看全部",

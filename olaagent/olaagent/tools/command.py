@@ -5,14 +5,53 @@
 这里只负责执行。支持指定工作目录、超时、后台运行。
 """
 import os
+import signal
 import subprocess
 import sys
 import time
 
-from ..core.config import WORKSPACE, is_dangerous_command
+from ..core.config import TOOL_TIMEOUT_MAX_SECONDS, WORKSPACE, is_dangerous_command
 from .files import resolve_path
 
 _BACKGROUND = {}  # pid -> {command, started_at, proc}
+
+
+def kill_process_tree(proc):
+    """杀掉进程树（停止按钮用）：Windows taskkill /T，Unix 杀进程组。
+    proc 可以是 Popen 对象或 pid。杀不掉也返回 False，不抛错。"""
+    pid = getattr(proc, "pid", proc)
+    try:
+        pid = int(pid)
+    except Exception:
+        return False
+    if pid <= 1 or pid == os.getpid():
+        return False
+    try:
+        if sys.platform.startswith("win"):
+            subprocess.run(["taskkill", "/pid", str(pid), "/T", "/F"],
+                           capture_output=True, timeout=10)
+        else:
+            try:
+                os.killpg(os.getpgid(pid), signal.SIGTERM)
+            except Exception:
+                os.kill(pid, signal.SIGTERM)
+            deadline = time.time() + 2
+            while time.time() < deadline:
+                try:
+                    os.kill(pid, 0)
+                except Exception:
+                    break
+                time.sleep(0.05)
+            try:
+                os.killpg(os.getpgid(pid), signal.SIGKILL)
+            except Exception:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except Exception:
+                    pass
+    except Exception:
+        return False
+    return True
 
 
 def _log(summary, ok=True):
@@ -50,7 +89,7 @@ def tool_run_command(args, cfg=None):
         timeout = float(args.get("timeout") or 60)
     except Exception:
         timeout = 60
-    timeout = max(1, min(timeout, 1800))
+    timeout = max(1, min(timeout, TOOL_TIMEOUT_MAX_SECONDS))
     if args.get("background"):
         try:
             proc = subprocess.Popen(
@@ -65,24 +104,67 @@ def tool_run_command(args, cfg=None):
         return ("已在后台启动（进程号 pid %d）：%s\n"
                 "用 list_processes 看它还在不在，kill_process 可以结束它。"
                 % (proc.pid, command))
+    # 前台命令：Popen + 轮询，主人点停止立刻杀进程树（旧版 subprocess.run
+    # 阻塞到底，取消标志根本没机会生效，长命令停不下来）。
+    cfg = cfg or {}
+    should_cancel = cfg.get("_should_cancel")
+    register = cfg.get("_register_proc")
+    unregister = cfg.get("_unregister_proc")
+    kwargs = {}
+    if sys.platform.startswith("win"):
+        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        kwargs["start_new_session"] = True
     try:
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             command, shell=True, cwd=str(cwd),
-            capture_output=True, timeout=timeout,
-        )
-        out = _decode(proc.stdout)
-        err = _decode(proc.stderr)
-        result = (out + ("\n[错误输出]\n" + err if err.strip() else "")).strip()
-        if proc.returncode != 0:
-            result += "\n[退出码 %d]" % proc.returncode
-        _log("运行命令：%s" % command[:160], proc.returncode == 0)
-        return (result or "（命令执行完了，没有输出）")[:8000]
-    except subprocess.TimeoutExpired:
-        _log("运行命令超时：%s" % command[:160], False)
-        return ("命令超时（超过 %d 秒）已停止。需要跑更久就把 timeout 设大，"
-                "或用 background=true 后台运行。" % timeout)
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            stdin=subprocess.DEVNULL, **kwargs)
     except Exception as e:
         return "命令执行失败：%s" % e
+    if callable(register):
+        try:
+            register(proc)
+        except Exception:
+            pass
+    deadline = time.time() + timeout
+    try:
+        while True:
+            try:
+                out_b, err_b = proc.communicate(timeout=0.2)
+                break
+            except subprocess.TimeoutExpired:
+                if callable(should_cancel) and should_cancel():
+                    kill_process_tree(proc)
+                    try:
+                        proc.communicate(timeout=5)
+                    except Exception:
+                        pass
+                    _log("主人停止，命令已终止：%s" % command[:160], False)
+                    return "主人点了停止，这条命令已被终止，没有继续执行。"
+                if time.time() >= deadline:
+                    kill_process_tree(proc)
+                    try:
+                        proc.communicate(timeout=5)
+                    except Exception:
+                        pass
+                    _log("运行命令超时：%s" % command[:160], False)
+                    return ("命令超时（超过 %d 秒）已停止。需要跑更久就把 "
+                            "timeout 设大（上限 %d 秒），或用 background=true "
+                            "后台运行。" % (timeout, TOOL_TIMEOUT_MAX_SECONDS))
+    finally:
+        if callable(unregister):
+            try:
+                unregister(proc)
+            except Exception:
+                pass
+    out = _decode(out_b)
+    err = _decode(err_b)
+    result = (out + ("\n[错误输出]\n" + err if err.strip() else "")).strip()
+    if proc.returncode != 0:
+        result += "\n[退出码 %d]" % proc.returncode
+    _log("运行命令：%s" % command[:160], proc.returncode == 0)
+    return (result or "（命令执行完了，没有输出）")[:8000]
 
 
 def tool_list_processes(args, cfg=None):
@@ -143,13 +225,8 @@ def tool_kill_process(args, cfg=None):
                 info["proc"].wait(timeout=5)
             except Exception:
                 info["proc"].kill()
-        elif sys.platform.startswith("win"):
-            proc = subprocess.run(["taskkill", "/pid", str(pid), "/f"],
-                                  capture_output=True, timeout=20)
-            if proc.returncode != 0:
-                return "结束进程失败：%s" % _decode(proc.stderr or proc.stdout)[:300]
         else:
-            os.kill(pid, 15)
+            kill_process_tree(pid)
     except ProcessLookupError:
         return "进程 %d 已经不在了。" % pid
     except PermissionError:
@@ -161,4 +238,5 @@ def tool_kill_process(args, cfg=None):
 
 
 __all__ = ["tool_run_command", "tool_list_processes", "tool_kill_process",
+           "kill_process_tree",
            "is_dangerous_command"]

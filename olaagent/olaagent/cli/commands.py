@@ -113,7 +113,7 @@ def print_config(cfg):
           % cfg.get("file_access", "full"))
     print("  command_confirm = %s（dangerous 危险才问 / always 每次问 / never 不问）"
           % cfg.get("command_confirm", "dangerous"))
-    print("  theme           = %s" % cfg.get("theme", "light"))
+    print("  theme           = %s" % cfg.get("theme", "dark"))
     print("  desktop_hotkey  = %s" % cfg.get("desktop_hotkey", "Alt+Space"))
     print("  desktop_autostart = %s" % cfg.get("desktop_autostart", False))
     print("  凭证存储        = 本机密钥派生加密，界面掩码显示")
@@ -184,6 +184,8 @@ def cmd_config(args):
                 cfg[key] = value
                 if key in ("file_access", "command_confirm"):
                     cfg["freedom_migrated"] = True
+                if key == "theme":
+                    cfg["theme_migrated"] = True
             if key == "provider":
                 prov = provider_by_id(value)
                 given = {x.split("=", 1)[0].strip() for x in pairs

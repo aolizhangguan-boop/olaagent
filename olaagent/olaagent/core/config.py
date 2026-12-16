@@ -31,16 +31,22 @@ REMINDERS_FILE = DATA_DIR / "reminders.json"
 NOTIFICATIONS_FILE = DATA_DIR / "notifications.json"
 PORT = int(os.environ.get("OLA_PORT") or "8765")
 HOST = os.environ.get("OLA_HOST") or "127.0.0.1"
-MAX_STEPS = 30  # 自主多步任务：自己规划连续执行，最多 30 步
+MAX_STEPS = 25  # 单任务软预算：最多 25 步，超限暂停汇报让主人决定继续/停止
+TASK_BUDGET_SECONDS = 600  # 单任务软预算：10 分钟，超限暂停汇报，不无限绕
+EXPLORE_LIMIT = 3  # 连续探索类工具（dir/findstr/翻 config）上限，超了强制换专用工具
+MODEL_TIMEOUT_SECONDS = 90  # 单次模型请求（非流式）超时，快速报错不长等
+MODEL_STREAM_IDLE_SECONDS = 60  # 流式模型 60 秒没新数据就判定卡住并报错
+MODEL_MAX_ATTEMPTS = 3  # 主模型+备用链总尝试上限，失败快速收尾
+TOOL_TIMEOUT_MAX_SECONDS = 600  # run_command 单条命令超时上限（与任务预算一致）
 LOCK = threading.RLock()
 
 
 def _read_version():
     try:
         v = (APP_HOME / "VERSION").read_text(encoding="utf-8").strip()
-        return v or "12.16.0.9"
+        return v or "12.16.0.10"
     except Exception:
-        return "12.16.0.9"
+        return "12.16.0.10"
 
 
 VERSION = _read_version()
@@ -218,6 +224,9 @@ DEFAULT_CONFIG = {
     # 升级迁移标记：老配置首次被新版读到时自动升到高自由并清理旧身份/旧限制记录；
     # 之后用户主动改自由度会置 True，迁移不再覆盖用户的选择。
     "freedom_migrated": False,
+    # 主题迁移标记：黑客黑上线前存的浅色/system 偏好只迁一次切 dark；
+    # 之后用户手动切浅色会置 True，迁移不再覆盖。
+    "theme_migrated": False,
 }
 
 FILE_ACCESS_MODES = [
@@ -698,6 +707,40 @@ def migrate_legacy_state():
                     notes.append(fname + " 过期限制/旧形象记录已清理")
         except Exception:
             pass
+    # 会话历史/经验库/abilities 里的旧形象说法：问候语仍自称猫头鹰，
+    # 来源多半是旧对话被模型复述。替换说法保留内容，名字不动。
+    def _scrub(obj):
+        if isinstance(obj, str):
+            return (obj.replace("浅蓝色猫头鹰", "蓝光线条小女孩")
+                       .replace("浅蓝猫头鹰", "蓝光线条小女孩")
+                       .replace("猫头鹰", "小女孩"))
+        if isinstance(obj, list):
+            return [_scrub(x) for x in obj]
+        if isinstance(obj, dict):
+            return {k: _scrub(v) for k, v in obj.items()}
+        return obj
+    for rel in ("sessions.json", "experience/experience.json"):
+        try:
+            f = DATA_DIR / rel
+            if f.exists():
+                data = load_json(f, None)
+                cleaned = _scrub(data)
+                if cleaned != data:
+                    save_json(f, cleaned)
+                    notes.append(rel + " 旧形象说法已换成蓝光线条小女孩")
+        except Exception:
+            pass
+    try:
+        abilities = APP_HOME / "abilities"
+        if abilities.is_dir():
+            for f in abilities.rglob("*.md"):
+                text = f.read_text(encoding="utf-8", errors="ignore")
+                if "猫头鹰" in text:
+                    f.write_text(_scrub(text), encoding="utf-8")
+                    notes.append("abilities 旧形象说法已清理")
+                    break
+    except Exception:
+        pass
     try:
         lessons_file = DATA_DIR / "experience" / "lessons.json"
         items = load_json(lessons_file, [])
@@ -816,7 +859,16 @@ def load_config():
         cfg["file_access"] = "full"
         cfg["command_confirm"] = "dangerous"
         cfg["freedom_migrated"] = True
-    if freedom_migration or secret_needs_migration or channel_migrated:
+    # 主题迁移（只跑一次）：旧版存的浅色/system 主题压过黑客黑默认，
+    # 更新后页面还是白色（真机实测）。老配置无 theme_migrated 标记时
+    # 切到 dark 并落盘；用户之后手动切浅色会置标记，不再覆盖。
+    theme_migration = (isinstance(saved, dict) and saved
+                       and not saved.get("theme_migrated"))
+    if theme_migration:
+        cfg["theme"] = "dark"
+        cfg["theme_migrated"] = True
+    if freedom_migration or theme_migration or secret_needs_migration \
+            or channel_migrated:
         try:
             save_config(cfg)
         except Exception:

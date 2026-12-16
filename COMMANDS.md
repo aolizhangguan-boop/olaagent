@@ -1,7 +1,7 @@
 # olaagent 命令全集
 
 Python 版与 Node 版命令完全一致，中文帮助：`olaagent help`。
-共 **62 个顶层命令 + 177 个子命令/选项**。版本号按日期命名：月.日.0.当天第几版（如 12.16.0.9）。
+共 **64 个顶层命令 + 177 个子命令/选项**。版本号按日期命名：月.日.0.当天第几版（如 12.16.0.10）。
 
 全局选项（放在命令前面）：
 
@@ -23,7 +23,7 @@ Python 版与 Node 版命令完全一致，中文帮助：`olaagent help`。
 | `onboard` / `setup` / `configure` / `install` | 配置向导：服务商/模型/Key/通道凭证/版本通道/名字/自由度/备用模型/语音/主题快捷键自启 |
 | `config get\|set\|unset\|patch\|file\|schema\|validate` | 查看/修改/校验配置（Key 掩码） |
 | `doctor [--fix\|--lint\|--deep\|--net]` | 自检与修复 |
-| `update [status\|--dry-run\|--yes\|--channel stable\|beta]` | 从 GitHub 查新版/预览/一键更新（保留配置记忆数据）/切换版本通道 |
+| `update [status\|--dry-run\|--yes\|--channel stable\|beta]` | 从 GitHub 查新版/预览/一键更新（全程进度输出；GitHub 不通自动切国内镜像 gh-proxy/jsDelivr；保留配置记忆数据）/切换版本通道 |
 | `backup create\|verify\|restore` | 备份/校验/恢复（zip） |
 | `reset [--yes]` | 重置配置与会话（先自动备份） |
 | `uninstall [--yes]` | 卸载说明/清除本机配置数据 |
@@ -41,10 +41,14 @@ Python 版与 Node 版命令完全一致，中文帮助：`olaagent help`。
 | `resume [对话id]` | 列出/恢复历史对话继续聊 |
 | `message send\|list` | 发消息（可 `--channel feishu`）/看最近消息 |
 | `attach` / `connect` | 打印接入信息（仪表盘/API/MCP 客户端配置） |
+| 聊天内 `/stop` | 停止当前任务（杀正在执行的命令进程树，立即能发新消息） |
+| 聊天内 `/restart` | 重启 Agent 服务（几秒后自动回来） |
 
 ### 服务
 | 命令 | 说明 |
 |---|---|
+| `stop` | 关闭 Agent 服务（同 gateway stop） |
+| `restart` | 重启 Agent 服务（同 gateway restart） |
 | `gateway run` | 前台运行本地服务 |
 | `gateway start\|stop\|restart\|status` | 后台服务启停（pid 文件） |
 | `gateway install\|uninstall` | 开机自启（Windows 任务计划/macOS LaunchAgent/Linux systemd） |
@@ -137,7 +141,7 @@ Python 版与 Node 版命令完全一致，中文帮助：`olaagent help`。
 | 9 | MCP | 客户端（stdio+HTTP，工具注册进大脑工具表）与服务端（mcp serve）双向对齐，mock 服务器端到端测试通过 |
 | 10 | 安全与其它 | security/approvals/exec-policy/sandbox/secrets/browser/docs/completion/connect/storage/transcripts/users 全部对齐 |
 
-最终结论：命令体系已对齐，62 个顶层命令 + 177 个子命令/选项（新增 learn 自主学习），
+最终结论：命令体系已对齐，64 个顶层命令 + 177 个子命令/选项（新增 learn 自主学习），
 Python 与 Node 双版一致。诚实标注的等价/限制：qr 为 ASCII 配对图案、
 update 已接 GitHub 真更新（查版/dry-run/一键覆盖保留数据）。
 

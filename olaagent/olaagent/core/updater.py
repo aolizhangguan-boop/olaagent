@@ -10,6 +10,7 @@
 import io
 import os
 import shutil
+import time
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -19,6 +20,23 @@ from .errors import friendly_network
 
 DEFAULT_RAW = "https://raw.githubusercontent.com/aolizhangguan-boop/olaagent/main"
 DEFAULT_ZIP = "https://codeload.github.com/aolizhangguan-boop/olaagent/zip/refs/heads/main"
+# 国内镜像（GitHub 直连慢/不通时自动切换；实测 gh-proxy 与 jsDelivr 可拉取）
+RAW_MIRRORS = [
+    DEFAULT_RAW,
+    "https://gh-proxy.com/https://raw.githubusercontent.com/aolizhangguan-boop/olaagent/main",
+    "https://cdn.jsdelivr.net/gh/aolizhangguan-boop/olaagent@main",
+]
+ZIP_MIRRORS = [
+    DEFAULT_ZIP,
+    "https://gh-proxy.com/https://codeload.github.com/aolizhangguan-boop/olaagent/zip/refs/heads/main",
+    "https://gh-proxy.com/https://github.com/aolizhangguan-boop/olaagent/archive/refs/heads/main.zip",
+]
+MANUAL_UPDATE_HINT = (
+    "手动更新办法：PowerShell 运行 "
+    "irm https://gh-proxy.com/https://raw.githubusercontent.com/"
+    "aolizhangguan-boop/olaagent/main/install.ps1 | iex"
+    "（国内镜像一行安装，配置/记忆保留），或到 "
+    "https://github.com/aolizhangguan-boop/olaagent 下载 zip 覆盖程序文件。")
 
 # 更新时绝不覆盖的用户数据（相对应用根目录）
 PRESERVE = {"config.json", "memory.md", "owner.md", "identity.md"}
@@ -31,6 +49,24 @@ def raw_base():
 
 def zip_url():
     return os.environ.get("OLA_UPDATE_ZIP") or DEFAULT_ZIP
+
+
+def _raw_bases():
+    env = os.environ.get("OLA_UPDATE_RAW")
+    return [env.rstrip("/")] if env else list(RAW_MIRRORS)
+
+
+def _zip_urls():
+    env = os.environ.get("OLA_UPDATE_ZIP")
+    return [env] if env else list(ZIP_MIRRORS)
+
+
+def _source_label(url):
+    if "gh-proxy" in url:
+        return "国内镜像 gh-proxy"
+    if "jsdelivr" in url:
+        return "国内镜像 jsDelivr"
+    return "GitHub 官方"
 
 
 def parse_version(text):
@@ -54,20 +90,46 @@ def _fetch_text(url, timeout=15):
         return resp.read().decode("utf-8", errors="replace")
 
 
-def check_update(timeout=15):
+def _fetch_mirrored(path, timeout=8, on_progress=None, attempts=2):
+    """逐个源（官方→国内镜像）拉文本，每源重试 attempts 次，全程报进度。"""
+    last_error = None
+    for base in _raw_bases():
+        for attempt in range(1, attempts + 1):
+            if on_progress:
+                on_progress("正在连接%s检查版本（第 %d 次）…"
+                            % (_source_label(base), attempt))
+            try:
+                return _fetch_text(base + path, timeout), base
+            except Exception as e:
+                last_error = e
+                if on_progress:
+                    on_progress("%s没连上（%s），换下一个源…"
+                                % (_source_label(base),
+                                   getattr(e, "reason", e)))
+    raise last_error or RuntimeError("更新源全部不可用")
+
+
+def check_update(timeout=8, on_progress=None):
     """返回 dict：current/latest/has_update/notes/error。"""
     result = {"current": VERSION, "latest": "", "has_update": False,
               "notes": "", "error": ""}
+    if on_progress:
+        on_progress("正在检查新版本（当前 v%s）…" % VERSION)
     try:
-        latest = _fetch_text(raw_base() + "/olaagent/VERSION", timeout).strip()
+        text, _base = _fetch_mirrored("/olaagent/VERSION", timeout, on_progress)
+        latest = text.strip()
     except Exception as e:
-        result["error"] = friendly_network(getattr(e, "reason", e), "更新服务器（GitHub）")
+        result["error"] = (friendly_network(getattr(e, "reason", e),
+                                            "更新服务器（GitHub 与国内镜像都试了）")
+                           + " " + MANUAL_UPDATE_HINT)
         return result
+    result["source"] = _source_label(_base)
     result["latest"] = latest
     result["has_update"] = parse_version(latest) > parse_version(VERSION)
     if result["has_update"]:
         try:
-            changelog = _fetch_text(raw_base() + "/olaagent/CHANGELOG.md", timeout)
+            changelog, _ = _fetch_mirrored("/olaagent/CHANGELOG.md",
+                                           timeout, None, attempts=1)
             lines = changelog.splitlines()
             section, started = [], False
             for line in lines:
@@ -115,15 +177,65 @@ def plan_from_zip(zf, prefix):
     return update, preserve
 
 
-def apply_update(dry_run=False, timeout=60):
+def _download_zip(on_progress=None, idle_timeout=20, deadline_seconds=240):
+    """逐源下载更新包：分块读、报进度、慢速滴流也受总时限约束。"""
+    last_error = None
+    deadline = time.time() + deadline_seconds
+    for url in _zip_urls():
+        for attempt in range(1, 3):
+            if time.time() > deadline:
+                break
+            if on_progress:
+                on_progress("正在从%s下载更新包（第 %d 次）…"
+                            % (_source_label(url), attempt))
+            try:
+                req = urllib.request.Request(
+                    url, headers={"User-Agent": "olaagent-updater"})
+                chunks, got, last_report = [], 0, 0.0
+                with urllib.request.urlopen(req, timeout=idle_timeout) as resp:
+                    total = int(resp.headers.get("Content-Length") or 0)
+                    while True:
+                        if time.time() > deadline:
+                            raise TimeoutError("下载总时限 %d 秒到了"
+                                               % deadline_seconds)
+                        chunk = resp.read(65536)
+                        if not chunk:
+                            break
+                        chunks.append(chunk)
+                        got += len(chunk)
+                        now = time.time()
+                        if on_progress and now - last_report >= 1:
+                            last_report = now
+                            if total:
+                                on_progress("下载中：%.1f / %.1f MB（%d%%）"
+                                            % (got / 1048576, total / 1048576,
+                                               got * 100 // total))
+                            else:
+                                on_progress("下载中：已下载 %.1f MB"
+                                            % (got / 1048576))
+                blob = b"".join(chunks)
+                if on_progress:
+                    on_progress("下载完成：%.1f MB（%s），正在解压校验…"
+                                % (len(blob) / 1048576, _source_label(url)))
+                return blob
+            except Exception as e:
+                last_error = e
+                if on_progress:
+                    on_progress("%s下载失败（%s），换下一个源…"
+                                % (_source_label(url),
+                                   getattr(e, "reason", e)))
+    raise last_error or RuntimeError("更新包下载失败")
+
+
+def apply_update(dry_run=False, timeout=60, on_progress=None):
     """下载 zip 并覆盖程序文件。返回 (成功, 中文说明, 明细dict)。"""
     try:
-        req = urllib.request.Request(zip_url(),
-                                     headers={"User-Agent": "olaagent-updater"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            blob = resp.read()
+        blob = _download_zip(on_progress=on_progress,
+                             idle_timeout=max(5, min(timeout, 30)))
     except Exception as e:
-        return False, friendly_network(getattr(e, "reason", e), "更新服务器（GitHub）"), {}
+        return False, (friendly_network(getattr(e, "reason", e),
+                                        "更新服务器（GitHub 与国内镜像都试了）")
+                       + " " + MANUAL_UPDATE_HINT), {}
     try:
         zf = zipfile.ZipFile(io.BytesIO(blob))
     except Exception as e:
@@ -148,11 +260,17 @@ def apply_update(dry_run=False, timeout=60):
                    for r in roots):
             return False, "更新包里有可疑路径（%s），已停止更新，没有改动。" % name, detail
     written = 0
+    if on_progress:
+        on_progress("正在安装：共 %d 个程序文件…" % len(update))
     for name, target in update:
         target.parent.mkdir(parents=True, exist_ok=True)
         with zf.open(name) as src, open(target, "wb") as dst:
             shutil.copyfileobj(src, dst)
         written += 1
+        if on_progress and written % 50 == 0:
+            on_progress("安装中：%d / %d 个文件" % (written, len(update)))
+    if on_progress:
+        on_progress("安装完成，正在清理旧缓存…")
     # 清掉旧字节码缓存，避免跑旧代码
     for cache in APP_HOME.rglob("__pycache__"):
         shutil.rmtree(cache, ignore_errors=True)
@@ -160,9 +278,9 @@ def apply_update(dry_run=False, timeout=60):
                   "重启 ola（olaagent gateway restart）后生效。" % written), detail
 
 
-def self_update():
+def self_update(on_progress=None):
     """客户端/接口一键更新：先查版本、备份，再覆盖程序文件。"""
-    info = check_update()
+    info = check_update(on_progress=on_progress)
     if info.get("error"):
         return {"ok": False, "error": info["error"], "update": info}
     if not info.get("has_update"):
@@ -174,6 +292,6 @@ def self_update():
         backup = str(backup_before_upgrade())
     except Exception:
         pass
-    ok, message, detail = apply_update()
+    ok, message, detail = apply_update(on_progress=on_progress)
     return {"ok": ok, "message": message, "error": "" if ok else message,
             "backup": backup, "detail": detail, "update": info}

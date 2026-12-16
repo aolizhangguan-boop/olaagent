@@ -58,13 +58,18 @@ if (process.argv.includes("--dev")) {
 }
 const PORT = parseInt(process.env.OLA_PORT || "8765", 10);
 const HOST = process.env.OLA_HOST || "127.0.0.1";
-const MAX_STEPS = 30; // 自主多步任务：自己规划连续执行，最多 30 步
+const MAX_STEPS = 25; // 单任务软预算：最多 25 步，超限暂停汇报
+const TASK_BUDGET_SECONDS = 600;
+const EXPLORE_LIMIT = 3;
+const MODEL_TIMEOUT_MS = 90000;
+const MODEL_STREAM_IDLE_MS = 60000;
+const MODEL_MAX_ATTEMPTS = 3;
 
 function readVersion() {
   try {
     const v = fs.readFileSync(path.join(APP_HOME, "VERSION"), "utf8").trim();
-    return v || "12.16.0.9";
-  } catch (_) { return "12.16.0.9"; }
+    return v || "12.16.0.10";
+  } catch (_) { return "12.16.0.10"; }
 }
 const VERSION = readVersion();
 
@@ -200,7 +205,7 @@ const DEFAULT_CONFIG = {
   image_size: "1024x1024",
   tts_base_url: "", tts_api_key: "", tts_model: "tts-1", tts_voice: "alloy",
   egress_mode: "off", egress_allowlist: [], heavy_preset: false,
-  freedom_migrated: false,
+  freedom_migrated: false, theme_migrated: false,
 };
 
 function providerById(pid) { return PROVIDERS.find(p => p.id === pid) || PROVIDERS[0]; }
@@ -531,6 +536,39 @@ function migrateLegacyState() {
       }
     } catch (_) {}
   }
+  // 会话历史/经验库/abilities 旧形象说法替换（问候语复述旧对话来源）
+  const scrub = (o) => typeof o === "string"
+    ? o.replace(/浅蓝色猫头鹰|浅蓝猫头鹰/g, "蓝光线条小女孩")
+       .replace(/猫头鹰/g, "小女孩")
+    : Array.isArray(o) ? o.map(scrub)
+    : o && typeof o === "object"
+      ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, scrub(v)]))
+      : o;
+  for (const rel of ["sessions.json", path.join("experience", "experience.json")]) {
+    try {
+      const f = path.join(DATA_DIR, rel);
+      if (fs.existsSync(f)) {
+        const data = loadJson(f, null), cleaned = scrub(data);
+        if (JSON.stringify(cleaned) !== JSON.stringify(data)) {
+          saveJson(f, cleaned);
+          notes.push(rel + " 旧形象说法已换成蓝光线条小女孩");
+        }
+      }
+    } catch (_) {}
+  }
+  try {
+    const walk = (d) => fs.readdirSync(d, { withFileTypes: true })
+      .flatMap(e => e.isDirectory() ? walk(path.join(d, e.name))
+        : e.name.endsWith(".md") ? [path.join(d, e.name)] : []);
+    const ab = path.join(APP_HOME, "abilities");
+    if (fs.existsSync(ab)) for (const f of walk(ab)) {
+      const text = fs.readFileSync(f, "utf8");
+      if (text.includes("猫头鹰")) {
+        fs.writeFileSync(f, scrub(text), "utf8");
+        notes.push("abilities 旧形象说法已清理"); break;
+      }
+    }
+  } catch (_) {}
   try {
     const lf = path.join(DATA_DIR, "experience", "lessons.json");
     const items = loadJson(lf, []);
@@ -618,7 +656,12 @@ function loadConfig() {
     cfg.freedom = "high"; cfg.file_access = "full";
     cfg.command_confirm = "dangerous"; cfg.freedom_migrated = true;
   }
-  if (freedomMigration || secretNeedsMigration || channelMigrated) {
+  // 主题迁移（只跑一次）：旧浅色/system 偏好压过黑客黑默认，更新后
+  // 页面还是白色。老配置无 theme_migrated 时切 dark；手动切浅色置标记。
+  const themeMigration = saved && typeof saved === "object" &&
+    Object.keys(saved).length && !saved.theme_migrated;
+  if (themeMigration) { cfg.theme = "dark"; cfg.theme_migrated = true; }
+  if (freedomMigration || themeMigration || secretNeedsMigration || channelMigrated) {
     try { saveConfig(cfg); } catch (_) {}
   }
   if (!legacyCleaned) {
@@ -1349,6 +1392,13 @@ function buildSystemPrompt(cfg, query) {
     "模型切换、任务/目标、市场、学习、电脑记录和一键更新。\n" +
     "- 你的标志是黑底发光蓝线条：小女孩戴耳机面对笔记本电脑。\n" +
     "- 主人的用户目录是 " + USER_HOME + "，桌面就在它下面的 Desktop 文件夹。\n" +
+    "- 已知路径不用现找：应用目录 " + APP_HOME + "，配置文件 " + CONFIG_FILE +
+    "，工作文件夹 " + WORKSPACE + "。禁止用 dir/findstr/PowerShell 翻文件找配置。\n" +
+    "- 通道任务直达：配置/修复飞书等通道第一步 channel_status，第二步 " +
+    "configure_channel（飞书 feishu_bot），禁止 run_command 翻 config。" +
+    "凭证没给就直接问主人要，不要自己到处找。\n" +
+    "- 干活要快：单任务预算 25 步/10 分钟；连续探索超 3 次系统会拦截。" +
+    "主人发 /stop 停止当前任务，/restart 重启服务。\n" +
     "# 做事规则（干活规矩，帮你把活干对）\n" +
     "- 先计划后执行：多步任务先列步骤，一步一步做；每步做完验证结果" +
     "（工具返回、截图、列表、状态查询）再走下一步，不要盲做到底。\n" +
@@ -1362,7 +1412,7 @@ function buildSystemPrompt(cfg, query) {
     "（查状态、列文件、channel_status 真验证），汇报带证据。\n" +
     "- 主人纠正过的教训会自动记下；同类任务先看注入的相关教训再动手。\n" +
     "- 典型任务：①桌面建文件夹→make_folder path=桌面/名字→list_files 确认→" +
-    "汇报路径。②填飞书→逐字段问清→configure_channel feishu_bot→看验证结果。" +
+    "汇报路径。②填飞书→channel_status 先看状态→逐字段问清→configure_channel feishu_bot→channel_status 复查。" +
     "③打开程序/文件夹→open_target 直达→wait_window 确认。④问更新→check_update。\n" +
     "- 主人给你目标，你就自己规划步骤连续执行到完成，中间不频繁请示；" +
     "一步失败就换个方法重试，不要轻易说做不到，先试再说。\n" +
@@ -1459,7 +1509,8 @@ function learnKeywords(text) {
   return new Set(words.concat(bigrams));
 }
 function searchExperience(keyword, limit) {
-  const items = loadListFile(EXPERIENCE_FILE);
+  const items = loadListFile(EXPERIENCE_FILE)
+    .filter(i => !JSON.stringify(i).includes("猫头鹰"));
   const kw = String(keyword || "").trim();
   if (!kw) return items.slice(-(limit || 5)).reverse();
   const keys = learnKeywords(kw);
@@ -4119,6 +4170,25 @@ function toolListReminders() {
 
 // ---------- 电脑操控：命令 / 进程 / 桌面 / 自我更新（与 Python 版一致） ----------
 const BACKGROUND_PROCS = new Map();
+function killProcessTree(proc) {
+  const pid = proc && typeof proc === "object" ? proc.pid : proc;
+  if (!pid || pid <= 1 || pid === process.pid) return false;
+  try {
+    if (process.platform === "win32") {
+      spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { timeout: 10000 });
+    } else {
+      try { process.kill(-pid, "SIGTERM"); } catch (_) {
+        try { process.kill(pid, "SIGTERM"); } catch (_) {}
+      }
+      setTimeout(() => {
+        try { process.kill(-pid, "SIGKILL"); } catch (_) {
+          try { process.kill(pid, "SIGKILL"); } catch (_) {}
+        }
+      }, 1500).unref();
+    }
+  } catch (_) { return false; }
+  return true;
+}
 function toolRunCommand(args, cfg) {
   return new Promise(resolve => {
     const command = String(args.command || "").trim();
@@ -4134,7 +4204,7 @@ function toolRunCommand(args, cfg) {
     }
     let timeout = parseFloat(args.timeout || 60);
     if (isNaN(timeout)) timeout = 60;
-    timeout = Math.max(1, Math.min(timeout, 1800));
+    timeout = Math.max(1, Math.min(timeout, 600));
     const { spawn } = require("child_process");
     if (args.background) {
       try {
@@ -4150,23 +4220,44 @@ function toolRunCommand(args, cfg) {
       } catch (e) { resolve("后台启动失败：" + e.message); }
       return;
     }
-    exec(command, { cwd, timeout: timeout * 1000, maxBuffer: 4 * 1024 * 1024 },
-      (err, stdout, stderr) => {
-        if (err && err.killed) {
-          logComputerAction("run_command", "运行命令超时：" + command.slice(0, 160), false);
-          resolve("命令超时（超过 " + timeout + " 秒）已停止。需要跑更久就把 " +
-            "timeout 设大，或用 background=true 后台运行。");
-          return;
-        }
-        let result = ((stdout || "") +
-          (stderr && stderr.trim() ? "\n[错误输出]\n" + stderr : "")).trim();
-        if (err && typeof err.code === "number" && err.code !== 0) {
-          result += "\n[退出码 " + err.code + "]";
-        }
-        logComputerAction("run_command", "运行命令：" + command.slice(0, 160),
-          !(err && err.code));
-        resolve((result || "（命令执行完了，没有输出）").slice(0, 8000));
-      });
+    // 前台命令 spawn + 轮询取消：主人点停止立刻杀进程树
+    const proc = spawn(command, { shell: true, cwd,
+      detached: process.platform !== "win32" });
+    if (cfg && cfg._register_proc) { try { cfg._register_proc(proc); } catch (_) {} }
+    let stdout = "", stderr = "", settled = false;
+    const finish = (text) => {
+      if (settled) return; settled = true;
+      clearInterval(poll);
+      if (cfg && cfg._unregister_proc) { try { cfg._unregister_proc(proc); } catch (_) {} }
+      resolve(text);
+    };
+    proc.stdout.on("data", d => { if (stdout.length < 4194304) stdout += d; });
+    proc.stderr.on("data", d => { if (stderr.length < 4194304) stderr += d; });
+    const deadline = Date.now() + timeout * 1000;
+    const poll = setInterval(() => {
+      if (cfg && cfg._should_cancel && cfg._should_cancel()) {
+        killProcessTree(proc);
+        logComputerAction("run_command", "主人停止，命令已终止：" + command.slice(0, 160), false);
+        finish("主人点了停止，这条命令已被终止，没有继续执行。");
+      } else if (Date.now() >= deadline) {
+        killProcessTree(proc);
+        logComputerAction("run_command", "运行命令超时：" + command.slice(0, 160), false);
+        finish("命令超时（超过 " + timeout + " 秒）已停止。需要跑更久就把 " +
+          "timeout 设大（上限 600 秒），或用 background=true 后台运行。");
+      }
+    }, 150);
+    proc.on("error", e => finish("命令执行失败：" + e.message));
+    proc.on("close", code => {
+      if (cfg && cfg._should_cancel && cfg._should_cancel()) {
+        finish("主人点了停止，这条命令已被终止，没有继续执行。");
+        return;
+      }
+      let result = (stdout +
+        (stderr.trim() ? "\n[错误输出]\n" + stderr : "")).trim();
+      if (code) result += "\n[退出码 " + code + "]";
+      logComputerAction("run_command", "运行命令：" + command.slice(0, 160), !code);
+      finish((result || "（命令执行完了，没有输出）").slice(0, 8000));
+    });
   });
 }
 function toolListProcesses(args) {
@@ -6136,7 +6227,7 @@ async function postBrainJson(url, payloadObj, headers) {
     { "Content-Type": "application/json", "Content-Length": payload.length });
   let resp;
   try {
-    resp = await httpRequest("POST", url, allHeaders, payload, 120000);
+    resp = await httpRequest("POST", url, allHeaders, payload, MODEL_TIMEOUT_MS);
   } catch (e) {
     throw new LLMError(friendlyNetwork(e.message));
   }
@@ -6452,7 +6543,7 @@ function fallbackConfigs(cfg) {
 async function callLLM(cfg, messages, opts) {
   const primary = Object.assign({}, cfg, { model: resolveModelName(cfg.model || "") });
   if (!primary.api_key) primary.api_key = apiKeyFor(primary);
-  const chain = [primary].concat(fallbackConfigs(cfg));
+  const chain = [primary].concat(fallbackConfigs(cfg)).slice(0, MODEL_MAX_ATTEMPTS);
   let lastError = null;
   for (const attempt of chain) {
     checkCancel(attempt);
@@ -6508,8 +6599,10 @@ function httpStreamLines(urlStr, headers, bodyBuf, onLine, timeoutMs) {
       });
       res.on("error", reject);
     });
-    req.setTimeout(timeoutMs || 120000,
-      () => req.destroy(new Error("请求超时")));
+    req.setTimeout(timeoutMs || MODEL_STREAM_IDLE_MS,
+      () => req.destroy(new LLMError("模型超过 " +
+        Math.round((timeoutMs || MODEL_STREAM_IDLE_MS) / 1000) +
+        " 秒没新数据，像是卡住了，已停止等待。点发送重试，或换个模型。")));
     req.on("error", e => {
       if (e instanceof LLMError) reject(e);
       else reject(new LLMError(friendlyNetwork(e.message)));
@@ -6536,7 +6629,7 @@ async function iterSseJson(url, payloadObj, headers, onData, shouldCancel) {
     let data;
     try { data = JSON.parse(line); } catch (_) { return; }
     onData(data);
-  }, 120000);
+  }, MODEL_STREAM_IDLE_MS);
 }
 function createOpenAIStreamParser(onDelta) {
   const state = { contentParts: [], toolCalls: new Map(), usage: null,
@@ -6770,7 +6863,7 @@ async function callLLMStream(cfg, messages, onDelta) {
   const primary = Object.assign({}, cfg,
     { model: resolveModelName(cfg.model || "") });
   if (!primary.api_key) primary.api_key = apiKeyFor(primary);
-  const chain = [primary].concat(fallbackConfigs(cfg));
+  const chain = [primary].concat(fallbackConfigs(cfg)).slice(0, MODEL_MAX_ATTEMPTS);
   let lastError = null;
   for (const attempt of chain) {
     let emitted = false;
@@ -6829,16 +6922,65 @@ const RUNNING = new Map(); // session_id -> {cancelled} 停止按钮
 function cancelChat(sessionId) {
   sessionId = String(sessionId || "");
   let hit = false;
+  let runs = [];
   const run = RUNNING.get(sessionId);
-  if (run) { run.cancelled = true; hit = true; }
+  if (run) runs = [run];
+  else if (RUNNING.size) runs = Array.from(RUNNING.values());
+  const procs = [];
+  for (const r of runs) {
+    r.cancelled = true; hit = true;
+    for (const proc of (r.procs || [])) procs.push(proc);
+  }
   for (const [approvalId, state] of [...PENDING.entries()]) {
-    if (state.session_id === sessionId) {
+    if (!runs.length || state.session_id === sessionId ||
+        runs.includes(RUNNING.get(state.session_id))) {
       PENDING.delete(approvalId);
       PENDING_META.delete(approvalId);
       hit = true;
     }
   }
+  for (const proc of procs) killProcessTree(proc);
   return hit;
+}
+function cancelAllChats() { return cancelChat(""); }
+let _httpServer = null;
+function setHttpServer(server) {
+  _httpServer = server;
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(path.join(DATA_DIR, "gateway.pid"), String(process.pid));
+  } catch (_) {}
+}
+function stopAllWork() {
+  try { cancelAllChats(); } catch (_) {}
+  try {
+    for (const t of listSubagents(50)) {
+      if (["queued", "running", "cancelling"].includes(t.status)) cancelSubagent(t.id);
+    }
+  } catch (_) {}
+}
+function scheduleShutdown() {
+  if (!_httpServer && process.env.OLA_ALLOW_SHUTDOWN !== "1") return false;
+  setTimeout(() => { stopAllWork(); process.exit(0); }, 600);
+  return true;
+}
+function scheduleRestart() {
+  if (!_httpServer) return false;
+  const server = _httpServer;
+  setTimeout(() => {
+    stopAllWork();
+    try { server.close(); } catch (_) {}
+    process.env.OLA_NO_BROWSER = "1";
+    const argv = process.argv.slice(1);
+    if (argv.length < 2) argv.push("start");
+    try {
+      const child = spawn(process.execPath, argv,
+        { detached: true, stdio: "ignore", env: process.env });
+      child.unref();
+    } catch (_) {}
+    setTimeout(() => process.exit(0), 300);
+  }, 600);
+  return true;
 }
 function chatRunning(sessionId) { return RUNNING.has(String(sessionId || "")); }
 function pendingQuestions() {
@@ -6885,9 +7027,12 @@ function emitProgress(state, phase, label, tool) {
   if (!state.on_event) return;
   const started = (state._run && state._run.started_at) || Date.now() / 1000;
   const plan = state.plan || [];
+  const [maxSteps, budget] = budgetLimits(state);
   emitEvent(state, {
     type: "progress", phase, label, tool: tool || "",
-    step: state.step || 0, max_steps: MAX_STEPS,
+    session_id: state.session_id || "",
+    step: state.step || 0, max_steps: maxSteps,
+    budget_ms: Math.round(budget * 1000),
     tools_done: (state.tool_events || []).length,
     elapsed_ms: Math.round((Date.now() / 1000 - started) * 1000),
     plan: plan.map(i => Object.assign({}, i)),
@@ -6928,7 +7073,8 @@ function finalize(state, reply) {
     const tools = (state.tool_events || []).map(e => e.tool).filter(Boolean);
     if (task && (tools.length || task.length >= 8)) {
       recordExperience(task, reply, tools,
-        !String(reply).startsWith("我已经连续做了"));
+        !String(reply).startsWith("我已经连续做了") &&
+          !String(reply).startsWith("先暂停汇报"));
     }
   } catch (_) {}
   const cancelled = String(reply).startsWith("已停止");
@@ -6946,10 +7092,80 @@ function finalize(state, reply) {
 function stateCancelled(state) {
   return !!(state._run && state._run.cancelled);
 }
+
+// ---------- 工具循环治理 ----------
+const EXPLORE_CMD_RE = /(^|[;&|]\s*)(dir|ls|find|findstr|grep|cat|type|more|tree|get-childitem|get-content|select-string|get-item|test-path)\b/i;
+const CONFIG_HINT_RE = /config\.json|olaagent|appdata|\.olaagent/i;
+const CHANNEL_TASK_RE = /飞书|feishu|lark|telegram|discord|钉钉|dingtalk|企业微信|企微|wecom|whatsapp|微信|通道|channel/i;
+function isExploration(name, args) {
+  args = args || {};
+  if (name === "run_command") {
+    const cmd = String(args.command || "");
+    return EXPLORE_CMD_RE.test(cmd) || CONFIG_HINT_RE.test(cmd);
+  }
+  if (name === "list_files" || name === "search_files") return true;
+  if (name === "read_file") return CONFIG_HINT_RE.test(String(args.path || ""));
+  return false;
+}
+function budgetLimits(state) {
+  const cfg = state.cfg || {};
+  return [Math.max(1, parseInt(cfg.task_max_steps || MAX_STEPS, 10) || MAX_STEPS),
+    Math.max(1, parseFloat(cfg.task_budget_seconds || TASK_BUDGET_SECONDS) || TASK_BUDGET_SECONDS)];
+}
+function elapsedSeconds(state) {
+  const started = (state._run && state._run.started_at) || Date.now() / 1000;
+  return Math.max(0, Date.now() / 1000 - started);
+}
+function budgetExceeded(state) {
+  const [maxSteps, budget] = budgetLimits(state);
+  if ((state.step || 0) >= maxSteps) return "步数";
+  if (elapsedSeconds(state) > budget) return "时长";
+  return "";
+}
+function finalizeBudgetPause(state, reason) {
+  const [maxSteps, budget] = budgetLimits(state);
+  const tools = (state.tool_events || []).map(e => e.tool).filter(Boolean);
+  const reply = "先暂停汇报一下：这个任务已用 " + (state.step || 0) +
+    " 步（预算 " + maxSteps + " 步）、" + Math.floor(elapsedSeconds(state)) +
+    " 秒（预算 " + Math.floor(budget) + " 秒），" + reason +
+    "到上限了，我先停在这里不无限绕。进展：共调用工具 " + tools.length +
+    " 次（" + (tools.slice(-6).join("、") || "无") + "），最后一步是 " +
+    (tools[tools.length - 1] || "还没开始调用工具") +
+    "。你回复「继续」我就接着干，或告诉我换个做法；回复「停止」就结束。";
+  emitProgress(state, "budget_paused", "已达任务预算，暂停汇报");
+  return finalize(state, reply);
+}
+function governanceBlock(state, name, args) {
+  const explore = isExploration(name, args);
+  if (explore && CHANNEL_TASK_RE.test(state.task_text || "")) {
+    return "【效率治理】这是通道配置任务，禁止用 " + name +
+      " 翻文件/找 config。先调 channel_status 看状态，再用 configure_channel " +
+      "填凭证（飞书 channel=feishu_bot）。请立刻改用这两个专用工具。";
+  }
+  if (explore && (state.explore_streak || 0) >= EXPLORE_LIMIT) {
+    return "【效率治理】你已连续探索 " + state.explore_streak +
+      " 次，停下不要再绕。改用专用工具直接干，或向主人汇报卡在哪。";
+  }
+  const sig = name + ":" + JSON.stringify(args || {});
+  if (((state.tool_signatures || {})[sig] || 0) >= 3) {
+    return "【效率治理】工具 " + name + " 已用相同参数调用 3 次，不要原样重试。";
+  }
+  return "";
+}
+function governanceRecord(state, name, args) {
+  state.explore_streak = isExploration(name, args) ? (state.explore_streak || 0) + 1 : 0;
+  if (!state.tool_signatures) state.tool_signatures = {};
+  const sig = name + ":" + JSON.stringify(args || {});
+  state.tool_signatures[sig] = (state.tool_signatures[sig] || 0) + 1;
+}
 async function runLoop(state) {
   const cfg = state.cfg || effectiveConfig(state.agent_id);
   state.cfg = cfg;
   cfg._should_cancel = () => stateCancelled(state);
+  if (!state._run) state._run = { cancelled: false, started_at: Date.now() / 1000 };
+  if (!state._run.procs) state._run.procs = new Set();
+  cfg._register_proc = proc => state._run.procs.add(proc);
+  cfg._unregister_proc = proc => state._run.procs.delete(proc);
   while (true) {
     if (stateCancelled(state)) {
       return finalize(state, "已停止。需要我继续就再说一声。");
@@ -7015,9 +7231,28 @@ async function runLoop(state) {
         if (stateCancelled(state)) {
           return finalize(state, "已停止。需要我继续就再说一声。");
         }
+        const overBudget = budgetExceeded(state);
+        if (overBudget) return finalizeBudgetPause(state, overBudget);
+        const block = governanceBlock(state, name, args);
+        if (block) {
+          state.governance_blocks = (state.governance_blocks || 0) + 1;
+          if (planItem) planItem.status = "failed";
+          emitProgress(state, "tool", "效率治理：拦下绕远路的 " + name, name);
+          if (state.governance_blocks >= 3) return finalizeBudgetPause(state, "反复绕远路");
+          state.tool_events.push({ tool: name, summary: "效率治理拦下，未执行" });
+          emitEvent(state, { type: "tool", tool: name, summary: "效率治理拦下，未执行" });
+          state.messages.push({ role: "tool",
+            tool_call_id: tc.id || ("call_" + idx), content: block });
+          idx += 1;
+          continue;
+        }
+        governanceRecord(state, name, args);
         if (planItem) planItem.status = "active";
         emitProgress(state, "tool", "调用工具 " + name, name);
         const result = await executeTool(name, args, cfg);
+        if (stateCancelled(state)) {
+          return finalize(state, "已停止。需要我继续就再说一声。");
+        }
         if (planItem) planItem.status = "done";
         emitProgress(state, "tool", "工具 " + name + " 已完成", name);
         state.tool_events.push({ tool: name, summary: result.slice(0, 200) });
@@ -7030,9 +7265,8 @@ async function runLoop(state) {
       state.pending_index = 0;
       continue;
     }
-    if (state.step >= MAX_STEPS) {
-      return finalize(state, "我已经连续做了 " + MAX_STEPS + " 步，先停在这里。你看看结果，需要我继续就再说一声。");
-    }
+    const over = budgetExceeded(state);
+    if (over) return finalizeBudgetPause(state, over);
     state.step += 1;
     emitProgress(state, "waiting_model",
       "思考中，等待模型回复（第 " + state.step + " 步）");
@@ -7088,6 +7322,23 @@ async function startChat(sessionId, userText, image, options) {
     options.thinking_override || options.thinking);
   if (!sessionId) sessionId = crypto.randomBytes(6).toString("hex");
   const history = sessionHistory(sessionId);
+  const slash = String(userText || "").trim().toLowerCase();
+  if (slash === "/stop" || slash === "/cancel") {
+    const hit = cancelChat(sessionId);
+    const reply = hit ? "已停止当前任务。可以发新消息了。"
+      : "现在没有正在运行的任务，不用停。可以直接发新消息。";
+    saveSessionMessage(sessionId, "user", userText, agentId, channel);
+    saveSessionMessage(sessionId, "assistant", reply, agentId, channel);
+    return { status: "done", session_id: sessionId, reply, tool_events: [] };
+  }
+  if (slash === "/restart" || slash === "/reboot") {
+    saveSessionMessage(sessionId, "user", userText, agentId, channel);
+    let reply = "正在重启 ola 服务，几秒后刷新页面就能继续。" +
+      "如果没回来，在终端运行 olaagent gateway start。";
+    if (!scheduleRestart()) reply = "重启没能自动完成。请在终端运行 olaagent restart 手动重启服务。";
+    saveSessionMessage(sessionId, "assistant", reply, agentId, channel);
+    return { status: "done", session_id: sessionId, reply, tool_events: [] };
+  }
   saveSessionMessage(sessionId, "user", userText, agentId, channel);
   try {
     if (userText && detectCorrection(userText)) recordLesson(userText);
@@ -7120,7 +7371,7 @@ async function startChat(sessionId, userText, image, options) {
   } catch (_) {}
   const messages = [{ role: "system", content: systemPrompt }]
     .concat(history).concat([userMsg]);
-  const run = { cancelled: false, started_at: Date.now() / 1000 };
+  const run = { cancelled: false, started_at: Date.now() / 1000, procs: new Set() };
   RUNNING.set(sessionId, run);
   const initialState = {
     _run: run, plan: [],
@@ -7157,6 +7408,7 @@ async function resolveApproval(approvalId, approved, onEvent, scope) {
   const planItems = state._plan_items || [];
   const planItem = idx < planItems.length ? planItems[idx] : null;
   if (approved) {
+    governanceRecord(state, toolName, args);
     if (planItem) planItem.status = "active";
     emitProgress(state, "tool", "调用工具 " + toolName, toolName);
     if (scope === "always" && toolName === "run_command" && args.command) {
@@ -7549,6 +7801,7 @@ async function cmdSetup() {
   const themeIdx = await choose("\n第 10 步：选客户端主题",
     ["浅色（推荐）", "深色", "跟随系统"], 1);
   cfg.theme = ["light", "dark", "system"][themeIdx];
+  cfg.theme_migrated = true;
   const hotkey = await ask("  桌面全局快捷键（回车用 " +
     (cfg.desktop_hotkey || "Alt+Space") + "）：");
   if (hotkey) cfg.desktop_hotkey = hotkey;
@@ -7609,7 +7862,7 @@ async function cmdSetup() {
   console.log("    预设：" + heavyLabel + "，搜索 " +
     (cfg.search_provider || "duckduckgo") + "，thinking " +
     (cfg.thinking || "auto"));
-  console.log("    客户端：主题 " + (cfg.theme || "light") + "，快捷键 " +
+  console.log("    客户端：主题 " + (cfg.theme || "dark") + "，快捷键 " +
     (cfg.desktop_hotkey || "Alt+Space") + "，开机自启 " +
     (cfg.desktop_autostart ? "开" : "关"));
   console.log("    标志：白底黑图，小女孩面对笔记本电脑");
@@ -7720,7 +7973,7 @@ function printConfig(cfg) {
     "（full 全盘 / home 用户目录 / sandbox 仅 workspace）");
   console.log("  command_confirm = " + (cfg.command_confirm || "dangerous") +
     "（dangerous 危险才问 / always 每次问 / never 不问）");
-  console.log("  theme           = " + (cfg.theme || "light"));
+  console.log("  theme           = " + (cfg.theme || "dark"));
   console.log("  desktop_hotkey  = " + (cfg.desktop_hotkey || "Alt+Space"));
   console.log("  desktop_autostart = " + !!cfg.desktop_autostart);
   console.log("  close_to_tray   = " + (cfg.close_to_tray !== false));
@@ -7807,6 +8060,7 @@ function cmdConfig(args) {
         cfg[key] = value;
         if (key === "file_access" || key === "command_confirm")
           cfg.freedom_migrated = true;
+        if (key === "theme") cfg.theme_migrated = true;
       }
       if (key === "provider") {
         const prov = providerById(value);
@@ -9602,8 +9856,11 @@ function serve() {
         if (["always", "dangerous", "never"].includes(body.command_confirm)) {
           c.command_confirm = body.command_confirm;
         }
+        if (["light", "dark", "system"].includes(body.theme)) {
+          c.theme = body.theme; c.theme_migrated = true;
+        }
         for (const key of ["tts_provider", "stt_base_url", "stt_model",
-            "theme", "language", "desktop_hotkey", "telegram_bot_token",
+            "language", "desktop_hotkey", "telegram_bot_token",
             "discord_bot_token", "discord_webhook", "wecom_webhook",
             "dingtalk_webhook", "dingtalk_secret",
             "feishu_verification_token", "feishu_encrypt_key",
@@ -9819,6 +10076,21 @@ function serve() {
             : "没有正在运行的对话" });
       });
     } else if (req.method === "POST" &&
+        (p === "/api/agent/shutdown" || p === "/api/agent/restart")) {
+      readBody(() => {
+        if (p.endsWith("shutdown")) {
+          const ok = scheduleShutdown();
+          sendJson(res, { ok, action: "shutdown",
+            message: ok ? "Agent 正在关闭。重新开启：终端运行 olaagent gateway start，或双击「启动」。"
+              : "关闭失败：服务不在运行状态。" });
+        } else {
+          const ok = scheduleRestart();
+          sendJson(res, { ok, action: "restart",
+            message: ok ? "Agent 正在重启，几秒后自动回来。"
+              : "重启失败：请在终端运行 olaagent restart。" });
+        }
+      });
+    } else if (req.method === "POST" &&
         (p === "/api/chat/stream" || p === "/api/approve/stream")) {
       readBody(async body => {
         res.writeHead(200, {
@@ -9927,6 +10199,7 @@ function serve() {
     }
   });
   const url = "http://127.0.0.1:" + PORT;
+  setHttpServer(server);
   server.listen(PORT, HOST, () => {
     console.log("=".repeat(46));
     console.log("  " + cfg.name + " 已经醒了");
@@ -10343,7 +10616,7 @@ const TOP_COMMANDS = [
   "onboard", "setup", "install", "configure", "config", "doctor", "update",
   "backup", "reset", "uninstall", "migrate", "tui", "chat", "terminal",
   "agent", "resume", "message", "dashboard", "attach", "gateway", "daemon",
-  "start", "status", "health", "logs", "system", "triage", "channels",
+  "start", "stop", "restart", "status", "health", "logs", "system", "triage", "channels",
   "pairing", "devices", "qr", "nodes", "node", "directory", "models",
   "agents", "memory", "sessions", "infer", "cron", "automations", "hooks",
   "webhooks", "skills", "plugins", "mcp", "security", "approvals",
@@ -10583,25 +10856,64 @@ function versionGt(a, b) {
   for (let i = 0; i < 4; i++) { if (a[i] !== b[i]) return a[i] > b[i]; }
   return false;
 }
-async function checkUpdate() {
-  const raw = (process.env.OLA_UPDATE_RAW ||
-    "https://raw.githubusercontent.com/aolizhangguan-boop/olaagent/main").replace(/\/+$/, "");
+const RAW_MIRRORS = [
+  "https://raw.githubusercontent.com/aolizhangguan-boop/olaagent/main",
+  "https://gh-proxy.com/https://raw.githubusercontent.com/aolizhangguan-boop/olaagent/main",
+  "https://cdn.jsdelivr.net/gh/aolizhangguan-boop/olaagent@main",
+];
+const ZIP_MIRRORS = [
+  "https://codeload.github.com/aolizhangguan-boop/olaagent/zip/refs/heads/main",
+  "https://gh-proxy.com/https://codeload.github.com/aolizhangguan-boop/olaagent/zip/refs/heads/main",
+  "https://gh-proxy.com/https://github.com/aolizhangguan-boop/olaagent/archive/refs/heads/main.zip",
+];
+const MANUAL_UPDATE_HINT = "手动更新办法：PowerShell 运行 " +
+  "irm https://gh-proxy.com/https://raw.githubusercontent.com/" +
+  "aolizhangguan-boop/olaagent/main/install.ps1 | iex" +
+  "（国内镜像一行安装，配置/记忆保留）。";
+function sourceLabel(url) {
+  if (url.includes("gh-proxy")) return "国内镜像 gh-proxy";
+  if (url.includes("jsdelivr")) return "国内镜像 jsDelivr";
+  return "GitHub 官方";
+}
+async function fetchMirrored(pathname, onProgress, attempts) {
+  const bases = process.env.OLA_UPDATE_RAW
+    ? [process.env.OLA_UPDATE_RAW.replace(/\/+$/, "")] : RAW_MIRRORS;
+  let lastError = null;
+  for (const base of bases) {
+    for (let attempt = 1; attempt <= (attempts || 2); attempt++) {
+      if (onProgress) onProgress("正在连接" + sourceLabel(base) +
+        "检查版本（第 " + attempt + " 次）…");
+      try {
+        const resp = await httpRequest("GET", base + pathname,
+          { "User-Agent": "olaagent-updater" }, null, 8000);
+        if (resp.status < 200 || resp.status >= 300) throw new Error("HTTP " + resp.status);
+        return [resp.body.toString("utf8"), base];
+      } catch (e) {
+        lastError = e;
+        if (onProgress) onProgress(sourceLabel(base) + "没连上（" +
+          e.message + "），换下一个源…");
+      }
+    }
+  }
+  throw lastError || new Error("更新源全部不可用");
+}
+async function checkUpdate(onProgress) {
   const result = { current: VERSION, latest: "", has_update: false, notes: "", error: "" };
+  if (onProgress) onProgress("正在检查新版本（当前 v" + VERSION + "）…");
   try {
-    const resp = await httpRequest("GET", raw + "/olaagent/VERSION",
-      { "User-Agent": "olaagent-updater" }, null, 15000);
-    if (resp.status < 200 || resp.status >= 300) throw new Error("HTTP " + resp.status);
-    result.latest = resp.body.toString("utf8").trim();
+    const [text, base] = await fetchMirrored("/olaagent/VERSION", onProgress);
+    result.latest = text.trim();
+    result.source = sourceLabel(base);
   } catch (e) {
-    result.error = friendlyNetwork(e.message, "更新服务器（GitHub）");
+    result.error = friendlyNetwork(e.message,
+      "更新服务器（GitHub 与国内镜像都试了）") + " " + MANUAL_UPDATE_HINT;
     return result;
   }
   result.has_update = versionGt(parseVersion(result.latest), parseVersion(VERSION));
   if (result.has_update) {
     try {
-      const resp = await httpRequest("GET", raw + "/olaagent/CHANGELOG.md",
-        { "User-Agent": "olaagent-updater" }, null, 15000);
-      const lines = resp.body.toString("utf8").split("\n");
+      const [changelog] = await fetchMirrored("/olaagent/CHANGELOG.md", null, 1);
+      const lines = changelog.split("\n");
       const section = [];
       let started = false;
       for (const line of lines) {
@@ -10613,17 +10925,35 @@ async function checkUpdate() {
   }
   return result;
 }
-async function applyUpdate(dryRun) {
-  const url = process.env.OLA_UPDATE_ZIP ||
-    "https://codeload.github.com/aolizhangguan-boop/olaagent/zip/refs/heads/main";
-  let blob;
-  try {
-    const resp = await httpRequest("GET", url,
-      { "User-Agent": "olaagent-updater" }, null, 120000);
-    if (resp.status < 200 || resp.status >= 300) throw new Error("HTTP " + resp.status);
-    blob = resp.body;
-  } catch (e) {
-    return [false, friendlyNetwork(e.message, "更新服务器（GitHub）"), {}];
+async function applyUpdate(dryRun, onProgress) {
+  const urls = process.env.OLA_UPDATE_ZIP
+    ? [process.env.OLA_UPDATE_ZIP] : ZIP_MIRRORS;
+  let blob = null, lastError = null;
+  const deadline = Date.now() + 240000;
+  for (const url of urls) {
+    for (let attempt = 1; attempt <= 2 && !blob; attempt++) {
+      if (Date.now() > deadline) break;
+      if (onProgress) onProgress("正在从" + sourceLabel(url) +
+        "下载更新包（第 " + attempt + " 次）…");
+      try {
+        const resp = await httpRequest("GET", url,
+          { "User-Agent": "olaagent-updater" }, null, 30000);
+        if (resp.status < 200 || resp.status >= 300) throw new Error("HTTP " + resp.status);
+        blob = resp.body;
+        if (onProgress) onProgress("下载完成：" +
+          (blob.length / 1048576).toFixed(1) + " MB（" + sourceLabel(url) +
+          "），正在解压校验…");
+      } catch (e) {
+        lastError = e;
+        if (onProgress) onProgress(sourceLabel(url) + "下载失败（" +
+          e.message + "），换下一个源…");
+      }
+    }
+    if (blob) break;
+  }
+  if (!blob) {
+    return [false, friendlyNetwork(lastError && lastError.message,
+      "更新服务器（GitHub 与国内镜像都试了）") + " " + MANUAL_UPDATE_HINT, {}];
   }
   const tmpZip = path.join(DATA_DIR, "update-download.zip");
   ensureDirs();
@@ -10667,6 +10997,7 @@ async function applyUpdate(dryRun) {
     }
   }
   let written = 0;
+  if (onProgress) onProgress("正在安装：共 " + update.length + " 个程序文件…");
   for (const u of update) {
     fs.mkdirSync(path.dirname(u.target), { recursive: true });
     fs.writeFileSync(u.target, u.data);
@@ -10691,20 +11022,21 @@ async function cmdUpdateFull(args) {
   if (pos[0] === "status") {
     console.log("当前版本：olaagent v" + VERSION);
     console.log("版本通道：" + versionChannelLabel(cfg.version_channel || "stable"));
-    console.log("更新源：GitHub 仓库 aolizhangguan-boop/olaagent");
-    const info = await checkUpdate();
+    console.log("更新源：GitHub 仓库 aolizhangguan-boop/olaagent（不通自动切国内镜像）");
+    const info = await checkUpdate(m => console.log(m));
     if (info.error) { console.log(info.error); return 1; }
     console.log("最新版本：v" + info.latest +
       (info.has_update ? "（有新版，运行 olaagent update 一键更新）" : "（已是最新）"));
     return 0;
   }
-  const info = await checkUpdate();
+  console.log("正在检查更新…");
+  const info = await checkUpdate(m => console.log(m));
   if (info.error) { console.log(info.error); return 1; }
   console.log("当前 v" + info.current + "，最新 v" + info.latest + "。");
   if (!info.has_update) { console.log("已经是最新版，不用更新。"); return 0; }
   if (info.notes) console.log("新版说明：\n" + info.notes);
   if (opts["dry-run"]) {
-    const [ok, msg, detail] = await applyUpdate(true);
+    const [ok, msg, detail] = await applyUpdate(true, m => console.log(m));
     console.log(msg);
     for (const sample of detail.sample || []) console.log("  将覆盖：" + sample);
     if ((detail.preserved || []).length) {
@@ -10720,7 +11052,7 @@ async function cmdUpdateFull(args) {
       return 0;
     }
   }
-  const [ok, msg] = await applyUpdate(false);
+  const [ok, msg] = await applyUpdate(false, m => console.log(m));
   console.log(msg);
   return ok ? 0 : 1;
 }
@@ -13772,6 +14104,8 @@ async function dispatchExtra(args) {
     case "message": return cmdMessage(rest);
     case "attach": return cmdAttach();
     case "gateway": case "daemon": return cmdGatewayFull(rest);
+    case "stop": return cmdGatewayFull(["stop"]);
+    case "restart": return cmdGatewayFull(["restart"]);
     case "status": return cmdStatusFull(rest);
     case "health": return cmdHealth();
     case "logs": return cmdLogsFull(rest);
@@ -13841,7 +14175,8 @@ const HELP_TEXT = [
   "  resume / message send|list / attach",
   "",
   "服务：",
-  "  gateway start 后台启动 / gateway stop 停止 / gateway status 状态 / gateway restart 重启",
+    "  gateway start 后台启动 / gateway stop 停止 / gateway status 状态 / gateway restart 重启",
+  "  stop 关闭 Agent 服务 / restart 重启 Agent 服务",
   "  gateway run|install|uninstall|health|probe|call|discover|auth-token|usage-cost",
   "  daemon（gateway 别名）/ start（前台启动）",
   "  status [--all|--deep|--usage|--json] / health",
@@ -13940,7 +14275,9 @@ module.exports = {
   machineIdentity, encryptSecret, decryptSecret, isEncryptedSecret, isLegacySecret,
   normalizeChannelId, normalizeChannels, CHANNEL_ALIASES,
   configureChannel, validateChannelFields, maskedChannelSummary,
-  modelAdvice, validateToolArgs, cancelChat, chatRunning,
+  modelAdvice, validateToolArgs, cancelChat, cancelAllChats, chatRunning,
+  governanceBlock, governanceRecord, isExploration, budgetExceeded,
+  killProcessTree, scheduleShutdown, scheduleRestart, checkUpdate, applyUpdate,
   relevantLessonsText, LLMCancelled,
   encryptedConfigCopy, configSecretStatus,
   TOOL_POLICY_VALUES, loadToolPolicy, saveToolPolicy, toolPolicyFor,

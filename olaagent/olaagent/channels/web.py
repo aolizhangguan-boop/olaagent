@@ -815,7 +815,10 @@ class Handler(BaseHTTPRequestHandler):
                 cfg["freedom_migrated"] = True  # 用户主动选择，不被迁移覆盖
             if body.get("command_confirm") in ("always", "dangerous", "never"):
                 cfg["command_confirm"] = body["command_confirm"]
-            for key in ("tts_provider", "stt_base_url", "stt_model", "theme", "language",
+            if body.get("theme") in ("light", "dark", "system"):
+                cfg["theme"] = body["theme"]
+                cfg["theme_migrated"] = True  # 用户手动选择，迁移不再覆盖
+            for key in ("tts_provider", "stt_base_url", "stt_model", "language",
                         "desktop_hotkey", "telegram_bot_token",
                         "discord_bot_token", "discord_webhook",
                         "wecom_webhook", "dingtalk_webhook",
@@ -979,6 +982,23 @@ class Handler(BaseHTTPRequestHandler):
                             "subagents_cancelled": sub_cancelled,
                             "message": "已停止" if cancelled or sub_cancelled
                             else "没有正在运行的对话"})
+        elif path in ("/api/agent/shutdown", "/api/agent/restart"):
+            from ..core.service_control import (schedule_restart,
+                                                schedule_shutdown)
+            if path.endswith("shutdown"):
+                ok = schedule_shutdown()
+                self.send_json({"ok": ok, "action": "shutdown",
+                                "message": "Agent 正在关闭。重新开启："
+                                           "终端运行 olaagent gateway start，"
+                                           "或双击「启动」。" if ok else
+                                           "关闭失败：服务不在运行状态。"})
+            else:
+                ok = schedule_restart()
+                self.send_json({"ok": ok, "action": "restart",
+                                "message": "Agent 正在重启，几秒后自动回来。"
+                                           if ok else
+                                           "重启失败：请在终端运行 "
+                                           "olaagent restart。"})
         elif path in ("/api/chat/stream", "/api/approve/stream"):
             self._stream_chat(path, body)
         elif path == "/api/update/apply":
@@ -1150,6 +1170,11 @@ def serve():
     except Exception:
         pass
     server = ThreadingHTTPServer((HOST, PORT), Handler)
+    try:
+        from ..core.service_control import set_server
+        set_server(server)
+    except Exception:
+        pass
     url = "http://127.0.0.1:%d" % PORT
     print("=" * 46)
     print("  %s 已经醒了" % cfg["name"])

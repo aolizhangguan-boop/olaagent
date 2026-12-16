@@ -71,6 +71,7 @@ function log(level, message) {
 // ---------------- 桌面设置（userData/desktop-settings.json） ----------------
 const DEFAULT_SETTINGS = {
   theme: "dark", // system | light | dark（默认黑客黑）
+  themeMigrated: false, // 旧浅色偏好只迁一次切黑客黑
   autostart: false,
   hotkey: "Alt+Space",
   closeToTray: true,
@@ -87,9 +88,15 @@ function loadSettings() {
     const raw = JSON.parse(fs.readFileSync(settingsFile(), "utf8"));
     if (raw && typeof raw === "object") {
       settings = Object.assign({}, DEFAULT_SETTINGS, raw);
+      // 主题迁移（只跑一次）：旧桌面浅色/system 压过黑客黑默认，
+      // 更新后还是白色。无 themeMigrated 标记切 dark；手动切置标记。
+      if (!raw.themeMigrated) {
+        settings.theme = "dark"; settings.themeMigrated = true;
+        saveSettings();
+      }
     }
   } catch (_) { /* 第一次打开，用默认 */ }
-  if (!["system", "light", "dark"].includes(settings.theme)) settings.theme = "system";
+  if (!["system", "light", "dark"].includes(settings.theme)) settings.theme = "dark";
   settings.autostart = settings.autostart === true;
   settings.closeToTray = settings.closeToTray !== false;
   if (typeof settings.hotkey !== "string") settings.hotkey = DEFAULT_SETTINGS.hotkey;
@@ -783,6 +790,7 @@ function setSettings(partial) {
     const theme = input.theme === "auto" ? "system" : input.theme;
     if (["system", "light", "dark"].includes(theme)) {
       settings.theme = theme;
+      settings.themeMigrated = true; // 手动选择，迁移不再覆盖
       applyTheme();
     } else {
       errors.push("主题只能是 system（跟随系统）、light（浅色）或 dark（深色）。");

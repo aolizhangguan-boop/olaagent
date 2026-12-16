@@ -1,6 +1,6 @@
 # olaagent 发布渠道清单
 
-版本 12.16.0.9，仓库 <https://github.com/aolizhangguan-boop/olaagent>，新版 logo（白底黑图小女孩面对笔记本），
+版本 12.16.0.10，仓库 <https://github.com/aolizhangguan-boop/olaagent>，新版 logo（白底黑图小女孩面对笔记本），
 Python 3.8+ / Node.js 16+ 双运行时二选一。
 
 > **诚实标注：本目录所有渠道都还没有正式发布。**
@@ -11,28 +11,28 @@ Python 3.8+ / Node.js 16+ 双运行时二选一。
 
 ## 发布产物命名约定（各渠道共用，先定死再发）
 
-先在 GitHub 打 tag `v12.16.0.9` 并建 Release，上传以下产物，文件名不要改
+先在 GitHub 打 tag `v12.16.0.10` 并建 Release，上传以下产物，文件名不要改
 （winget / Scoop 的 URL 和 desktop 打包配置的 `artifactName` 都按这个名字写的）：
 
 | 产物 | 来源 | 谁在用 |
 |---|---|---|
-| `olaagent-12.16.0.9-portable.exe` | `desktop/` 里 `npm run dist:win` 的 portable 产物 | winget |
-| `olaagent-12.16.0.9-setup.exe` | 同上，NSIS 安装包 | Release 页手动下载 |
-| `olaagent-12.16.0.9.zip` | 仓库源码 zip，**zip 根目录直接含** `bin/`、`node/`、`olaagent/`（不要再套一层文件夹） | Scoop |
-| `v12.16.0.9.tar.gz` | GitHub 按 tag 自动生成的源码 tarball，不用手动传 | Homebrew |
+| `olaagent-12.16.0.10-portable.exe` | `desktop/` 里 `npm run dist:win` 的 portable 产物 | winget |
+| `olaagent-12.16.0.10-setup.exe` | 同上，NSIS 安装包 | Release 页手动下载 |
+| `olaagent-12.16.0.10.zip` | 仓库源码 zip，**zip 根目录直接含** `bin/`、`node/`、`olaagent/`（不要再套一层文件夹） | Scoop |
+| `v12.16.0.10.tar.gz` | GitHub 按 tag 自动生成的源码 tarball，不用手动传 | Homebrew |
 
 算 SHA256：
 
 ```powershell
 # Windows PowerShell
-Get-FileHash .\olaagent-12.16.0.9-portable.exe -Algorithm SHA256
-Get-FileHash .\olaagent-12.16.0.9.zip -Algorithm SHA256
+Get-FileHash .\olaagent-12.16.0.10-portable.exe -Algorithm SHA256
+Get-FileHash .\olaagent-12.16.0.10.zip -Algorithm SHA256
 ```
 
 ```bash
 # macOS / Linux
-shasum -a 256 olaagent-12.16.0.9.zip
-curl -fsSL https://github.com/aolizhangguan-boop/olaagent/archive/refs/tags/v12.16.0.9.tar.gz | shasum -a 256
+shasum -a 256 olaagent-12.16.0.10.zip
+curl -fsSL https://github.com/aolizhangguan-boop/olaagent/archive/refs/tags/v12.16.0.10.tar.gz | shasum -a 256
 ```
 
 ## 1. winget（Windows）
@@ -42,7 +42,7 @@ curl -fsSL https://github.com/aolizhangguan-boop/olaagent/archive/refs/tags/v12.
 
 发布步骤：
 
-1. Release 上传 `olaagent-12.16.0.9-portable.exe` 后，算 SHA256，
+1. Release 上传 `olaagent-12.16.0.10-portable.exe` 后，算 SHA256，
    替换 yaml 里全零的 `InstallerSha256`。
 2. 本地验证：`winget validate --manifest packaging\winget`，
    再 `winget install --manifest packaging\winget` 实装一次，
@@ -58,7 +58,7 @@ curl -fsSL https://github.com/aolizhangguan-boop/olaagent/archive/refs/tags/v12.
 
 文件：`packaging/scoop/olaagent.json`
 
-- `url` 指向 Release 的 `olaagent-12.16.0.9.zip`，`hash` 为全零占位，发布时替换。
+- `url` 指向 Release 的 `olaagent-12.16.0.10.zip`，`hash` 为全零占位，发布时替换。
 - zip 里没有现成 exe：`installer.script` 在安装时生成 `olaagent.cmd` 包装脚本
   （优先 Python 跑 `olaagent\agent.py`，没有再用 Node 跑 `bin\olaagent.js`，
   都没有则提示安装；提示语用英文 ASCII，避免 .cmd 文件编码乱码），
@@ -69,7 +69,7 @@ curl -fsSL https://github.com/aolizhangguan-boop/olaagent/archive/refs/tags/v12.
 
 发布步骤：
 
-1. Release 上传符合上表结构的 `olaagent-12.16.0.9.zip`，算 SHA256 替换 `hash`。
+1. Release 上传符合上表结构的 `olaagent-12.16.0.10.zip`，算 SHA256 替换 `hash`。
 2. 建一个 Scoop bucket 仓库（例如 `aolizhangguan-boop/scoop-bucket`），
    把 `olaagent.json` 放到 bucket 仓库的 `bucket/` 目录下推送。
 3. 实测：`scoop bucket add olaagent https://github.com/aolizhangguan-boop/scoop-bucket`，
@@ -80,7 +80,7 @@ curl -fsSL https://github.com/aolizhangguan-boop/olaagent/archive/refs/tags/v12.
 
 文件：`packaging/homebrew/olaagent.rb`
 
-- `url` 是 tag `v12.16.0.9` 的 GitHub tarball，`sha256` 为全零占位，发布时替换。
+- `url` 是 tag `v12.16.0.10` 的 GitHub tarball，`sha256` 为全零占位，发布时替换。
 - 运行时二选一：Homebrew 的 `depends_on` 表达不了「或」，formula 默认选
   `python@3.12`，包装脚本用它跑 `olaagent/agent.py`；改走 Node 的改法写在
   formula 文件头注释里。两个运行时共用同一份配置和记忆。
@@ -88,7 +88,7 @@ curl -fsSL https://github.com/aolizhangguan-boop/olaagent/archive/refs/tags/v12.
 
 发布步骤：
 
-1. 打 tag `v12.16.0.9` 并推送，下载 tarball 算 SHA256 替换 formula 里的全零值。
+1. 打 tag `v12.16.0.10` 并推送，下载 tarball 算 SHA256 替换 formula 里的全零值。
 2. 建 tap 仓库（Homebrew 约定仓库名以 `homebrew-` 开头，
    例如 `aolizhangguan-boop/homebrew-olaagent`），
    把 `olaagent.rb` 放到 tap 仓库的 `Formula/` 目录下推送。
@@ -152,7 +152,7 @@ docker compose up -d
 |---|---|---|
 | `packaging/winget/aolizhangguan-boop.olaagent.yaml` | `InstallerSha256` 全零；`InstallerUrl` 指向未发布的 Release | 上传 portable exe 后 `Get-FileHash` 算真实值 |
 | `packaging/scoop/olaagent.json` | `hash` 全零；`url` 指向未发布的 Release zip | 上传 zip 后算 SHA256 替换 |
-| `packaging/homebrew/olaagent.rb` | `sha256` 全零；`url` 指向未打的 `v12.16.0.9` tag | 打 tag 后下载 tarball 算 SHA256 替换 |
+| `packaging/homebrew/olaagent.rb` | `sha256` 全零；`url` 指向未打的 `v12.16.0.10` tag | 打 tag 后下载 tarball 算 SHA256 替换 |
 | `Dockerfile` / `docker-compose.yml` | 无 | 程序已支持 `OLA_HOST`，构建前确认无私人 config.json |
 | Scoop bucket / Homebrew tap 仓库名 | 本文件里是示例名 | 实际建仓后同步改安装命令文案 |
 

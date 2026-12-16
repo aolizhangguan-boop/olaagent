@@ -3,13 +3,15 @@
 运行电脑命令前在这里暂停，等你在窗口弹窗或终端 y/n 确认。
 """
 import json
+import re
 import time
 import uuid
 
 from ..memory.store import build_system_prompt
 from ..tools.registry import execute_tool, validate_tool_args
 from .brain import LLMCancelled, LLMError, call_llm, call_llm_stream
-from .config import LOCK, MAX_STEPS, load_config, provider_by_id, tool_decision
+from .config import (EXPLORE_LIMIT, LOCK, MAX_STEPS, TASK_BUDGET_SECONDS,
+                     load_config, provider_by_id, tool_decision)
 from .sessions import save_session_message, session_history
 
 PENDING = {}  # approval_id -> 正在等命令确认的循环状态
@@ -18,21 +20,42 @@ RUNNING = {}  # session_id -> {"cancelled": bool} 正在运行的对话（停止
 
 
 def cancel_chat(session_id):
-    """停止按钮后端：标记取消，模型流/工具循环在最近检查点立即停下。
-    同时清掉该会话待批准的动作。返回是否真有运行中的对话被取消。"""
+    """停止按钮后端：标记取消 + 立刻杀掉正在执行的命令进程树。
+    session_id 对不上时兜底取消全部运行中对话（单人使用，点停止就是要停；
+    旧版新会话前端还不知道服务端 session_id，取消请求打空导致停不下来）。"""
     session_id = str(session_id or "")
+    procs = []
     hit = False
     with LOCK:
+        runs = []
         run = RUNNING.get(session_id)
         if run is not None:
-            run["cancelled"] = True
+            runs = [run]
+        elif RUNNING:
+            runs = list(RUNNING.values())
+        for r in runs:
+            r["cancelled"] = True
+            procs.extend(list(r.get("procs") or []))
             hit = True
         for approval_id in [k for k, v in PENDING.items()
-                            if v.get("session_id") == session_id]:
+                            if not runs or v.get("session_id") == session_id
+                            or RUNNING.get(v.get("session_id")) in runs]:
             PENDING.pop(approval_id, None)
             PENDING_META.pop(approval_id, None)
             hit = True
+    if procs:
+        try:
+            from ..tools.command import kill_process_tree
+            for proc in procs:
+                kill_process_tree(proc)
+        except Exception:
+            pass
     return hit
+
+
+def cancel_all_chats():
+    """关闭/重启 Agent 前：停掉全部运行中对话与命令进程。"""
+    return cancel_chat("")
 
 
 def chat_running(session_id):
@@ -115,7 +138,8 @@ def finalize(state, reply):
                  if e.get("tool")]
         if task and (tools or len(task) >= 8):
             record_experience(task, reply, tools,
-                              success=not str(reply).startswith("我已经连续做了"))
+                              success=not str(reply).startswith(
+                                  ("我已经连续做了", "先暂停汇报")))
     except Exception:
         pass
     cancelled = str(reply).startswith("已停止")
@@ -150,10 +174,12 @@ def emit_progress(state, phase, label, tool=None):
     plan = state.get("plan") or []
     done_count = sum(1 for i in plan if i["status"] in ("done", "failed"))
     try:
+        max_steps, budget = _budget_limits(state)
         state["on_event"]({
             "type": "progress", "phase": phase, "label": label,
+            "session_id": state.get("session_id", ""),
             "tool": tool or "", "step": state.get("step", 0),
-            "max_steps": MAX_STEPS,
+            "max_steps": max_steps, "budget_ms": int(budget * 1000),
             "tools_done": len(state.get("tool_events") or []),
             "elapsed_ms": int((time.time() - started) * 1000),
             "plan": [dict(i) for i in plan],
@@ -199,11 +225,123 @@ def _finalize_cancelled(state):
     return finalize(state, "已停止。需要我继续就再说一声。")
 
 
+
+# ---------- 工具循环治理：防绕远路 / 防无限探索 ----------
+_EXPLORE_CMD = re.compile(
+    r"(^|[;&|]\s*)(dir|ls|find|findstr|grep|cat|type|more|tree|"
+    r"get-childitem|get-content|select-string|get-item|test-path)\b", re.I)
+_CONFIG_HINT = re.compile(r"config\.json|olaagent|appdata|\.olaagent", re.I)
+_CHANNEL_TASK = re.compile(
+    r"飞书|feishu|lark|telegram|discord|钉钉|dingtalk|企业微信|企微|wecom|"
+    r"whatsapp|微信|通道|channel", re.I)
+
+
+def _is_exploration(name, args):
+    """探索类调用：翻文件找东西（dir/findstr/读 config/列目录/搜文件）。"""
+    args = args or {}
+    if name == "run_command":
+        cmd = str(args.get("command") or "")
+        return bool(_EXPLORE_CMD.search(cmd) or _CONFIG_HINT.search(cmd))
+    if name in ("list_files", "search_files"):
+        return True
+    if name == "read_file":
+        return bool(_CONFIG_HINT.search(str(args.get("path") or "")))
+    return False
+
+
+def _is_channel_task(state):
+    return bool(_CHANNEL_TASK.search(state.get("task_text") or ""))
+
+
+def _budget_limits(state):
+    cfg = state.get("cfg") or {}
+    try:
+        max_steps = int(cfg.get("task_max_steps") or MAX_STEPS)
+    except Exception:
+        max_steps = MAX_STEPS
+    try:
+        budget = float(cfg.get("task_budget_seconds") or TASK_BUDGET_SECONDS)
+    except Exception:
+        budget = TASK_BUDGET_SECONDS
+    return max(1, max_steps), max(1.0, budget)
+
+
+def _elapsed_seconds(state):
+    run = state.get("_run") or {}
+    started = run.get("started_at") or time.time()
+    return max(0.0, time.time() - started)
+
+
+def _budget_exceeded(state):
+    max_steps, budget = _budget_limits(state)
+    if state.get("step", 0) >= max_steps:
+        return "步数"
+    if _elapsed_seconds(state) > budget:
+        return "时长"
+    return ""
+
+
+def _finalize_budget_pause(state, reason):
+    """超预算暂停汇报：说清进展与卡点，让主人决定继续还是停止。"""
+    max_steps, budget = _budget_limits(state)
+    tools = [e.get("tool") for e in state.get("tool_events") or [] if e.get("tool")]
+    last = tools[-1] if tools else "还没开始调用工具"
+    reply = (
+        "先暂停汇报一下：这个任务已用 %d 步（预算 %d 步）、%d 秒"
+        "（预算 %d 秒），%s到上限了，我先停在这里不无限绕。"
+        "进展：共调用工具 %d 次（%s），最后一步是 %s。"
+        "你回复「继续」我就接着干，或告诉我换个做法；回复「停止」就结束。"
+        % (state.get("step", 0), max_steps, int(_elapsed_seconds(state)),
+           int(budget), reason, len(tools),
+           "、".join(tools[-6:]) or "无", last))
+    emit_progress(state, "budget_paused", "已达任务预算，暂停汇报")
+    return finalize(state, reply)
+
+
+def _governance_block(state, name, args):
+    """返回拦截说明（不执行该工具）或空串放行。
+    通道任务禁止翻文件找配置；连续探索超限强制换专用工具；
+    拦截后还继续探索则由调用方暂停汇报。"""
+    explore = _is_exploration(name, args)
+    if explore and _is_channel_task(state):
+        return ("【效率治理】这是通道配置任务，禁止用 %s 翻文件/找 config。"
+                "配置路径与通道状态不用现找：先调 channel_status 看状态，"
+                "再用 configure_channel 填凭证（飞书 channel=feishu_bot），"
+                "它会校验+真验证+失败回滚。请立刻改用这两个专用工具。"
+                % name)
+    if explore and state.get("explore_streak", 0) >= EXPLORE_LIMIT:
+        return ("【效率治理】你已连续探索 %d 次（dir/findstr/翻 config 等），"
+                "停下不要再绕。改用专用工具直接干（通道用 channel_status/"
+                "configure_channel，文件用 list_files/read_file 的明确路径，"
+                "更新用 check_update），或向主人汇报卡在哪。"
+                % state.get("explore_streak", 0))
+    sig = name + ":" + json.dumps(args or {}, ensure_ascii=False, sort_keys=True)
+    if state.get("tool_signatures", {}).get(sig, 0) >= 3:
+        return ("【效率治理】工具 %s 已用相同参数调用 3 次，不要原样重试。"
+                "换参数、换工具，或向主人汇报卡点。" % name)
+    return ""
+
+
+def _governance_record(state, name, args):
+    if _is_exploration(name, args):
+        state["explore_streak"] = state.get("explore_streak", 0) + 1
+    else:
+        state["explore_streak"] = 0
+    sig = name + ":" + json.dumps(args or {}, ensure_ascii=False, sort_keys=True)
+    sigs = state.setdefault("tool_signatures", {})
+    sigs[sig] = sigs.get(sig, 0) + 1
+
+
 def run_loop(state):
     """推进 agent 循环；遇到 run_command 时暂停，返回 pending_approval。"""
     cfg = state.get("cfg") or effective_config(state.get("agent_id", "main"))
     state["cfg"] = cfg
     cfg["_should_cancel"] = lambda: _cancelled(state)
+    run = state.setdefault("_run", {"cancelled": False,
+                                    "started_at": time.time()})
+    run.setdefault("procs", set())
+    cfg["_register_proc"] = lambda proc: run["procs"].add(proc)
+    cfg["_unregister_proc"] = lambda proc: run["procs"].discard(proc)
     while True:
         if _cancelled(state):
             return _finalize_cancelled(state)
@@ -287,10 +425,38 @@ def run_loop(state):
                     return result
                 if _cancelled(state):
                     return _finalize_cancelled(state)
+                over = _budget_exceeded(state)
+                if over:
+                    return _finalize_budget_pause(state, over)
+                block = _governance_block(state, name, args)
+                if block:
+                    state["governance_blocks"] = \
+                        state.get("governance_blocks", 0) + 1
+                    if plan_item:
+                        plan_item["status"] = "failed"
+                    emit_progress(state, "tool",
+                                  "效率治理：拦下绕远路的 %s" % name, name)
+                    if state["governance_blocks"] >= 3:
+                        return _finalize_budget_pause(state, "反复绕远路")
+                    state["tool_events"].append(
+                        {"tool": name, "summary": "效率治理拦下，未执行"})
+                    if state.get("on_event"):
+                        state["on_event"]({"type": "tool", "tool": name,
+                                            "summary": "效率治理拦下，未执行"})
+                    state["messages"].append({
+                        "role": "tool",
+                        "tool_call_id": tc.get("id", "call_%d" % idx),
+                        "content": block,
+                    })
+                    idx += 1
+                    continue
+                _governance_record(state, name, args)
                 if plan_item:
                     plan_item["status"] = "active"
                 emit_progress(state, "tool", "调用工具 %s" % name, name)
                 result = execute_tool(name, args, cfg)
+                if _cancelled(state):
+                    return _finalize_cancelled(state)
                 if plan_item:
                     plan_item["status"] = "done"
                 emit_progress(state, "tool", "工具 %s 已完成" % name, name)
@@ -308,8 +474,9 @@ def run_loop(state):
             state["pending_index"] = 0
             continue
 
-        if state["step"] >= MAX_STEPS:
-            return finalize(state, "我已经连续做了 %d 步，先停在这里。你看看结果，需要我继续就再说一声。" % MAX_STEPS)
+        over = _budget_exceeded(state)
+        if over:
+            return _finalize_budget_pause(state, over)
         state["step"] += 1
         emit_progress(state, "waiting_model",
                       "思考中，等待模型回复（第 %d 步）" % state["step"])
@@ -361,6 +528,33 @@ def start_chat(session_id, user_text, image=None, on_event=None,
     if not session_id:
         session_id = uuid.uuid4().hex[:12]
     history = session_history(session_id)
+    command = str(user_text or "").strip().lower()
+    if command in ("/stop", "/cancel"):
+        hit = cancel_chat(session_id)
+        reply = ("已停止当前任务。可以发新消息了。" if hit
+                 else "现在没有正在运行的任务，不用停。可以直接发新消息。")
+        save_session_message(session_id, "user", user_text,
+                             agent_id=agent_id, channel=channel)
+        save_session_message(session_id, "assistant", reply,
+                             agent_id=agent_id, channel=channel)
+        return {"status": "done", "session_id": session_id,
+                "reply": reply, "tool_events": []}
+    if command in ("/restart", "/reboot"):
+        save_session_message(session_id, "user", user_text,
+                             agent_id=agent_id, channel=channel)
+        reply = ("正在重启 ola 服务，几秒后刷新页面就能继续。"
+                 "如果没回来，在终端运行 olaagent gateway start。")
+        save_session_message(session_id, "assistant", reply,
+                             agent_id=agent_id, channel=channel)
+        try:
+            from .service_control import schedule_restart
+            if not schedule_restart():
+                raise RuntimeError("not serving")
+        except Exception:
+            reply = ("重启没能自动完成。请在终端运行 "
+                     "olaagent restart 手动重启服务。")
+        return {"status": "done", "session_id": session_id,
+                "reply": reply, "tool_events": []}
     save_session_message(session_id, "user", user_text,
                          agent_id=agent_id, channel=channel)
     # 自主学习：用户纠正时记入教训库
@@ -413,7 +607,7 @@ def start_chat(session_id, user_text, image=None, on_event=None,
         ]})
     else:
         messages.append({"role": "user", "content": user_text})
-    run = {"cancelled": False, "started_at": time.time()}
+    run = {"cancelled": False, "started_at": time.time(), "procs": set()}
     with LOCK:
         RUNNING[session_id] = run
     state = {
@@ -467,6 +661,7 @@ def resolve_approval(approval_id, approved, on_event=None, scope="once"):
     _idx = state.get("pending_index", 0)
     _item = _items[_idx] if _idx < len(_items) else None
     if approved:
+        _governance_record(state, tool_name, args)
         if _item:
             _item["status"] = "active"
         emit_progress(state, "tool", "调用工具 %s" % tool_name, tool_name)

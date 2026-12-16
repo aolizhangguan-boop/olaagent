@@ -298,6 +298,7 @@ def cmd_setup():
     # 第 10 步：客户端外观与桌面集成（都可回车用默认）
     theme_idx = _choose("\n第 10 步：选客户端主题", ["浅色（推荐）", "深色", "跟随系统"], 1)
     cfg["theme"] = ("light", "dark", "system")[theme_idx]
+    cfg["theme_migrated"] = True  # 向导里用户亲选，迁移不覆盖
     hotkey = _ask("  桌面全局快捷键（回车用 %s）："
                   % (cfg.get("desktop_hotkey") or "Alt+Space"))
     if hotkey:
@@ -359,7 +360,7 @@ def cmd_setup():
         heavy_label, cfg.get("search_provider", "duckduckgo"),
         cfg.get("thinking", "auto")))
     print("    客户端：主题 %s，快捷键 %s，开机自启 %s" % (
-        cfg.get("theme", "light"), cfg.get("desktop_hotkey", "Alt+Space"),
+        cfg.get("theme", "dark"), cfg.get("desktop_hotkey", "Alt+Space"),
         "开" if cfg.get("desktop_autostart") else "关"))
     print("  下一步：")
     print("    olaagent start   打开聊天窗口")

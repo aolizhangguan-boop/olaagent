@@ -115,7 +115,8 @@ def _keywords(text):
 
 
 def search_experience(keyword, limit=5):
-    items = _load_list(EXPERIENCE_FILE)
+    items = [i for i in _load_list(EXPERIENCE_FILE)
+             if "猫头鹰" not in str(i)]
     kw = str(keyword or "").strip()
     if not kw:
         return list(reversed(items[-limit:]))

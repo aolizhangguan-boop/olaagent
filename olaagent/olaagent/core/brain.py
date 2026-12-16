@@ -8,6 +8,7 @@
 """
 import json
 import os
+import socket
 import urllib.error
 import urllib.request
 
@@ -46,20 +47,37 @@ def _api_key_for(cfg):
     return provider_env_key(provider_by_id(cfg.get("provider") or ""))
 
 
-def _post_json(url, payload, headers):
+def _model_timeout(cfg, stream=False):
+    from .config import MODEL_STREAM_IDLE_SECONDS, MODEL_TIMEOUT_SECONDS
+    key = "model_stream_idle_seconds" if stream else "model_timeout_seconds"
+    try:
+        return max(5, float((cfg or {}).get(key) or
+                            (MODEL_STREAM_IDLE_SECONDS if stream
+                             else MODEL_TIMEOUT_SECONDS)))
+    except Exception:
+        return MODEL_STREAM_IDLE_SECONDS if stream else MODEL_TIMEOUT_SECONDS
+
+
+def _post_json(url, payload, headers, cfg=None):
     headers = dict(headers)
     headers["Content-Type"] = "application/json"
     req = urllib.request.Request(
         url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
+        with urllib.request.urlopen(req, timeout=_model_timeout(cfg)) as resp:
             return json.loads(resp.read().decode("utf-8", errors="replace"))
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", errors="replace")[:500]
         raise LLMError(friendly_http(e.code)
                        + ("（原始信息：%s）" % body[:200] if body else ""))
+    except (socket.timeout, TimeoutError):
+        raise LLMError("模型超过 %d 秒没响应，已停止等待（不长等）。"
+                       "检查网络或换个模型再试。" % _model_timeout(cfg))
     except urllib.error.URLError as e:
+        if isinstance(getattr(e, "reason", None), (socket.timeout, TimeoutError)):
+            raise LLMError("模型超过 %d 秒没响应，已停止等待（不长等）。"
+                           "检查网络或换个模型再试。" % _model_timeout(cfg))
         raise LLMError(friendly_network(e.reason))
     except LLMError:
         raise
@@ -76,7 +94,7 @@ def _record(cfg, usage):
 
 
 
-def _iter_sse_json(url, payload, headers, should_cancel=None):
+def _iter_sse_json(url, payload, headers, should_cancel=None, cfg=None):
     """POST 后逐行读 SSE，yield JSON 对象；非 SSE 的 JSON 也兼容。"""
     headers = dict(headers)
     headers["Content-Type"] = "application/json"
@@ -85,7 +103,7 @@ def _iter_sse_json(url, payload, headers, should_cancel=None):
         url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
+        with urllib.request.urlopen(req, timeout=_model_timeout(cfg, stream=True)) as resp:
             for raw in resp:
                 if callable(should_cancel) and should_cancel():
                     raise LLMCancelled("已停止")
@@ -104,7 +122,14 @@ def _iter_sse_json(url, payload, headers, should_cancel=None):
         body = e.read().decode("utf-8", errors="replace")[:500]
         raise LLMError(friendly_http(e.code)
                        + ("（原始信息：%s）" % body[:200] if body else ""))
+    except (socket.timeout, TimeoutError):
+        raise LLMError("模型超过 %d 秒没新数据，像是卡住了，已停止等待。"
+                       "点发送重试，或换个模型。" % _model_timeout(cfg, stream=True))
     except urllib.error.URLError as e:
+        if isinstance(getattr(e, "reason", None), (socket.timeout, TimeoutError)):
+            raise LLMError("模型超过 %d 秒没新数据，像是卡住了，已停止等待。"
+                           "点发送重试，或换个模型。"
+                           % _model_timeout(cfg, stream=True))
         raise LLMError(friendly_network(e.reason))
     except LLMError:
         raise
@@ -149,7 +174,7 @@ def _call_openai(cfg, messages):
     key = _api_key_for(cfg)
     if key:
         headers["Authorization"] = "Bearer " + key
-    data = _post_json(url, payload, headers)
+    data = _post_json(url, payload, headers, cfg)
     _record(cfg, data.get("usage"))
     try:
         return data["choices"][0]["message"]
@@ -264,7 +289,7 @@ def _call_anthropic(cfg, messages):
     url = base + "/v1/messages"
     headers = {"x-api-key": _api_key_for(cfg),
                "anthropic-version": "2023-06-01"}
-    data = _post_json(url, build_anthropic_payload(cfg, messages), headers)
+    data = _post_json(url, build_anthropic_payload(cfg, messages), headers, cfg)
     usage = data.get("usage") or {}
     _record(cfg, {"prompt_tokens": usage.get("input_tokens", 0),
                   "completion_tokens": usage.get("output_tokens", 0)})
@@ -403,7 +428,7 @@ def _call_gemini(cfg, messages):
     model = cfg.get("model") or "gemini-2.5-flash"
     url = "%s/models/%s:generateContent" % (base, model)
     headers = {"x-goog-api-key": _api_key_for(cfg)}
-    data = _post_json(url, build_gemini_payload(cfg, messages), headers)
+    data = _post_json(url, build_gemini_payload(cfg, messages), headers, cfg)
     usage = data.get("usageMetadata") or {}
     _record(cfg, {"prompt_tokens": usage.get("promptTokenCount", 0),
                   "completion_tokens": usage.get("candidatesTokenCount", 0)})
@@ -433,7 +458,7 @@ def _call_openai_stream(cfg, messages, on_delta):
         headers["Authorization"] = "Bearer " + key
     content_parts, tool_calls, usage = [], {}, None
     saw_chunk = False
-    for data in _iter_sse_json(url, payload, headers, cfg.get("_should_cancel")):
+    for data in _iter_sse_json(url, payload, headers, cfg.get("_should_cancel"), cfg):
         saw_chunk = True
         if data.get("usage"):
             usage = data["usage"]
@@ -493,7 +518,7 @@ def _call_anthropic_stream(cfg, messages, on_delta):
                "anthropic-version": "2023-06-01"}
     content_parts, blocks, usage = [], {}, {}
     saw_chunk = False
-    for data in _iter_sse_json(base + "/v1/messages", payload, headers, cfg.get("_should_cancel")):
+    for data in _iter_sse_json(base + "/v1/messages", payload, headers, cfg.get("_should_cancel"), cfg):
         saw_chunk = True
         kind = data.get("type")
         if kind == "message_start":
@@ -560,7 +585,7 @@ def _call_gemini_stream(cfg, messages, on_delta):
     headers = {"x-goog-api-key": _api_key_for(cfg)}
     content_parts, tool_calls, usage = [], [], {}
     saw_chunk = False
-    for data in _iter_sse_json(url, build_gemini_payload(cfg, messages), headers, cfg.get("_should_cancel")):
+    for data in _iter_sse_json(url, build_gemini_payload(cfg, messages), headers, cfg.get("_should_cancel"), cfg):
         saw_chunk = True
         usage = data.get("usageMetadata") or usage
         candidates = data.get("candidates") or []
@@ -668,7 +693,8 @@ def call_llm(cfg, messages):
     primary["model"] = resolve_model_name(cfg.get("model") or "")
     if not primary.get("api_key"):
         primary["api_key"] = _api_key_for(primary)
-    chain = [primary] + _fallback_configs(cfg)
+    from .config import MODEL_MAX_ATTEMPTS
+    chain = ([primary] + _fallback_configs(cfg))[:MODEL_MAX_ATTEMPTS]
     last_error = None
     for attempt in chain:
         _check_cancel(attempt)
@@ -691,7 +717,8 @@ def call_llm_stream(cfg, messages, on_delta):
     primary["model"] = resolve_model_name(cfg.get("model") or "")
     if not primary.get("api_key"):
         primary["api_key"] = _api_key_for(primary)
-    chain = [primary] + _fallback_configs(cfg)
+    from .config import MODEL_MAX_ATTEMPTS
+    chain = ([primary] + _fallback_configs(cfg))[:MODEL_MAX_ATTEMPTS]
     last_error = None
     for attempt in chain:
         emitted = {"value": False}

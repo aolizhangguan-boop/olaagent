@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""12.16.0.9 黑客主题控制台测试：左侧导航不为空/可点、原创命名、
+"""12.16.0.10 黑客主题控制台测试：左侧导航不为空/可点、原创命名、
 黑底蓝光默认主题、新 logo、能力库真数据（106 技能+30 插件）。"""
 import base64
 import re
@@ -52,7 +52,7 @@ for tab in ["能力扩展", "技能库", "我的本事"]:
 check("旧页签 Skills/技能工坊已去", ">Skills<" not in html and "技能工坊" not in html)
 
 # ---- 黑客主题：默认黑、蓝光、无绿光 ----
-check("默认主题 dark", "localStorage.getItem('ola_theme')||'dark'" in html
+check("默认主题 dark", "ola_theme_migrated" in html and "_t='dark'" in html
       and 'applyTheme(localStorage.getItem("ola_theme") || "dark", false)' in html)
 dark = re.search(r'html\[data-theme="dark"\]\{(.*?)\n\}', html, re.S).group(1)
 check("黑客底纯黑", "--bg:#000000" in dark)
@@ -157,8 +157,8 @@ check("能力库 106 技能", len(data["skills"]) == 106, len(data["skills"]))
 check("能力库 30 插件", len(data["plugins"]) == 30, len(data["plugins"]))
 
 # ---- 版本 ----
-check("版本 12.16.0.9",
-      (ROOT / "olaagent/VERSION").read_text().strip() == "12.16.0.9")
+check("版本 12.16.0.10",
+      (ROOT / "olaagent/VERSION").read_text().strip() == "12.16.0.10")
 
 
 # ---- 直角 + 思考面板 ----

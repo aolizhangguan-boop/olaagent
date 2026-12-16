@@ -40,7 +40,7 @@ TOP_COMMANDS = [
     "onboard", "setup", "install", "configure", "config", "doctor", "update",
     "backup", "reset", "uninstall", "migrate", "tui", "chat", "terminal",
     "agent", "resume", "message", "dashboard", "attach", "gateway", "daemon",
-    "start", "status", "health", "logs", "system", "triage", "channels",
+    "start", "stop", "restart", "status", "health", "logs", "system", "triage", "channels",
     "pairing", "devices", "qr", "nodes", "node", "directory", "models",
     "agents", "memory", "sessions", "infer", "cron", "automations", "hooks",
     "webhooks", "skills", "plugins", "mcp", "security", "approvals",
@@ -254,12 +254,15 @@ def cmd_update_full(args):
         print("版本通道已切换为：%s" % version_channel_label(channel))
         return 0
     from ..core.updater import apply_update, check_update
+    def _progress(msg):
+        print(msg, flush=True)
     cfg = load_config()
     if pos and pos[0] == "status":
         print("当前版本：olaagent v%s" % VERSION)
         print("版本通道：%s" % version_channel_label(cfg.get("version_channel", "stable")))
-        print("更新源：GitHub 仓库 aolizhangguan-boop/olaagent")
-        info = check_update()
+        print("更新源：GitHub 仓库 aolizhangguan-boop/olaagent"
+              "（不通自动切国内镜像）", flush=True)
+        info = check_update(on_progress=_progress)
         if info["error"]:
             print(info["error"])
             return 1
@@ -267,7 +270,8 @@ def cmd_update_full(args):
               "（有新版，运行 olaagent update 一键更新）" if info["has_update"]
               else "（已是最新）"))
         return 0
-    info = check_update()
+    print("正在检查更新…", flush=True)
+    info = check_update(on_progress=_progress)
     if info["error"]:
         print(info["error"])
         return 1
@@ -278,7 +282,7 @@ def cmd_update_full(args):
     if info["notes"]:
         print("新版说明：\n%s" % info["notes"])
     if opts.get("dry-run"):
-        ok, msg, detail = apply_update(dry_run=True)
+        ok, msg, detail = apply_update(dry_run=True, on_progress=_progress)
         print(msg)
         for sample in detail.get("sample", []):
             print("  将覆盖：%s" % sample)
@@ -290,7 +294,7 @@ def cmd_update_full(args):
         if yn not in ("y", "yes"):
             print("先不更新。想看会改什么：olaagent update --dry-run")
             return 0
-    ok, msg, detail = apply_update()
+    ok, msg, detail = apply_update(on_progress=_progress)
     print(msg)
     return 0 if ok else 1
 
@@ -3071,6 +3075,10 @@ def dispatch(cmd, args):
         return cmd_attach(args)
     if cmd in ("gateway", "daemon"):
         return cmd_gateway_full(args)
+    if cmd == "stop":
+        return cmd_gateway(["stop"])
+    if cmd == "restart":
+        return cmd_gateway(["restart"])
     if cmd == "dashboard":
         if "--no-open" in args:
             os.environ["OLA_NO_BROWSER"] = "1"

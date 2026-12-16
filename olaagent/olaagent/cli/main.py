@@ -24,6 +24,8 @@ HELP_TEXT = """olaagent v%s —— 属于你自己的智能体
   gateway stop     停止后台服务
   gateway status   看服务是否在运行、pid、端口、模型/通道
   gateway restart  重启后台服务
+  stop             关闭 Agent 服务（同 gateway stop）
+  restart          重启 Agent 服务（同 gateway restart）
   dashboard        确保服务在运行，并打开网页仪表盘窗口
   status           总览：版本、运行时、服务状态、模型、通道
   logs             看最近日志（logs 100 看最近 100 行）
@@ -46,7 +48,7 @@ HELP_TEXT = """olaagent v%s —— 属于你自己的智能体
   安装配置：onboard setup configure config doctor update backup reset
             uninstall migrate completion
   聊天：    tui chat terminal agent resume message dashboard attach infer
-  服务：    gateway daemon status health logs system triage
+  服务：    gateway daemon start stop restart status health logs system triage
   通道设备：channels pairing devices qr nodes node directory
   模型记忆：models agents memory sessions
   自动化：  cron automations hooks webhooks
@@ -108,7 +110,8 @@ def main(argv):
     if cmd in ("setup", "install", "onboard"):
         return cmd_setup()
     if cmd in ("gateway", "daemon", "dashboard", "status", "logs",
-               "config", "doctor", "update", "channels", "models"):
+               "config", "doctor", "update", "channels", "models",
+               "stop", "restart"):
         return dispatch(cmd, args)
     if cmd == "start":
         from ..core.config import CONFIG_FILE, load_config
