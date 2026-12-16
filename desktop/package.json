@@ -155,5 +155,5 @@
     "pack": "electron-builder --dir",
     "start": "electron ."
   },
-  "version": "12.16.0.11"
+  "version": "12.16.1.1"
 }

@@ -1,12 +1,12 @@
 # olaagent winget manifest（单文件 singleton 形式，可本地 winget install --manifest 验证）
 # ⚠️ 发布占位：InstallerUrl 指向尚未发布的 GitHub Release，InstallerSha256 为全零占位。
-#    正式发布时必须：1) 先在 GitHub Release v12.16.0.11 上传 olaagent-12.16.0.11-portable.exe
+#    正式发布时必须：1) 先在 GitHub Release v12.16.1.1 上传 olaagent-12.16.1.1-portable.exe
 #    2) 用真实文件计算 SHA256 并替换下方全零值，否则 winget 会因哈希不符拒绝安装。
-#    计算方法（PowerShell）：Get-FileHash .\olaagent-12.16.0.11-portable.exe -Algorithm SHA256
+#    计算方法（PowerShell）：Get-FileHash .\olaagent-12.16.1.1-portable.exe -Algorithm SHA256
 # ⚠️ 提交到 microsoft/winget-pkgs 官方仓库时，单文件形式不被接受，
 #    需拆成 version / installer / locale 三个文件（可用 wingetcreate 生成），见 ../README.md。
 PackageIdentifier: aolizhangguan-boop.olaagent
-PackageVersion: 12.16.0.11
+PackageVersion: 12.16.1.1
 PackageName: olaagent
 Publisher: aolizhangguan-boop
 PublisherUrl: https://github.com/aolizhangguan-boop
@@ -27,14 +27,14 @@ Tags:
   - assistant
   - mcp
   - chatbot
-ReleaseNotesUrl: https://github.com/aolizhangguan-boop/olaagent/releases/tag/v12.16.0.11
+ReleaseNotesUrl: https://github.com/aolizhangguan-boop/olaagent/releases/tag/v12.16.1.1
 Installers:
   - Architecture: x64
     # electron-builder portable 产物：免安装单文件 exe，winget 以 portable 类型处理，
     # 并为 Commands 里的名字在 PATH 上生成别名垫片。
     InstallerType: portable
     Scope: user
-    InstallerUrl: https://github.com/aolizhangguan-boop/olaagent/releases/download/v12.16.0.11/olaagent-12.16.0.11-portable.exe
+    InstallerUrl: https://github.com/aolizhangguan-boop/olaagent/releases/download/v12.16.1.1/olaagent-12.16.1.1-portable.exe
     # TODO(发布时替换)：下方为全零占位哈希，不是真实文件的 SHA256。
     InstallerSha256: "0000000000000000000000000000000000000000000000000000000000000000"
     Commands:

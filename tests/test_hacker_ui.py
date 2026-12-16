@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""12.16.0.11 黑客主题控制台测试：左侧导航不为空/可点、原创命名、
+"""12.16.1.1 黑客主题控制台测试：左侧导航不为空/可点、原创命名、
 黑底蓝光默认主题、新 logo、能力库真数据（106 技能+30 插件）。"""
 import base64
 import re
@@ -153,8 +153,8 @@ check("能力库 106 技能", len(data["skills"]) == 106, len(data["skills"]))
 check("能力库 30 插件", len(data["plugins"]) == 30, len(data["plugins"]))
 
 # ---- 版本 ----
-check("版本 12.16.0.11",
-      (ROOT / "olaagent/VERSION").read_text().strip() == "12.16.0.11")
+check("版本 12.16.1.1",
+      (ROOT / "olaagent/VERSION").read_text().strip() == "12.16.1.1")
 
 
 # ---- 直角 + 思考面板 ----

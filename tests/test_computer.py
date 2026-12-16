@@ -189,9 +189,9 @@ class MockBrainAndUpdate(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path.endswith("/olaagent/VERSION"):
-            body = b"12.16.0.11\n"
+            body = b"12.16.1.1\n"
         elif self.path.endswith("CHANGELOG.md"):
-            body = "## v12.16.0.11 电脑操控版\n- 能操作电脑了\n".encode()
+            body = "## v12.16.1.1 电脑操控版\n- 能操作电脑了\n".encode()
         else:
             body = b""
         self.send_response(200)
@@ -264,7 +264,7 @@ print(json.dumps({"r1": r1, "r2": r2}, ensure_ascii=False))
           (user / "Desktop" / "奥拉").is_dir(), out["r1"])
     check("验收1 回复确认建好", "奥拉" in out["r1"]["reply"], out["r1"])
     check("验收2 能查并报最新版号",
-          "12.16.0.11" in out["r2"]["reply"], out["r2"])
+          "12.16.1.1" in out["r2"]["reply"], out["r2"])
     server.shutdown()
 
 

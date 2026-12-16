@@ -68,8 +68,8 @@ const MODEL_MAX_ATTEMPTS = 3;
 function readVersion() {
   try {
     const v = fs.readFileSync(path.join(APP_HOME, "VERSION"), "utf8").trim();
-    return v || "12.16.0.11";
-  } catch (_) { return "12.16.0.11"; }
+    return v || "12.16.1.1";
+  } catch (_) { return "12.16.1.1"; }
 }
 const VERSION = readVersion();
 

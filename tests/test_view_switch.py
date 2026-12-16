@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""12.16.0.11 视图显隐 + 聊天页下方清理测试。
+"""12.16.1.1 视图显隐 + 聊天页下方清理测试。
 
 真机 bug：点「控制台」后对话页输入框下面接着控制台整页内容，
 所有页面叠在同一长页，点菜单像没反应。根因是
@@ -96,8 +96,8 @@ check("徽章显示运行数量", 'badge.textContent = String(active.length)' in
 check("隐藏可见性子代理不提示", 'a.visibility !== "hidden"' in fn)
 
 # ---- 版本 ----
-check("版本 12.16.0.11",
-      (ROOT / "olaagent/VERSION").read_text().strip() == "12.16.0.11")
+check("版本 12.16.1.1",
+      (ROOT / "olaagent/VERSION").read_text().strip() == "12.16.1.1")
 
 failed = [n for n, ok in RESULTS if not ok]
 print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过")
