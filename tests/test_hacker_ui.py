@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""12.16.0.10 黑客主题控制台测试：左侧导航不为空/可点、原创命名、
+"""12.16.0.11 黑客主题控制台测试：左侧导航不为空/可点、原创命名、
 黑底蓝光默认主题、新 logo、能力库真数据（106 技能+30 插件）。"""
 import base64
 import re
@@ -91,25 +91,21 @@ check("停止按钮保留", "/api/chat/cancel" in html)
 check("进度条保留", 'id="runProgress"' in html and 'id="rpFill"' in html)
 check("能力库搜索保留", 'id="marketSearch"' in html and 'id="marketChips"' in html)
 
-# ---- 子代理看板归位：聊天区只留一行状态提示 ----
+# ---- 子代理看板归位：聊天页无状态行，提示挂菜单徽章 ----
 chat_view = re.search(r'id="viewChat"(.*?)id="viewStatus"', html, re.S).group(1)
 tasks_view = re.search(r'id="viewTasks"(.*?)</main>', html, re.S).group(1)
 check("聊天区无子代理进度卡", "progressCards" not in html
       and "progress-card" not in html and "renderProgressCards" not in html)
-check("聊天区一行状态提示", 'id="subagentStatusLine"' in chat_view
-      and 'id="subagentStatusText"' in chat_view
-      and "subagent-status-line" in chat_view)
-check("状态行默认隐藏、点击跳任务看板",
-      re.search(r'id="subagentStatusLine"[^>]*hidden', chat_view) is not None
-      and "onclick=\"showView('tasks')\"" in chat_view)
+check("聊天页无子代理状态行（不占位）", "subagentStatusLine" not in html
+      and "subagent-status-line" not in html)
+check("子代理提示挂任务看板菜单徽章",
+      '<span class="nav-badge" id="tasksBadge" hidden></span>' in html
+      and "badge.hidden = !active.length" in html)
 check("完整看板在任务看板页", "子代理看板" in tasks_view
       and 'id="subagentList"' in tasks_view and "子代理看板" not in chat_view)
-check("状态行渲染数量", "function renderSubagentStatus(subs)" in html
+check("徽章渲染数量", "function renderSubagentStatus(subs)" in html
       and "个子代理运行中" in html and "个排队中" in html
       and "renderSubagentStatus(t.subagents)" in html)
-check("状态行直角蓝光", ".subagent-status-line{" in html
-      and "border-left:3px solid var(--accent)" in html
-      and "border-radius:2px" in html)
 check("状态行语言包", '"个子代理运行中":"subagent(s) running"' in html
       and '"查看任务看板":"View task board"' in html)
 
@@ -157,8 +153,8 @@ check("能力库 106 技能", len(data["skills"]) == 106, len(data["skills"]))
 check("能力库 30 插件", len(data["plugins"]) == 30, len(data["plugins"]))
 
 # ---- 版本 ----
-check("版本 12.16.0.10",
-      (ROOT / "olaagent/VERSION").read_text().strip() == "12.16.0.10")
+check("版本 12.16.0.11",
+      (ROOT / "olaagent/VERSION").read_text().strip() == "12.16.0.11")
 
 
 # ---- 直角 + 思考面板 ----

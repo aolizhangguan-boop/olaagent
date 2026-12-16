@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""12.16.0.10 追加缺陷测试：主题迁移/透明 logo/下拉框被盖/聊天靠左/身份残留。
+"""12.16.0.11 追加缺陷测试：主题迁移/透明 logo/下拉框被盖/聊天靠左/身份残留。
 
 真机截图：更新后页面白色（旧浅色偏好压过黑客黑）、问候语仍猫头鹰、
 左上角 logo 有黑色方块底、黑主题下拉框被蓝光波纹盖住、聊天居中。
@@ -48,7 +48,7 @@ check("扫描线层级在内容之下（z-index:0，非 60）",
       "pointer-events:none;z-index:0" in HTML)
 check("黑主题下拉框实底蓝字",
       '.mini-select{background-color:#02070c;color:#a5f3fc' in HTML)
-check("输入卡层级在图案之上", "#composer{position:sticky;bottom:18px;z-index:5" in HTML)
+check("输入卡层级在图案之上", "#composer{position:sticky;bottom:0;z-index:5" in HTML)
 
 # ---- 聊天靠左整屏宽 ----
 check("页面靠左不居中", ".view{max-width:none;margin:0;" in HTML

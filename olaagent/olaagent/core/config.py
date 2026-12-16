@@ -44,9 +44,9 @@ LOCK = threading.RLock()
 def _read_version():
     try:
         v = (APP_HOME / "VERSION").read_text(encoding="utf-8").strip()
-        return v or "12.16.0.10"
+        return v or "12.16.0.11"
     except Exception:
-        return "12.16.0.10"
+        return "12.16.0.11"
 
 
 VERSION = _read_version()

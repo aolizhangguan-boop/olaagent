@@ -1,7 +1,7 @@
 # olaagent Homebrew formula
 #
-# ⚠️ 发布占位：url 指向尚未打出的 v12.16.0.10 tag 的 GitHub tarball，sha256 为全零占位。
-#    正式发布时必须：1) 先给仓库打 tag v12.16.0.10 并推送
+# ⚠️ 发布占位：url 指向尚未打出的 v12.16.0.11 tag 的 GitHub tarball，sha256 为全零占位。
+#    正式发布时必须：1) 先给仓库打 tag v12.16.0.11 并推送
 #    2) 下载 tarball 计算真实 SHA256 并替换下方全零值，否则 brew 会因校验失败拒绝安装。
 #    计算方法：curl -fsSL <url> | shasum -a 256
 #
@@ -14,7 +14,7 @@
 class Olaagent < Formula
   desc "属于你自己的智能体（白底黑图小女孩面对笔记本）：Python/Node 双运行时，支持 MCP"
   homepage "https://github.com/aolizhangguan-boop/olaagent"
-  url "https://github.com/aolizhangguan-boop/olaagent/archive/refs/tags/v12.16.0.10.tar.gz"
+  url "https://github.com/aolizhangguan-boop/olaagent/archive/refs/tags/v12.16.0.11.tar.gz"
   # TODO(发布时替换)：下方为全零占位哈希，不是真实 tarball 的 SHA256。
   sha256 "0000000000000000000000000000000000000000000000000000000000000000"
   license "MIT"
