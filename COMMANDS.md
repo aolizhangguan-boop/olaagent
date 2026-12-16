@@ -1,0 +1,158 @@
+# olaagent 命令全集
+
+Python 版与 Node 版命令完全一致，中文帮助：`olaagent help`。
+共 **61 个顶层命令 + 151 个子命令/选项**。
+
+全局选项（放在命令前面）：
+
+| 选项 | 说明 |
+|---|---|
+| `--profile <名字>` | 隔离配置目录（多套配置互不干扰） |
+| `--dev` | 开发模式（端口 8766，日志更详细） |
+| `--log-level <级别>` | debug / info / warn / error |
+| `--no-color` | 输出不要颜色 |
+| `-V` / `--version` | 显示版本 |
+| `--help` | 显示帮助 |
+| `completion powershell\|bash` | 生成终端补全脚本 |
+
+## 命令表
+
+### 安装配置
+| 命令 | 说明 |
+|---|---|
+| `onboard` / `setup` / `configure` / `install` | 配置向导：选大脑服务商/模型/Key/通道/版本通道/名字 |
+| `config get\|set\|unset\|patch\|file\|schema\|validate` | 查看/修改/校验配置（Key 掩码） |
+| `doctor [--fix\|--lint\|--deep\|--net]` | 自检与修复 |
+| `update [status\|--dry-run\|--channel stable\|beta]` | 检查更新/切换版本通道 |
+| `backup create\|verify\|restore` | 备份/校验/恢复（zip） |
+| `reset [--yes]` | 重置配置与会话（先自动备份） |
+| `uninstall [--yes]` | 卸载说明/清除本机配置数据 |
+| `migrate list\|plan\|apply <文件>` | 从 markdown 记忆/通用 JSON 配置导入 |
+
+### 聊天窗口
+| 命令 | 说明 |
+|---|---|
+| `chat` / `tui` / `terminal` | 终端聊天窗口 |
+| `dashboard [--no-open]` | 打开网页仪表盘窗口（确保服务在运行） |
+| `start` | 前台启动服务并打开仪表盘 |
+| `agent -m "一句话" [--json] [--image 图片]` | 一句话执行（可带图片，多模态模型看图） |
+| `--agent <id> chat` | 和指定智能体聊天（各自记忆/配置隔离） |
+| `infer "一句话"` | 文本推理一句话 |
+| `resume [对话id]` | 列出/恢复历史对话继续聊 |
+| `message send\|list` | 发消息（可 `--channel feishu`）/看最近消息 |
+| `attach` / `connect` | 打印接入信息（仪表盘/API/MCP 客户端配置） |
+
+### 服务
+| 命令 | 说明 |
+|---|---|
+| `gateway run` | 前台运行本地服务 |
+| `gateway start\|stop\|restart\|status` | 后台服务启停（pid 文件） |
+| `gateway install\|uninstall` | 开机自启（Windows 任务计划/macOS LaunchAgent/Linux systemd） |
+| `gateway health\|probe\|call\|discover` | 健康检查/探测/远程调用/服务发现 |
+| `gateway auth-token [rotate]` | 本地服务令牌 |
+| `gateway usage-cost` | 用量粗算（非账单） |
+| `daemon ...` | gateway 的别名 |
+| `status [--all\|--deep\|--usage\|--json]` | 总览：版本/运行时/服务/模型/通道 |
+| `health` | 服务健康状态 |
+| `logs [--follow\|--limit n\|--json]` | 看服务日志（data/logs/olaagent.log） |
+| `system heartbeat last\|enable\|disable\|run` | 主动心跳（定时检查提醒/通道/HEARTBEAT.md 清单） |
+| `system event <话>` / `system presence` | 记录系统事件/在线状态 |
+| `triage` | 生成诊断包（配置掩码，不含 Key 明文） |
+
+### 通道与设备
+| 命令 | 说明 |
+|---|---|
+| `channels add\|remove\|list\|status` | 通道开关与状态 |
+| `channels login\|logout` | 飞书/Telegram/Discord/WhatsApp/微信凭证存取（本机） |
+| `channels logs\|capabilities\|resolve\|dead-letters` | 通道日志/能力/名称解析/投递失败 |
+| `pairing list\|approve <配对码>` | 设备配对 |
+| `devices list\|approve\|reject\|revoke\|rotate` | 设备管理 |
+| `qr` | 终端打印配对信息与 ASCII 图案 |
+| `nodes list` / `node list\|run <话>` | 节点列表/在节点上执行 |
+| `directory list` | 通道/智能体/设备目录 |
+
+### 模型与记忆
+| 命令 | 说明 |
+|---|---|
+| `models list\|status\|set <模型>` | 模型列表/状态/切换 |
+| `models fallbacks\|aliases\|auth\|scan` | 备用模型/别名/鉴权状态/扫描服务商 |
+| `agents list\|add\|delete\|bind\|unbind\|bindings\|set-identity` | 多智能体管理 |
+| `memory status\|search\|index\|forget\|reset` | 长期记忆管理 |
+| `sessions list\|tail\|export\|archive\|cleanup` | 对话会话管理 |
+
+### 自动化
+| 命令 | 说明 |
+|---|---|
+| `cron add\|list\|edit\|run\|runs\|enable\|disable\|rm\|status` | 定时任务（`--every 分钟` / `--at HH:MM` / `--text` / `--command` / `--message`） |
+| `automations ...` | cron 的别名 |
+| `hooks list\|add\|remove` | 事件钩子 |
+| `webhooks list\|add\|remove` | webhook（外部 POST 到 `/hooks/<名字>`） |
+
+### 技能、插件与 MCP
+| 命令 | 说明 |
+|---|---|
+| `skills search\|install\|update\|list\|info\|check\|verify\|library` | 本事（abilities/*.md）管理，含内置库 |
+| `plugins list\|search\|inspect\|install\|uninstall\|update\|enable\|disable\|doctor\|init` | 插件管理（plugin.json） |
+| `mcp add <名字> <命令...>` / `mcp add <名字> --url <地址>` | 添加 MCP 服务器（stdio/HTTP） |
+| `mcp list\|show\|probe\|tools\|call\|login\|remove` | MCP 管理与手动调用 |
+| `mcp serve` | 把 olaagent 自己的工具以 MCP stdio 协议暴露给外部客户端 |
+
+### 安全
+| 命令 | 说明 |
+|---|---|
+| `security audit` | 安全审计 |
+| `approvals get` / `approvals allowlist add\|remove` | 命令审批与免确认白名单 |
+| `exec-policy [confirm\|allowlist\|deny]` | 命令执行策略 |
+| `sandbox list\|recreate\|explain` | 文件沙箱 |
+| `secrets reload\|audit\|configure` | 密钥审计/重载/更新（不显示明文） |
+
+### 其它
+| 命令 | 说明 |
+|---|---|
+| `browser status\|open\|doctor` | 可视化浏览器自动化状态/打开/自检（Agent 光标） |
+| `usage [--json]` | 用量统计（token/模型/估算费用） |
+| `docs [关键词]` | 本地文档列表/搜索 |
+| `completion powershell\|bash` | 终端补全脚本 |
+| `storage status` | 存储占用 |
+| `transcripts list` | 对话记录列表 |
+| `users list` | 用户列表（单机版） |
+| `version` / `help` | 版本/帮助 |
+
+## 10 轮对齐对比记录
+
+对照同类智能体 CLI 的公开命令参考，逐类别核对 olaagent 是否对齐。
+结论口径：每一类都已对齐实现；个别能力受单机形态限制，用等价方案实现并诚实标注。
+
+| 轮次 | 类别 | 对齐结果 |
+|---|---|---|
+| 1 | 安装配置 | onboard/setup/configure/config 全子命令/doctor/update/backup/reset/uninstall/migrate 全部对齐；migrate 支持 markdown 记忆与通用 JSON 导入 |
+| 2 | 聊天窗口 | tui/chat/terminal/agent/resume/message/dashboard/attach 全部对齐；另有 start 前台启动 |
+| 3 | 服务管理 | gateway 全子命令（run/install/uninstall/start/stop/restart/status/health/probe/call/discover/auth-token/usage-cost）+ daemon 别名 + status/health/logs/system/triage 全部对齐 |
+| 4 | 通道设备 | channels 全子命令/pairing/devices/qr/nodes/node/directory 全部对齐；qr 为终端配对信息+ASCII 图案（非标准二维码编码，配对码可手动输入，属等价方案）；飞书接收消息为二期，凭证已可存本机 |
+| 5 | 模型 | models 全子命令 + agents 管理全部对齐；scan 为本地清单+当前接口连通性测试 |
+| 6 | 记忆会话 | memory/sessions 全子命令对齐；记忆是可直接编辑的 memory.md |
+| 7 | 自动化 | cron/automations/hooks/webhooks 全部对齐；cron 支持间隔/每日定时/命令/消息四种任务，服务运行时自动触发 |
+| 8 | 技能插件 | skills/plugins 全子命令对齐；skills 管理 abilities 本事文件并带内置库，plugins 用 plugin.json 清单（暂无在线市场，本地安装） |
+| 9 | MCP | 客户端（stdio+HTTP，工具注册进大脑工具表）与服务端（mcp serve）双向对齐，mock 服务器端到端测试通过 |
+| 10 | 安全与其它 | security/approvals/exec-policy/sandbox/secrets/browser/docs/completion/connect/storage/transcripts/users 全部对齐 |
+
+最终结论：命令体系已对齐，61 个顶层命令 + 151 个子命令/选项，
+Python 与 Node 双版一致。诚实标注的等价/限制：qr 为 ASCII 配对图案、
+更新源未接入（update 不假装有新版）。
+
+## 12 项能力补齐状态
+
+| # | 能力 | 状态 |
+|---|---|---|
+| 1 | 通道真接入 | 飞书事件回调接收+回复、Telegram 长轮询收发已实现（mock 测试通过）；Discord/WhatsApp/微信插件式预留（配置入口+诚实标注，需各平台资质） |
+| 2 | 浏览器操作 | 可视化 CDP 自动化：可见窗口、Agent 光标覆盖层、平滑移动/点击涟漪/逐字输入、高亮目标、仪表盘步骤同步+暂停/停止、敏感按钮确认；无 Edge/Chrome 时中文报错 |
+| 3 | 开机自启 | gateway install/uninstall：Windows 计划任务、macOS launchd、Linux systemd user |
+| 4 | 用量统计 | 每次大脑调用记录 token/模型/估算费用，usage 命令 + 仪表盘展示 |
+| 5 | 备份恢复 | backup create/verify/restore 全链路测试通过 |
+| 6 | 语音 | 仪表盘语音输入（浏览器识别）+ 朗读（speechSynthesis）；STT Whisper 兼容接口层（stt_base_url 配置） |
+| 7 | 看图 | 网页发图 + agent --image；多模态模型传图，非多模态中文提示 |
+| 8 | 多智能体 | agents add 建隔离目录（各自记忆/配置），--agent 指定聊天，bind 绑通道 |
+| 9 | 主动心跳 | system heartbeat 定时检查提醒/通道/HEARTBEAT.md 并通知 |
+| 10 | 技能/插件市场 | skills install github:用户/仓库/路径；plugins install npm:包名 / github:用户/仓库 |
+| 11 | 发布渠道 | packaging/ 下 winget/Scoop/Homebrew 清单 + Dockerfile/docker-compose（哈希占位，发布时替换） |
+| 12 | 桌面端 exe | electron-builder NSIS+portable 配置完整，猫头鹰图标，打包步骤见 README（需 Windows 真机打包） |

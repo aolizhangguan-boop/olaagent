@@ -1,0 +1,46 @@
+{
+  "name": "olaagent",
+  "version": "3.0.0",
+  "description": "属于你自己的智能体：Python/Node 双运行时，终端安装，可选模型/版本/通道，终端+网页仪表盘+桌面三窗口，支持 MCP",
+  "bin": {
+    "olaagent": "bin/olaagent.js"
+  },
+  "files": [
+    "bin",
+    "node",
+    "olaagent",
+    "desktop",
+    "install.ps1",
+    "install.sh",
+    "README.md",
+    "COMMANDS.md",
+    "LICENSE",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+    "packaging",
+    "Dockerfile",
+    "docker-compose.yml"
+  ],
+  "engines": {
+    "node": ">=16"
+  },
+  "license": "MIT",
+  "author": "olaagent contributors",
+  "homepage": "https://github.com/aolizhangguan-boop/olaagent#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aolizhangguan-boop/olaagent.git"
+  },
+  "bugs": {
+    "url": "https://github.com/aolizhangguan-boop/olaagent/issues"
+  },
+  "keywords": [
+    "agent",
+    "ai-agent",
+    "assistant",
+    "mcp",
+    "chatbot",
+    "olaagent",
+    "智能体"
+  ]
+}

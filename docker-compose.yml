@@ -1,0 +1,39 @@
+# olaagent Docker Compose：一条命令起本地服务 + 网页仪表盘。
+#
+# 用法：
+#   docker compose build
+#   docker compose run --rm olaagent python olaagent/agent.py setup   # 首次配置向导
+#   docker compose up -d                                              # 后台启动
+#   浏览器打开 http://127.0.0.1:8765
+#
+# 程序已支持 OLA_HOST 环境变量（见 Dockerfile 文件头与
+#    packaging/README.md）。程序不支持时容器能起、但宿主机端口连不上。
+services:
+  olaagent:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: olaagent:3.0.0
+    container_name: olaagent
+    restart: unless-stopped
+    environment:
+      # 只在容器内绑 0.0.0.0；宿主机侧靠下方端口映射只绑 127.0.0.1 收口。
+      OLA_HOST: "0.0.0.0"
+      OLA_PORT: "8765"
+      OLA_NO_BROWSER: "1"
+    ports:
+      # 只绑宿主机回环地址：本机浏览器能开，局域网/公网连不进来。
+      # 不要改成 "8765:8765"，那会把带 API Key 的本地服务暴露到所有网卡。
+      - "127.0.0.1:8765:8765"
+    volumes:
+      # 持久化数据目录：容器删了重建，data/ 与 workspace/ 还在。
+      # 注意：config.json / memory.md 等在 /app/olaagent/ 根下，
+      # 目前未挂 volume（整目录挂载会遮住程序代码、挡住升级），
+      # 容器重建前请先备份；待程序支持独立数据目录后再补挂载，
+      # 见 packaging/README.md 的「已知限制」。
+      - olaagent-data:/app/olaagent/data
+      - olaagent-workspace:/app/olaagent/workspace
+
+volumes:
+  olaagent-data:
+  olaagent-workspace:

@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+config.json
+data/
+profiles/
+memory-backup-*.md
+*.log

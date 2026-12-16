@@ -1,0 +1,19 @@
+# 用户数据与密钥，永远不要提交
+config.json
+olaagent/config.json
+data/
+olaagent/data/
+profiles/
+olaagent/profiles/
+olaagent/memory.md
+memory-backup-*.md
+olaagent/memory-backup-*.md
+*.log
+
+# 缓存与构建产物
+__pycache__/
+*.pyc
+node_modules/
+desktop/dist/
+desktop/node_modules/
+.DS_Store

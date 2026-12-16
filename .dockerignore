@@ -1,0 +1,10 @@
+.git
+**/__pycache__
+**/config.json
+**/data
+**/profiles
+olaagent/memory.md
+olaagent/workspace
+tests
+desktop/dist
+desktop/node_modules

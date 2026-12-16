@@ -1,0 +1,173 @@
+# -*- coding: utf-8 -*-
+"""终端命令：models / channels / config / doctor / update。"""
+import socket
+import sys
+
+from ..core.config import (ABILITIES_DIR, APP_HOME, CHANNELS, CONFIG_FILE,
+                           PORT, PROVIDERS, VERSION, VERSION_CHANNELS,
+                           channel_label, ensure_dirs, load_config,
+                           mask_secret, provider_by_id, save_config,
+                           version_channel_label)
+from .setup import test_connection
+
+
+def cmd_models():
+    cfg = load_config()
+    print("可选的大脑服务商和模型（运行 olaagent setup 选择）：\n")
+    for prov in PROVIDERS:
+        mark = "  ← 当前" if prov["id"] == cfg.get("provider") else ""
+        print("%s（%s）%s" % (prov["label"], prov["id"], mark))
+        print("  接口：%s" % (prov["base_url"] or "自定义填写"))
+        print("  模型：%s" % ("、".join(prov["models"]) if prov["models"] else "自定义填写"))
+        print("  Key：%s\n" % ("需要" if prov["need_key"] else "不需要（本地运行）"))
+    print("当前使用：%s · %s" % (provider_by_id(cfg.get("provider"))["label"], cfg["model"]))
+    return 0
+
+
+def cmd_channels():
+    cfg = load_config()
+    print("通道状态（运行 olaagent setup 选择）：\n")
+    for ch in CHANNELS:
+        on = ch["id"] in cfg.get("channels", [])
+        extra = ""
+        if ch["id"] == "feishu_webhook":
+            extra = "，已填地址" if cfg.get("feishu_webhook") else "，还没填 webhook 地址"
+        if ch["id"] == "feishu_bot":
+            extra = ("，凭证已存本机，事件回调 /channels/feishu/event"
+                     if cfg.get("feishu_app_id")
+                     else "，还没填 App ID/Secret（channels login feishu_bot）")
+        if ch["id"] == "telegram":
+            extra = ("，Bot Token 已存本机，长轮询收发"
+                     if cfg.get("telegram_bot_token")
+                     else "，还没填 Bot Token（channels login telegram）")
+        if ch["id"] in ("discord", "whatsapp", "wechat"):
+            extra = "，插件式预留（配置入口已就绪）"
+        print("  %s %s%s" % ("[开]" if on else "[关]", ch["label"], extra))
+    print("\n主通道：%s" % channel_label(cfg.get("channel", "web")))
+    return 0
+
+
+CONFIG_KEYS = ["name", "provider", "model", "base_url", "api_key", "channel",
+               "telegram_bot_token", "discord_bot_token", "whatsapp_token",
+               "wechat_app_id", "wechat_app_secret", "feishu_verification_token",
+               "tts_provider", "stt_base_url", "stt_api_key", "stt_model",
+               "version_channel", "feishu_webhook", "feishu_app_id", "feishu_app_secret"]
+SECRET_KEYS = {"api_key", "feishu_webhook", "feishu_app_secret",
+               "telegram_bot_token", "discord_bot_token", "whatsapp_token",
+               "wechat_app_secret", "feishu_verification_token", "stt_api_key"}
+
+
+def print_config(cfg):
+    prov = provider_by_id(cfg.get("provider"))
+    print("当前配置（文件 %s）：" % CONFIG_FILE)
+    print("  name            = %s" % cfg["name"])
+    print("  provider        = %s（%s）" % (prov["id"], prov["label"]))
+    print("  model           = %s" % cfg["model"])
+    print("  base_url        = %s" % cfg["base_url"])
+    print("  api_key         = %s" % (mask_secret(cfg["api_key"]) or "（未填）"))
+    print("  channel         = %s（%s）" % (cfg.get("channel"), channel_label(cfg.get("channel", ""))))
+    print("  channels        = %s" % ",".join(cfg.get("channels", [])))
+    print("  version_channel = %s（%s）" % (cfg.get("version_channel"),
+                                          version_channel_label(cfg.get("version_channel", ""))))
+    print("  feishu_webhook  = %s" % (mask_secret(cfg["feishu_webhook"]) or "（未填）"))
+    print("  feishu_app_id   = %s" % (cfg.get("feishu_app_id") or "（未填）"))
+    print("  feishu_app_secret = %s" % (mask_secret(cfg.get("feishu_app_secret", "")) or "（未填）"))
+
+
+def cmd_config(args):
+    ensure_dirs()
+    cfg = load_config()
+    if args and args[0] == "set":
+        pairs = args[1:]
+        if not pairs:
+            print("用法：olaagent config set 键=值，如 config set model=deepseek-reasoner")
+            print("可改的键：%s" % "、".join(CONFIG_KEYS))
+            return 1
+        for pair in pairs:
+            if "=" not in pair:
+                print("看不懂这一项：%s（要写成 键=值）" % pair)
+                return 1
+            key, value = pair.split("=", 1)
+            key, value = key.strip(), value.strip()
+            if key not in CONFIG_KEYS:
+                print("没有这个键：%s。可改的键：%s" % (key, "、".join(CONFIG_KEYS)))
+                return 1
+            if key == "provider" and value not in [p["id"] for p in PROVIDERS]:
+                print("服务商只能选：%s" % "、".join(p["id"] for p in PROVIDERS))
+                return 1
+            if key == "version_channel" and value not in [v["id"] for v in VERSION_CHANNELS]:
+                print("版本通道只能选：stable（稳定版）或 beta（尝鲜版）")
+                return 1
+            if key == "channel" and value not in [c["id"] for c in CHANNELS]:
+                print("通道只能选：%s" % "、".join(c["id"] for c in CHANNELS))
+                return 1
+            cfg[key] = value
+            if key == "channel" and value not in cfg.get("channels", []):
+                cfg["channels"] = [value] + list(cfg.get("channels", []))
+            shown = mask_secret(value) if key in SECRET_KEYS else value
+            print("已设置 %s = %s" % (key, shown))
+        save_config(cfg)
+        return 0
+    print_config(cfg)
+    print("\n修改：olaagent config set 键=值；重新选服务商/模型/通道：olaagent setup")
+    return 0
+
+
+def cmd_doctor(args):
+    ensure_dirs()
+    cfg = load_config()
+    prov = provider_by_id(cfg.get("provider"))
+    print("olaagent 自检（doctor）\n")
+    ok_all = True
+
+    def line(ok, text):
+        nonlocal ok_all
+        ok_all = ok_all and ok
+        print("  %s %s" % ("[好]" if ok else "[注意]", text))
+
+    line(sys.version_info >= (3, 8), "Python 版本 %s" % sys.version.split()[0])
+    line(CONFIG_FILE.exists(), "配置文件 %s%s" % (CONFIG_FILE, "" if CONFIG_FILE.exists()
+                                                else "（还没生成，运行 olaagent setup）"))
+    line(True, "大脑：%s · 模型 %s" % (prov["label"], cfg["model"]))
+    if prov["need_key"]:
+        line(bool(cfg.get("api_key")), "API Key %s" % ("已填（" + mask_secret(cfg["api_key"]) + "）"
+                                                       if cfg.get("api_key") else "还没填，运行 olaagent setup"))
+    else:
+        line(True, "本地大脑，不需要 Key（记得先启动 Ollama）")
+    line(True, "通道：%s；版本通道：%s" % (
+        "、".join(channel_label(c) for c in cfg.get("channels", [])),
+        version_channel_label(cfg.get("version_channel", ""))))
+    # 端口是否可用
+    sock = socket.socket()
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        sock.bind(("127.0.0.1", PORT))
+        line(True, "本地端口 %d 空闲，olaagent start 可以启动" % PORT)
+    except OSError:
+        line(False, "本地端口 %d 被占用（ola 可能已经在运行，或别的程序占了）" % PORT)
+    finally:
+        sock.close()
+    for fname, desc in [("identity.md", "性格文件"), ("owner.md", "主人资料"),
+                        ("memory.md", "长期记忆")]:
+        line((APP_HOME / fname).exists(), "%s %s" % (desc, fname))
+    abilities = sorted(ABILITIES_DIR.glob("*.md")) if ABILITIES_DIR.exists() else []
+    line(bool(abilities), "本事文件夹 abilities/ 里有 %d 个本事" % len(abilities))
+    if "--net" in args:
+        ok, msg = test_connection(cfg)
+        line(ok, "网络测试大脑接口：%s" % msg)
+    else:
+        print("  [提示] 想测网络连通大脑接口，运行 olaagent doctor --net")
+    print("\n%s" % ("一切正常，可以运行 olaagent start 或 olaagent chat。"
+                     if ok_all else "有上面标 [注意] 的项，按提示处理后再试。"))
+    return 0 if ok_all else 1
+
+
+def cmd_update():
+    cfg = load_config()
+    vc = version_channel_label(cfg.get("version_channel", "stable"))
+    print("当前版本：olaagent v%s" % VERSION)
+    print("版本通道：%s" % vc)
+    print("检查更新：这一版还没有接更新服务器，所以没有新版可下载，也不会假装有。")
+    print("以后有新版时，会按你选的版本通道推送；想换通道运行 olaagent setup，"
+          "或 olaagent config set version_channel=beta（尝鲜版）/stable（稳定版）。")
+    return 0

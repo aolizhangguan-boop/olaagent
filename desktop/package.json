@@ -1,0 +1,94 @@
+{
+  "author": "olaagent contributors",
+  "build": {
+    "appId": "com.ola.olaagent",
+    "asar": true,
+    "copyright": "Copyright © 2026 olaagent contributors",
+    "directories": {
+      "buildResources": "assets",
+      "output": "dist"
+    },
+    "extraResources": [
+      {
+        "filter": [
+          "**/*",
+          "!tests/**",
+          "!**/__pycache__/**",
+          "!config.json",
+          "!data/**"
+        ],
+        "from": "../olaagent",
+        "to": "olaagent"
+      },
+      {
+        "filter": [
+          "**/*",
+          "!**/__pycache__/**"
+        ],
+        "from": "../node",
+        "to": "node"
+      }
+    ],
+    "files": [
+      "main.js",
+      "assets/**"
+    ],
+    "linux": {
+      "artifactName": "olaagent-${version}.${ext}",
+      "category": "Utility",
+      "icon": "assets/icon.png",
+      "target": [
+        "AppImage"
+      ]
+    },
+    "mac": {
+      "artifactName": "olaagent-${version}.${ext}",
+      "category": "public.app-category.productivity",
+      "icon": "assets/icon.png",
+      "target": [
+        "dmg"
+      ]
+    },
+    "nsis": {
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "olaagent-${version}-setup.${ext}",
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "deleteAppDataOnUninstall": false,
+      "installerHeaderIcon": "assets/icon.ico",
+      "installerIcon": "assets/icon.ico",
+      "oneClick": false,
+      "shortcutName": "olaagent",
+      "uninstallerIcon": "assets/icon.ico"
+    },
+    "portable": {
+      "artifactName": "olaagent-${version}-portable.${ext}"
+    },
+    "productName": "olaagent",
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    }
+  },
+  "description": "olaagent 桌面端：猫头鹰图标，打开就是仪表盘窗口",
+  "devDependencies": {
+    "electron": "^31.0.0",
+    "electron-builder": "^24.13.3"
+  },
+  "homepage": "https://github.com/aolizhangguan-boop/olaagent#readme",
+  "license": "MIT",
+  "main": "main.js",
+  "name": "olaagent-desktop",
+  "scripts": {
+    "dist": "electron-builder",
+    "dist:linux": "electron-builder --linux AppImage",
+    "dist:mac": "electron-builder --mac dmg",
+    "dist:win": "electron-builder --win nsis portable",
+    "pack": "electron-builder --dir",
+    "start": "electron ."
+  },
+  "version": "3.0.0"
+}

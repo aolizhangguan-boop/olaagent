@@ -1,0 +1,53 @@
+{
+  "autoupdate": {
+    "url": "https://github.com/aolizhangguan-boop/olaagent/releases/download/v$version/olaagent-$version.zip"
+  },
+  "bin": "olaagent.cmd",
+  "checkver": {
+    "github": "https://github.com/aolizhangguan-boop/olaagent"
+  },
+  "description": "属于你自己的智能体（浅蓝猫头鹰）：Python/Node 双运行时，终端+网页仪表盘+桌面三窗口，支持 MCP",
+  "hash": "0000000000000000000000000000000000000000000000000000000000000000",
+  "homepage": "https://github.com/aolizhangguan-boop/olaagent",
+  "installer": {
+    "script": [
+      "$wrapper = @(",
+      "    '@echo off',",
+      "    'setlocal',",
+      "    'set \"OLA_HOME=%~dp0\"',",
+      "    'where python >nul 2>nul',",
+      "    'if %ERRORLEVEL%==0 (',",
+      "    '  python \"%OLA_HOME%olaagent\\agent.py\" %*',",
+      "    '  exit /b %ERRORLEVEL%',",
+      "    ')',",
+      "    'where py >nul 2>nul',",
+      "    'if %ERRORLEVEL%==0 (',",
+      "    '  py -3 \"%OLA_HOME%olaagent\\agent.py\" %*',",
+      "    '  exit /b %ERRORLEVEL%',",
+      "    ')',",
+      "    'where node >nul 2>nul',",
+      "    'if %ERRORLEVEL%==0 (',",
+      "    '  node \"%OLA_HOME%bin\\olaagent.js\" %*',",
+      "    '  exit /b %ERRORLEVEL%',",
+      "    ')',",
+      "    'echo olaagent needs Python 3.8+ or Node.js 16+, install one:',",
+      "    'echo   scoop install python   or   scoop install nodejs-lts',",
+      "    'exit /b 1'",
+      ")",
+      "Set-Content -Path \"$dir\\olaagent.cmd\" -Value $wrapper -Encoding ASCII"
+    ]
+  },
+  "license": "MIT",
+  "notes": [
+    "运行时二选一：装 Python 3.8+ 或 Node.js 16+ 任意一个即可（scoop install python 或 scoop install nodejs-lts）。",
+    "安装后先运行 olaagent setup 跟着中文向导配置，再用 olaagent chat（终端）或 olaagent dashboard（网页仪表盘 http://127.0.0.1:8765）。",
+    "bin 垫片说明：zip 里没有现成的 .exe，安装时由 installer.script 生成 olaagent.cmd 包装脚本，Scoop 再为它建 shim；包装脚本优先用 Python 跑 olaagent\\agent.py，没有 Python 时改用 Node 跑 bin\\olaagent.js，两个都没有会中文提示安装。",
+    "注意：config.json / memory.md 等数据在程序目录内，scoop update 前建议先 olaagent backup create 备份。"
+  ],
+  "suggest": {
+    "Node.js": "nodejs-lts",
+    "Python": "python"
+  },
+  "url": "https://github.com/aolizhangguan-boop/olaagent/releases/download/v3.0.0/olaagent-3.0.0.zip",
+  "version": "3.0.0"
+}
