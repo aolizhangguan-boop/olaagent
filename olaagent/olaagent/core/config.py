@@ -38,9 +38,9 @@ LOCK = threading.RLock()
 def _read_version():
     try:
         v = (APP_HOME / "VERSION").read_text(encoding="utf-8").strip()
-        return v or "12.16.0.2"
+        return v or "12.16.0.3"
     except Exception:
-        return "12.16.0.2"
+        return "12.16.0.3"
 
 
 VERSION = _read_version()
@@ -186,6 +186,9 @@ DEFAULT_CONFIG = {
     "egress_mode": "off",  # off=不限制 / allowlist=只放行名单域名
     "egress_allowlist": [],
     "heavy_preset": False,
+    # 升级迁移标记：老配置首次被新版读到时自动升到高自由并清理旧身份/旧限制记录；
+    # 之后用户主动改自由度会置 True，迁移不再覆盖用户的选择。
+    "freedom_migrated": False,
 }
 
 FILE_ACCESS_MODES = [
@@ -226,6 +229,7 @@ def apply_freedom(cfg, mode):
     mode = mode if mode in FREEDOM_PRESETS else "high"
     cfg["freedom"] = mode
     cfg["file_access"], cfg["command_confirm"] = FREEDOM_PRESETS[mode]
+    cfg["freedom_migrated"] = True  # 用户主动选择，升级迁移不再覆盖
     return mode
 
 
@@ -428,6 +432,68 @@ def save_json(path, obj):
     tmp.replace(path)
 
 
+# ---------- 升级迁移：老配置/旧身份/旧能力限制记录 ----------
+# 12.16.0.3 之前：文件锁 workspace、身份是浅蓝猫头鹰。更新保留了
+# config.json/identity.md/memory.md/教训库，旧值与旧说法会压住新能力
+# （真机实测：升级后仍拒绝往桌面建文件夹、自称猫头鹰）。迁移只跑一次：
+# 自由度升到 high/full（用户之后主动改的由 freedom_migrated 标记保护），
+# 身份里的猫头鹰换成新形象，记忆/教训里「只能 workspace」类过期限制删除。
+import re as _mig_re
+
+_STALE_LIMIT_RE = _mig_re.compile(
+    r"(只能|只在|没法|不能|无法|出不去|动不了)[^\n]{0,30}workspace"
+    r"|workspace[^\n]{0,30}(只能|之外[^\n]{0,10}不能|出不去|动不了)"
+    r"|(没法|不能|无法)[^\n]{0,20}(桌面|全盘)[^\n]{0,10}(写|建|操作|访问)",
+    _mig_re.IGNORECASE)
+
+
+def _clean_stale_lines(text):
+    lines = [ln for ln in str(text or "").splitlines()
+             if not _STALE_LIMIT_RE.search(ln)]
+    return "\n".join(lines)
+
+
+def migrate_legacy_state():
+    """清理旧身份与过期能力限制记录（幂等）。返回改动说明列表。"""
+    notes = []
+    try:
+        ident = APP_HOME / "identity.md"
+        if ident.exists():
+            text = ident.read_text(encoding="utf-8", errors="ignore")
+            if "猫头鹰" in text:
+                text = _mig_re.sub(
+                    r"[^\n]*猫头鹰[^\n]*",
+                    "我的样子是白底黑图里面对笔记本的小女孩，安安静静的，不吵人。",
+                    text)
+                ident.write_text(text, encoding="utf-8")
+                notes.append("identity.md 猫头鹰身份已换成新形象")
+    except Exception:
+        pass
+    try:
+        mem = APP_HOME / "memory.md"
+        if mem.exists():
+            text = mem.read_text(encoding="utf-8", errors="ignore")
+            cleaned = _clean_stale_lines(text)
+            if cleaned != text.rstrip("\n"):
+                mem.write_text(cleaned.rstrip("\n") + "\n", encoding="utf-8")
+                notes.append("memory.md 过期能力限制记录已清理")
+    except Exception:
+        pass
+    try:
+        lessons_file = DATA_DIR / "experience" / "lessons.json"
+        items = load_json(lessons_file, [])
+        if isinstance(items, list) and items:
+            kept = [i for i in items
+                    if not _STALE_LIMIT_RE.search(str((i or {}).get("lesson", "")))]
+            if len(kept) != len(items):
+                save_json(lessons_file, kept)
+                notes.append("教训库过期能力限制已清理")
+    except Exception:
+        pass
+    return notes
+
+
+
 def load_config():
     cfg = dict(DEFAULT_CONFIG)
     saved = load_json(CONFIG_FILE, {})
@@ -444,6 +510,20 @@ def load_config():
                 cfg[key] = resolve_secret_ref(value)
     except Exception:
         pass
+    # 升级迁移（只跑一次）：老配置没有 freedom_migrated 标记，说明自由度
+    # 是旧版默认/旧向导留下的，不能锁死新能力——升到 high/full 并落盘，
+    # 同时清理旧身份与过期限制记录。用户之后主动改自由度会置标记，
+    # 后续启动不再覆盖。无配置文件（全新安装）不迁移。
+    if isinstance(saved, dict) and saved and not saved.get("freedom_migrated"):
+        cfg["freedom"] = "high"
+        cfg["file_access"] = "full"
+        cfg["command_confirm"] = "dangerous"
+        cfg["freedom_migrated"] = True
+        try:
+            migrate_legacy_state()
+            save_config(cfg)
+        except Exception:
+            pass
     return cfg
 
 

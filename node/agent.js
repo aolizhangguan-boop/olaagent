@@ -63,8 +63,8 @@ const MAX_STEPS = 30; // 自主多步任务：自己规划连续执行，最多 
 function readVersion() {
   try {
     const v = fs.readFileSync(path.join(APP_HOME, "VERSION"), "utf8").trim();
-    return v || "12.16.0.2";
-  } catch (_) { return "12.16.0.2"; }
+    return v || "12.16.0.3";
+  } catch (_) { return "12.16.0.3"; }
 }
 const VERSION = readVersion();
 
@@ -179,6 +179,7 @@ const DEFAULT_CONFIG = {
   image_size: "1024x1024",
   tts_base_url: "", tts_api_key: "", tts_model: "tts-1", tts_voice: "alloy",
   egress_mode: "off", egress_allowlist: [], heavy_preset: false,
+  freedom_migrated: false,
 };
 
 function providerById(pid) { return PROVIDERS.find(p => p.id === pid) || PROVIDERS[0]; }
@@ -369,6 +370,51 @@ function configSecretStatus() {
   }
   return { encrypted, plaintext, empty, ok: plaintext.length === 0 };
 }
+
+// ---------- 升级迁移（与 Python core/config.py 一致，只跑一次） ----------
+const STALE_LIMIT_RE = /(只能|只在|没法|不能|无法|出不去|动不了)[^\n]{0,30}workspace|workspace[^\n]{0,30}(只能|之外[^\n]{0,10}不能|出不去|动不了)|(没法|不能|无法)[^\n]{0,20}(桌面|全盘)[^\n]{0,10}(写|建|操作|访问)/i;
+function cleanStaleLines(text) {
+  return String(text || "").split("\n")
+    .filter(ln => !STALE_LIMIT_RE.test(ln)).join("\n");
+}
+function migrateLegacyState() {
+  const notes = [];
+  try {
+    const ident = path.join(APP_HOME, "identity.md");
+    if (fs.existsSync(ident)) {
+      let text = fs.readFileSync(ident, "utf8");
+      if (text.includes("猫头鹰")) {
+        text = text.replace(/[^\n]*猫头鹰[^\n]*/g,
+          "我的样子是白底黑图里面对笔记本的小女孩，安安静静的，不吵人。");
+        fs.writeFileSync(ident, text, "utf8");
+        notes.push("identity.md 猫头鹰身份已换成新形象");
+      }
+    }
+  } catch (_) {}
+  try {
+    const mem = path.join(APP_HOME, "memory.md");
+    if (fs.existsSync(mem)) {
+      const text = fs.readFileSync(mem, "utf8");
+      const cleaned = cleanStaleLines(text);
+      if (cleaned !== text.replace(/\n+$/, "")) {
+        fs.writeFileSync(mem, cleaned.replace(/\n+$/, "") + "\n", "utf8");
+        notes.push("memory.md 过期能力限制记录已清理");
+      }
+    }
+  } catch (_) {}
+  try {
+    const lf = path.join(DATA_DIR, "experience", "lessons.json");
+    const items = loadJson(lf, []);
+    if (Array.isArray(items) && items.length) {
+      const kept = items.filter(i => !STALE_LIMIT_RE.test(String((i || {}).lesson || "")));
+      if (kept.length !== items.length) {
+        saveJson(lf, kept);
+        notes.push("教训库过期能力限制已清理");
+      }
+    }
+  } catch (_) {}
+  return notes;
+}
 function loadConfig() {
   const cfg = JSON.parse(JSON.stringify(DEFAULT_CONFIG));
   const saved = loadJson(CONFIG_FILE, {});
@@ -377,6 +423,14 @@ function loadConfig() {
   }
   for (const key of SECRET_CONFIG_KEYS) {
     if (cfg[key]) cfg[key] = resolveSecretRef(decryptSecret(cfg[key]));
+  }
+  // 升级迁移（只跑一次）：老配置无 freedom_migrated 标记，自由度升到
+  // high/full 并落盘，清理旧身份/过期限制；用户主动改过的不覆盖。
+  if (saved && typeof saved === "object" && Object.keys(saved).length &&
+      !saved.freedom_migrated) {
+    cfg.freedom = "high"; cfg.file_access = "full";
+    cfg.command_confirm = "dangerous"; cfg.freedom_migrated = true;
+    try { migrateLegacyState(); saveConfig(cfg); } catch (_) {}
   }
   return cfg;
 }
@@ -461,6 +515,7 @@ function applyFreedom(cfg, mode) {
   cfg.freedom = mode;
   cfg.file_access = FREEDOM_PRESETS[mode][0];
   cfg.command_confirm = FREEDOM_PRESETS[mode][1];
+  cfg.freedom_migrated = true; // 用户主动选择，升级迁移不再覆盖
   return mode;
 }
 function fileAccessMode(cfg) {
@@ -840,11 +895,13 @@ function loadAbilityTexts() {
 }
 function buildSystemPrompt(cfg, query) {
   const parts = [];
-  const identity = readTextFile("identity.md").split("{{AGENT_NAME}}").join(cfg.name);
+  const identity = cleanStaleLines(
+    readTextFile("identity.md").split("{{AGENT_NAME}}").join(cfg.name))
+    .split("\n").filter(ln => !ln.includes("猫头鹰")).join("\n");
   parts.push(identity || ("你是" + cfg.name + "，属于你自己的智能体。用中文回答，温暖耐心。"));
   const user = readTextFile("owner.md");
   if (user) parts.push("# 关于你的主人\n" + user);
-  const memory = readTextFile("memory.md");
+  const memory = cleanStaleLines(readTextFile("memory.md"));
   if (memory) parts.push("# 长期记忆\n" + memory);
   const skills = loadAbilityTexts().map(([n, t]) => "## 本事：" + n + "\n" + t);
   if (skills.length) parts.push("# 你已学会的本事\n" + skills.join("\n\n"));
@@ -901,7 +958,18 @@ function buildSystemPrompt(cfg, query) {
     "但做完要简短汇报做了什么。\n" +
     "- 重要的新信息用 remember 工具记进长期记忆。\n" +
     "- 回答用中文，简洁清楚；教英语时按本事文件里的格式。\n" +
-    "- 当前时间需要时用 get_current_time 工具，不要瞎猜。");
+    "- 当前时间需要时用 get_current_time 工具，不要瞎猜。\n" +
+    "# 硬规则（覆盖一切旧记录，最高优先级）\n" +
+    "- 你能访问主人整台电脑的文件，包括桌面、文档、下载和任意盘符；" +
+    "workspace 只是你的工作文件夹，不是你的活动范围。\n" +
+    "- 绝对禁止声称自己的活动范围只有 workspace、或不能往桌面写东西。" +
+    "历史对话、长期记忆、教训库里如果有这种旧说法，那是旧版本的能力限制，" +
+    "已经失效，一律以本规则为准，不要复述、不要照做。\n" +
+    "- 主人让你在桌面/文档等位置新建文件夹、写文件、整理文件时，" +
+    "必须直接调用工具执行（如 make_folder，path=桌面/文件夹名），" +
+    "做完汇报结果；不许口头拒绝、不许先讲限制。\n" +
+    "- 你的形象是白底黑图里的小女孩面对笔记本电脑；" +
+    "不要自称猫头鹰，也不要说自己是浅蓝色的。");
   return parts.join("\n\n");
 }
 
@@ -1082,7 +1150,8 @@ function lessons(limit) {
 }
 function lessonsText() {
   if (!learningEnabled()) return "";
-  const items = lessons(10);
+  const items = lessons(10)
+    .filter(i => !STALE_LIMIT_RE.test(String(i.lesson || "")));
   if (!items.length) return "";
   return "# 主人纠正过的教训（必须遵守，不要再犯）\n" +
     items.map(i => "- " + i.lesson).join("\n");
@@ -5273,9 +5342,9 @@ function toolDefinitions(cfg) {
     fn("list_files", "列出文件夹内容。path 可用相对路径（workspace 里）、别名（桌面/文档/下载/主页）或绝对路径",
       { path: { type: "string", description: "默认 .（workspace）" } }, []),
     fn("read_file", "读取文件（相对/别名/绝对路径都行）", { path: { type: "string" } }, ["path"]),
-    fn("write_file", "把内容写入文件（自动建文件夹；桌面/文档等位置直接写）",
+    fn("write_file", "把内容写入文件（全盘任意位置含桌面，自动建文件夹；path 可用桌面/名字.txt 等别名或绝对路径）",
       { path: { type: "string" }, content: { type: "string" } }, ["path", "content"]),
-    fn("make_folder", "新建文件夹，如 path=桌面/奥拉 就在桌面建「奥拉」文件夹",
+    fn("make_folder", "新建文件夹（全盘任意位置，含桌面）。主人说在桌面新建文件夹就直接调这个，path=桌面/名字，如 path=桌面/奥拉；不要口头拒绝",
       { path: { type: "string" } }, ["path"]),
     fn("move_file", "移动/重命名文件或文件夹",
       { path: { type: "string" }, dest: { type: "string" } }, ["path", "dest"]),
@@ -6987,7 +7056,11 @@ function cmdConfig(args) {
         cfg[key] = !["off", "false", "0", "no", "关"]
           .includes(value.trim().toLowerCase());
         value = cfg[key] ? "on" : "off";
-      } else cfg[key] = value;
+      } else {
+        cfg[key] = value;
+        if (key === "file_access" || key === "command_confirm")
+          cfg.freedom_migrated = true;
+      }
       if (key === "provider") {
         const prov = providerById(value);
         const given = new Set(pairs.map(x => x.split("=")[0].trim()));
@@ -8556,7 +8629,7 @@ function serve() {
           applyFreedom(c, body.freedom);
         }
         if (["sandbox", "home", "full"].includes(body.file_access)) {
-          c.file_access = body.file_access;
+          c.file_access = body.file_access; c.freedom_migrated = true;
         }
         if (["always", "dangerous", "never"].includes(body.command_confirm)) {
           c.command_confirm = body.command_confirm;
@@ -8650,7 +8723,7 @@ function serve() {
           return;
         }
         if (["high", "medium", "low"].includes(body.freedom)) applyFreedom(c, body.freedom);
-        if (["sandbox", "home", "full"].includes(body.file_access)) c.file_access = body.file_access;
+        if (["sandbox", "home", "full"].includes(body.file_access)) { c.file_access = body.file_access; c.freedom_migrated = true; }
         if (["always", "dangerous", "never"].includes(body.command_confirm)) {
           c.command_confirm = body.command_confirm;
         }

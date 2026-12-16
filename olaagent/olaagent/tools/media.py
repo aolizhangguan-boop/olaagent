@@ -125,7 +125,7 @@ def tool_generate_image(args, cfg=None):
     cfg = _cfg(cfg)
     prompt = str(args.get("prompt") or args.get("text") or "").strip()
     if not prompt:
-        return "没说要画什么。给 prompt（图片描述），比如「一只浅蓝色的猫头鹰」。"
+        return "没说要画什么。给 prompt（图片描述），比如「白底黑图小女孩面对笔记本」。"
     key = _api_key(cfg, "image_api_key")
     if not key:
         return ("还没配生图用的 API Key，不能生成图片。在设置里填 "

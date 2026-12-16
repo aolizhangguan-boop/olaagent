@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""12.16.0.2 客户端+六项差距测试（Python 真实现 + UI/Electron/logo 结构）。
+"""12.16.0.3 客户端+六项差距测试（Python 真实现 + UI/Electron/logo 结构）。
 
 覆盖：配置加密、工具策略、安全审计、会话、子代理/目标/路由、自动化、
 记忆检索、真流式、飞书/Telegram/Discord mock、Web API 契约、新 logo。

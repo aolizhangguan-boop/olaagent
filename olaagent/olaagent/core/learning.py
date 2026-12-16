@@ -283,6 +283,11 @@ def lessons_text():
     items = lessons(10)
     if not items:
         return ""
+    from .config import _STALE_LIMIT_RE
+    items = [i for i in items
+             if not _STALE_LIMIT_RE.search(str(i.get("lesson", "")))]
+    if not items:
+        return ""
     lines = ["# 主人纠正过的教训（必须遵守，不要再犯）"]
     lines += ["- %s" % i.get("lesson", "") for i in items]
     return "\n".join(lines)

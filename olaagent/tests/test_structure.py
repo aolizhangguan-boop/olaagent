@@ -40,8 +40,8 @@ for mod in MODULES:
         check("模块可导入 " + mod, False, e)
 
 from olaagent.core.config import VERSION  # noqa: E402
-check("版本号 12.16.0.2", VERSION == "12.16.0.2", VERSION)
-check("VERSION 文件", (APP / "VERSION").read_text(encoding="utf-8").strip() == "12.16.0.2")
+check("版本号 12.16.0.3", VERSION == "12.16.0.3", VERSION)
+check("VERSION 文件", (APP / "VERSION").read_text(encoding="utf-8").strip() == "12.16.0.3")
 check("ARCHITECTURE.md 在位", (APP / "ARCHITECTURE.md").exists())
 check("CHANGELOG.md 在位", (APP / "CHANGELOG.md").exists())
 check("ui/index.html 在位", (APP / "olaagent/ui/index.html").exists())

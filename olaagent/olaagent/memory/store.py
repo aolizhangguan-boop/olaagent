@@ -6,7 +6,8 @@ from datetime import datetime
 
 from ..abilities.loader import load_ability_texts
 from ..core.config import (APP_HOME, LOCK, USER_HOME, VERSION,
-                           file_access_mode, freedom_mode)
+                           _clean_stale_lines, file_access_mode,
+                           freedom_mode)
 
 
 def read_text_file(name):
@@ -29,7 +30,11 @@ def append_memory(content):
 
 def build_system_prompt(cfg):
     parts = []
-    identity = read_text_file("identity.md").replace("{{AGENT_NAME}}", cfg["name"])
+    identity = _clean_stale_lines(
+        read_text_file("identity.md").replace("{{AGENT_NAME}}", cfg["name"]))
+    # 旧身份残留（猫头鹰）即使文件没迁移干净，也不许进系统提示
+    identity = "\n".join(
+        ln for ln in identity.splitlines() if "猫头鹰" not in ln)
     if identity:
         parts.append(identity)
     else:
@@ -37,7 +42,7 @@ def build_system_prompt(cfg):
     user = read_text_file("owner.md")
     if user:
         parts.append("# 关于你的主人\n" + user)
-    memory = read_text_file("memory.md")
+    memory = _clean_stale_lines(read_text_file("memory.md"))
     if memory:
         parts.append("# 长期记忆\n" + memory)
     skill_texts = ["## 本事：%s\n%s" % (name, text)
@@ -94,7 +99,18 @@ def build_system_prompt(cfg):
         "但做完要简短汇报做了什么。\n"
         "- 重要的新信息用 remember 工具记进长期记忆。\n"
         "- 回答用中文，简洁清楚；教英语时按本事文件里的格式。\n"
-        "- 当前时间需要时用 get_current_time 工具，不要瞎猜。"
+        "- 当前时间需要时用 get_current_time 工具，不要瞎猜。\n"
+        "# 硬规则（覆盖一切旧记录，最高优先级）\n"
+        "- 你能访问主人整台电脑的文件，包括桌面、文档、下载和任意盘符；"
+        "workspace 只是你的工作文件夹，不是你的活动范围。\n"
+        "- 绝对禁止声称自己的活动范围只有 workspace、或不能往桌面写东西。"
+        "历史对话、长期记忆、教训库里如果有这种旧说法，那是旧版本的能力限制，"
+        "已经失效，一律以本规则为准，不要复述、不要照做。\n"
+        "- 主人让你在桌面/文档等位置新建文件夹、写文件、整理文件时，"
+        "必须直接调用工具执行（如 make_folder，path=桌面/文件夹名），"
+        "做完汇报结果；不许口头拒绝、不许先讲限制。\n"
+        "- 你的形象是白底黑图里的小女孩面对笔记本电脑；"
+        "不要自称猫头鹰，也不要说自己是浅蓝色的。"
         % (VERSION, file_access_mode(cfg), USER_HOME, freedom)
     )
     return "\n\n".join(parts)

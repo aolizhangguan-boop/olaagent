@@ -599,6 +599,7 @@ class Handler(BaseHTTPRequestHandler):
                 apply_freedom(cfg, body["freedom"])
             if body.get("file_access") in ("sandbox", "home", "full"):
                 cfg["file_access"] = body["file_access"]
+                cfg["freedom_migrated"] = True  # 用户主动选择，不被迁移覆盖
             if body.get("command_confirm") in ("always", "dangerous", "never"):
                 cfg["command_confirm"] = body["command_confirm"]
             for key in ("tts_provider", "stt_base_url", "stt_model", "theme",
@@ -826,6 +827,7 @@ class Handler(BaseHTTPRequestHandler):
                 apply_freedom(cfg, body["freedom"])
             if body.get("file_access") in ("sandbox", "home", "full"):
                 cfg["file_access"] = body["file_access"]
+                cfg["freedom_migrated"] = True  # 用户主动选择，不被迁移覆盖
             if body.get("command_confirm") in ("always", "dangerous", "never"):
                 cfg["command_confirm"] = body["command_confirm"]
             with LOCK:

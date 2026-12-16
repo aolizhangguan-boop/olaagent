@@ -181,6 +181,8 @@ def cmd_config(args):
                 value = "on" if cfg[key] else "off"
             else:
                 cfg[key] = value
+                if key in ("file_access", "command_confirm"):
+                    cfg["freedom_migrated"] = True
             if key == "provider":
                 prov = provider_by_id(value)
                 given = {x.split("=", 1)[0].strip() for x in pairs
