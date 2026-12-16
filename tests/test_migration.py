@@ -51,11 +51,16 @@ def make_old_env(tag):
         "- 温暖、耐心。\n", encoding="utf-8")
     (home / "memory.md").write_text(
         "# 长期记忆\n- 主人喜欢浅蓝色\n"
+        "- 我是小太阳，一只浅蓝色猫头鹰\n"
         "- 我的文件只能放在 workspace 文件夹里，没法往桌面写东西\n",
+        encoding="utf-8")
+    (home / "owner.md").write_text(
+        "# 主人\n- 主人的智能体是浅蓝色猫头鹰\n- 主人在学英语\n",
         encoding="utf-8")
     (home / "data" / "experience" / "lessons.json").write_text(json.dumps([
         {"id": "a", "lesson": "文件只能在 workspace 里操作，不要碰桌面"},
         {"id": "b", "lesson": "教英语先拆小词"},
+        {"id": "c", "lesson": "打招呼时自称浅蓝色猫头鹰"},
     ], ensure_ascii=False), encoding="utf-8")
     env = dict(os.environ, OLA_AGENT_HOME=str(home), OLA_USER_HOME=str(user),
                OLA_NO_BROWSER="1")
@@ -131,6 +136,10 @@ def run_case(tag, cmd, snippet):
               "桌面" in out["make_folder_desc"]
               and "不要口头拒绝" in out["make_folder_desc"],
               out["make_folder_desc"])
+        for fname in ("memory.md", "owner.md"):
+            txt = (home / fname).read_text(encoding="utf-8")
+            check(tag + " " + fname + " 猫头鹰残留已清理",
+                  "猫头鹰" not in txt, txt)
         ident = (home / "identity.md").read_text(encoding="utf-8")
         check(tag + " identity 文件猫头鹰已换新形象",
               "猫头鹰" not in ident and "小女孩" in ident, ident)

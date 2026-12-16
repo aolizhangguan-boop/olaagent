@@ -285,6 +285,8 @@ def _market_catalog(query=""):
             "name": e.get("name", ""),
             "description": e.get("description", ""),
             "version": e.get("version", ""),
+            "author": e.get("author", ""),
+            "tags": e.get("tags") or [],
             "installed": e.get("id") in installed
                          or e.get("name") in installed,
         } for e in search_registry(kind, query)]
@@ -334,6 +336,35 @@ def _market_install(kind, item_id):
         return {"ok": False, "kind": kind, "id": entry.get("id", item_id),
                 "name": name, "installed": False,
                 "error": "安装失败：%s" % e}
+
+
+def _market_uninstall(kind, item_id):
+    """卸载市场技能/插件，返回结果 dict。"""
+    kind = {"skill": "skill", "skills": "skill",
+            "plugin": "plugin", "plugins": "plugin"}.get(
+                str(kind or "").strip().lower())
+    item_id = str(item_id or "").strip()
+    if not kind or not item_id:
+        return {"ok": False, "error": "要卸的是技能还是插件没说清（kind/id）。"}
+    from ..core.ecosystem import (find_registry_entry,
+                                  uninstall_plugin_entry,
+                                  uninstall_skill_entry)
+    entry = find_registry_entry(kind + "s", item_id)
+    if not entry:
+        return {"ok": False, "kind": kind, "id": item_id,
+                "error": "市场里没找到这个%s：%s" % (
+                    "技能" if kind == "skill" else "插件", item_id)}
+    name = entry.get("name") or entry.get("id") or item_id
+    try:
+        removed = (uninstall_skill_entry(entry) if kind == "skill"
+                   else uninstall_plugin_entry(entry))
+        return {"ok": True, "kind": kind, "id": entry.get("id", item_id),
+                "name": name, "installed": False,
+                "message": ("「%s」卸载好了。" % name) if removed
+                           else "「%s」本来就没装。" % name}
+    except Exception as e:
+        return {"ok": False, "kind": kind, "id": entry.get("id", item_id),
+                "name": name, "error": "卸载失败：%s" % e}
 
 
 def _usage_summary():
@@ -847,6 +878,10 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 self.send_json(_market_install(body.get("kind"),
                                                body.get("id")))
+        elif path == "/api/market/uninstall":
+            with LOCK:
+                self.send_json(_market_uninstall(body.get("kind"),
+                                                 body.get("id")))
         elif path in ("/api/browser/pause", "/api/browser/resume",
                       "/api/browser/stop"):
             state = load_json(DATA_DIR / "browser_state.json", {})

@@ -634,7 +634,7 @@ function iconPath() {
 
 // 恢复上次窗口位置；显示器拔了/分辨率变了导致窗口在屏幕外时只恢复大小。
 function restoredWindowBounds() {
-  const fallback = { width: 1180, height: 800 };
+  const fallback = { width: 1280, height: 840 };
   const saved = settings.window;
   if (!saved || typeof saved !== "object") return fallback;
   const width = Math.max(860, Math.min(4000, Number(saved.width) || fallback.width));
@@ -678,7 +678,7 @@ function createWindow(options) {
     icon: iconPath(),
     show: false,
     autoHideMenuBar: false,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? "#10151d" : "#eaf4ff",
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#16171a" : "#faf9f6",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       nodeIntegration: false,

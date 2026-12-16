@@ -63,8 +63,8 @@ const MAX_STEPS = 30; // 自主多步任务：自己规划连续执行，最多 
 function readVersion() {
   try {
     const v = fs.readFileSync(path.join(APP_HOME, "VERSION"), "utf8").trim();
-    return v || "12.16.0.3";
-  } catch (_) { return "12.16.0.3"; }
+    return v || "12.16.0.4";
+  } catch (_) { return "12.16.0.4"; }
 }
 const VERSION = readVersion();
 
@@ -377,6 +377,7 @@ function cleanStaleLines(text) {
   return String(text || "").split("\n")
     .filter(ln => !STALE_LIMIT_RE.test(ln)).join("\n");
 }
+let legacyCleaned = false;
 function migrateLegacyState() {
   const notes = [];
   try {
@@ -391,22 +392,26 @@ function migrateLegacyState() {
       }
     }
   } catch (_) {}
-  try {
-    const mem = path.join(APP_HOME, "memory.md");
-    if (fs.existsSync(mem)) {
-      const text = fs.readFileSync(mem, "utf8");
-      const cleaned = cleanStaleLines(text);
-      if (cleaned !== text.replace(/\n+$/, "")) {
-        fs.writeFileSync(mem, cleaned.replace(/\n+$/, "") + "\n", "utf8");
-        notes.push("memory.md 过期能力限制记录已清理");
+  for (const fname of ["memory.md", "owner.md"]) {
+    try {
+      const mem = path.join(APP_HOME, fname);
+      if (fs.existsSync(mem)) {
+        const text = fs.readFileSync(mem, "utf8");
+        const cleaned = cleanStaleLines(text).split("\n")
+          .filter(ln => !ln.includes("猫头鹰")).join("\n");
+        if (cleaned !== text.replace(/\n+$/, "")) {
+          fs.writeFileSync(mem, cleaned.replace(/\n+$/, "") + "\n", "utf8");
+          notes.push(fname + " 过期限制/旧形象记录已清理");
+        }
       }
-    }
-  } catch (_) {}
+    } catch (_) {}
+  }
   try {
     const lf = path.join(DATA_DIR, "experience", "lessons.json");
     const items = loadJson(lf, []);
     if (Array.isArray(items) && items.length) {
-      const kept = items.filter(i => !STALE_LIMIT_RE.test(String((i || {}).lesson || "")));
+      const kept = items.filter(i => !STALE_LIMIT_RE.test(String((i || {}).lesson || ""))
+        && !String((i || {}).lesson || "").includes("猫头鹰"));
       if (kept.length !== items.length) {
         saveJson(lf, kept);
         notes.push("教训库过期能力限制已清理");
@@ -430,7 +435,11 @@ function loadConfig() {
       !saved.freedom_migrated) {
     cfg.freedom = "high"; cfg.file_access = "full";
     cfg.command_confirm = "dangerous"; cfg.freedom_migrated = true;
-    try { migrateLegacyState(); saveConfig(cfg); } catch (_) {}
+    try { saveConfig(cfg); } catch (_) {}
+  }
+  if (!legacyCleaned) {
+    legacyCleaned = true;
+    try { migrateLegacyState(); } catch (_) {}
   }
   return cfg;
 }
@@ -899,9 +908,11 @@ function buildSystemPrompt(cfg, query) {
     readTextFile("identity.md").split("{{AGENT_NAME}}").join(cfg.name))
     .split("\n").filter(ln => !ln.includes("猫头鹰")).join("\n");
   parts.push(identity || ("你是" + cfg.name + "，属于你自己的智能体。用中文回答，温暖耐心。"));
-  const user = readTextFile("owner.md");
-  if (user) parts.push("# 关于你的主人\n" + user);
-  const memory = cleanStaleLines(readTextFile("memory.md"));
+  const user = readTextFile("owner.md").split("\n")
+    .filter(ln => !ln.includes("猫头鹰")).join("\n");
+  if (user.trim()) parts.push("# 关于你的主人\n" + user);
+  const memory = cleanStaleLines(readTextFile("memory.md")).split("\n")
+    .filter(ln => !ln.includes("猫头鹰")).join("\n");
   if (memory) parts.push("# 长期记忆\n" + memory);
   const skills = loadAbilityTexts().map(([n, t]) => "## 本事：" + n + "\n" + t);
   if (skills.length) parts.push("# 你已学会的本事\n" + skills.join("\n\n"));
@@ -1151,7 +1162,8 @@ function lessons(limit) {
 function lessonsText() {
   if (!learningEnabled()) return "";
   const items = lessons(10)
-    .filter(i => !STALE_LIMIT_RE.test(String(i.lesson || "")));
+    .filter(i => !STALE_LIMIT_RE.test(String(i.lesson || ""))
+      && !String(i.lesson || "").includes("猫头鹰"));
   if (!items.length) return "";
   return "# 主人纠正过的教训（必须遵守，不要再犯）\n" +
     items.map(i => "- " + i.lesson).join("\n");
@@ -7340,7 +7352,7 @@ function marketCatalog(query) {
   }
   const items = (kind, installed) => searchRegistry(kind, query || "").map(e => ({
     id: e.id || "", name: e.name || "", description: e.description || "",
-    version: e.version || "",
+    version: e.version || "", author: e.author || "", tags: e.tags || [],
     installed: installed.has(e.id) || installed.has(e.name),
   }));
   return { ok: true, q: query || "",
@@ -7374,6 +7386,29 @@ async function marketInstall(kind, itemId) {
   } catch (e) {
     return { ok: false, kind, id: entry.id || itemId, name,
       installed: false, error: "安装失败：" + e.message };
+  }
+}
+
+function marketUninstall(kind, itemId) {
+  const kindMap = { skill: "skill", skills: "skill", plugin: "plugin", plugins: "plugin" };
+  kind = kindMap[String(kind || "").trim().toLowerCase()];
+  itemId = String(itemId || "").trim();
+  if (!kind || !itemId) return { ok: false, error: "要卸的是技能还是插件没说清（kind/id）。" };
+  const entry = findRegistryEntry(kind + "s", itemId);
+  if (!entry) {
+    return { ok: false, kind, id: itemId,
+      error: "市场里没找到这个" + (kind === "skill" ? "技能" : "插件") + "：" + itemId };
+  }
+  const name = entry.name || entry.id || itemId;
+  try {
+    const removed = kind === "skill" ? uninstallSkillEntry(entry)
+                                     : uninstallPluginEntry(entry);
+    return { ok: true, kind, id: entry.id || itemId, name, installed: false,
+      message: removed ? ("「" + name + "」卸载好了。")
+                       : ("「" + name + "」本来就没装。") };
+  } catch (e) {
+    return { ok: false, kind, id: entry.id || itemId, name,
+      error: "卸载失败：" + e.message };
   }
 }
 
@@ -8742,6 +8777,10 @@ function serve() {
     } else if (req.method === "POST" && p === "/api/market/install") {
       readBody(async body => {
         sendJson(res, await marketInstall(body.kind, body.id));
+      });
+    } else if (req.method === "POST" && p === "/api/market/uninstall") {
+      readBody(body => {
+        sendJson(res, marketUninstall(body.kind, body.id));
       });
     } else if (req.method === "POST" && p === "/api/sessions/action") {
       readBody(body => {
@@ -11637,6 +11676,30 @@ async function installPluginEntry(entry) {
   const meta = loadPluginManifest(dest);
   if (!meta) throw new Error("插件 " + pid + " 没有可读的 manifest.json");
   return registerPlugin(meta, dest);
+}
+function uninstallSkillEntry(entry) {
+  const name = entry.name || entry.id || "";
+  const dest = path.join(ABILITIES_DIR, name + ".md");
+  if (fs.existsSync(dest)) { fs.unlinkSync(dest); return true; }
+  return false;
+}
+function uninstallPluginEntry(entry) {
+  const pid = entry.id || entry.name || "";
+  const data = pluginsRegistryData();
+  const before = data.plugins.length;
+  data.plugins = data.plugins.filter(p => p.id !== pid && p.name !== entry.name);
+  if (data.plugins.length !== before) saveData("plugins.json", data);
+  const dest = path.join(WORKSPACE, "plugins", pid);
+  let removed = false;
+  try {
+    if (fs.existsSync(dest) &&
+        path.dirname(path.resolve(dest)) ===
+          path.resolve(path.join(WORKSPACE, "plugins"))) {
+      fs.rmSync(dest, { recursive: true, force: true });
+      removed = true;
+    }
+  } catch (_) {}
+  return removed || data.plugins.length !== before;
 }
 function installPluginDir(srcDir) {
   ensureDirs();

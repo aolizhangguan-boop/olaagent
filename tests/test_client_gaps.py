@@ -360,6 +360,23 @@ def main():
     check("UI favicon/header 为新 logo", base64.b64encode(logo256).decode() in html)
     check("品牌文案不再猫头鹰", "猫头鹰" not in html and "猫头鹰" not in main_js
           and "猫头鹰" not in package["description"])
+    # 12.16.0.4 控制台 UI：侧边栏导航/顶部细栏/悬浮输入卡/文档流
+    for needle in ('id="sidebar"', 'id="topbar"', 'id="workspacePath"',
+                   'id="connDot"', 'id="versionBadge"', 'id="freedomSelect"',
+                   "默认（完全访问）", 'id="thinkingSelect"', 'id="modelSelect"',
+                   "navAutomation", "navPlugin", "owner-bar", "tool-card",
+                   "msg-head", "--bg-side:#f4f2ec"):
+        check("控制台 UI 含 " + needle, needle in html)
+    import re as _re
+    _ids = _re.findall(r'id="([^"]+)"', html)
+    check("UI 无重复 id", len(_ids) == len(set(_ids)),
+          [i for i in set(_ids) if _ids.count(i) > 1])
+    check("UI 默认浅色", "ola_theme')||'light'" in html)
+    # 市场页：插件/Skills/技能工坊页签 + 分类 chips + 精选/热门 + 卸载
+    for needle in ("marketTabWorkshop", "技能工坊", "marketChips",
+                   "MARKET_FEATURED", "精选", "热门", "查看全部",
+                   "/api/market/uninstall", "marketCategory", "电脑操控"):
+        check("市场页含 " + needle, needle in html)
     server.shutdown()
     return finish()
 

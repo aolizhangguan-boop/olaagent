@@ -39,10 +39,13 @@ def build_system_prompt(cfg):
         parts.append(identity)
     else:
         parts.append("你是%s，属于你自己的智能体。用中文回答，温暖耐心。" % cfg["name"])
-    user = read_text_file("owner.md")
-    if user:
+    user = "\n".join(ln for ln in read_text_file("owner.md").splitlines()
+                     if "猫头鹰" not in ln)
+    if user.strip():
         parts.append("# 关于你的主人\n" + user)
-    memory = _clean_stale_lines(read_text_file("memory.md"))
+    memory = "\n".join(
+        ln for ln in _clean_stale_lines(read_text_file("memory.md")).splitlines()
+        if "猫头鹰" not in ln)
     if memory:
         parts.append("# 长期记忆\n" + memory)
     skill_texts = ["## 本事：%s\n%s" % (name, text)

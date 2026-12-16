@@ -282,6 +282,37 @@ def install_plugin_entry(entry):
     return register_plugin(meta, dest)
 
 
+def uninstall_skill_entry(entry):
+    """卸载市场技能：删 abilities/<中文名>.md。返回是否真删了。"""
+    name = entry.get("name") or entry.get("id") or ""
+    dest = ABILITIES_DIR / (name + ".md")
+    if dest.is_file():
+        dest.unlink()
+        return True
+    return False
+
+
+def uninstall_plugin_entry(entry):
+    """卸载市场插件：注销登记 + 删除 workspace/plugins/<id>/。"""
+    pid = entry.get("id") or entry.get("name") or ""
+    data = plugins_registry_data()
+    before = len(data["plugins"])
+    data["plugins"] = [p for p in data["plugins"]
+                       if p.get("id") != pid and p.get("name") != entry.get("name")]
+    if len(data["plugins"]) != before:
+        save_plugins_registry(data)
+    dest = WORKSPACE / "plugins" / pid
+    removed = False
+    # 只删 workspace/plugins 下的目录，防路径穿越
+    try:
+        if dest.is_dir() and dest.resolve().parent == (WORKSPACE / "plugins").resolve():
+            shutil.rmtree(dest)
+            removed = True
+    except Exception:
+        pass
+    return removed or len(data["plugins"]) != before
+
+
 def install_plugin_dir(src_dir):
     """从本地目录安装插件（复制到 workspace/plugins/<id>/）。"""
     ensure_dirs()

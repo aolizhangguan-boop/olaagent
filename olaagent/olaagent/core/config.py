@@ -38,9 +38,9 @@ LOCK = threading.RLock()
 def _read_version():
     try:
         v = (APP_HOME / "VERSION").read_text(encoding="utf-8").strip()
-        return v or "12.16.0.3"
+        return v or "12.16.0.4"
     except Exception:
-        return "12.16.0.3"
+        return "12.16.0.4"
 
 
 VERSION = _read_version()
@@ -453,6 +453,9 @@ def _clean_stale_lines(text):
     return "\n".join(lines)
 
 
+_legacy_cleaned = False
+
+
 def migrate_legacy_state():
     """清理旧身份与过期能力限制记录（幂等）。返回改动说明列表。"""
     notes = []
@@ -469,22 +472,29 @@ def migrate_legacy_state():
                 notes.append("identity.md 猫头鹰身份已换成新形象")
     except Exception:
         pass
-    try:
-        mem = APP_HOME / "memory.md"
-        if mem.exists():
-            text = mem.read_text(encoding="utf-8", errors="ignore")
-            cleaned = _clean_stale_lines(text)
-            if cleaned != text.rstrip("\n"):
-                mem.write_text(cleaned.rstrip("\n") + "\n", encoding="utf-8")
-                notes.append("memory.md 过期能力限制记录已清理")
-    except Exception:
-        pass
+    # memory.md / owner.md 里的旧形象（猫头鹰）说法一并清理：
+    # 真机实测 identity 清干净后，问候语仍自称猫头鹰，来源是这里。
+    for fname in ("memory.md", "owner.md"):
+        try:
+            mem = APP_HOME / fname
+            if mem.exists():
+                text = mem.read_text(encoding="utf-8", errors="ignore")
+                cleaned = "\n".join(
+                    ln for ln in _clean_stale_lines(text).splitlines()
+                    if "猫头鹰" not in ln)
+                if cleaned != text.rstrip("\n"):
+                    mem.write_text(cleaned.rstrip("\n") + "\n",
+                                   encoding="utf-8")
+                    notes.append(fname + " 过期限制/旧形象记录已清理")
+        except Exception:
+            pass
     try:
         lessons_file = DATA_DIR / "experience" / "lessons.json"
         items = load_json(lessons_file, [])
         if isinstance(items, list) and items:
             kept = [i for i in items
-                    if not _STALE_LIMIT_RE.search(str((i or {}).get("lesson", "")))]
+                    if not _STALE_LIMIT_RE.search(str((i or {}).get("lesson", "")))
+                    and "猫头鹰" not in str((i or {}).get("lesson", ""))]
             if len(kept) != len(items):
                 save_json(lessons_file, kept)
                 notes.append("教训库过期能力限制已清理")
@@ -520,8 +530,16 @@ def load_config():
         cfg["command_confirm"] = "dangerous"
         cfg["freedom_migrated"] = True
         try:
-            migrate_legacy_state()
             save_config(cfg)
+        except Exception:
+            pass
+    # 旧身份/过期限制清理：幂等，每进程跑一次。不能只绑上面的一次性
+    # 迁移——已迁移用户 memory/owner 里仍可能残留猫头鹰说法（真机实测）。
+    global _legacy_cleaned
+    if not _legacy_cleaned:
+        _legacy_cleaned = True
+        try:
+            migrate_legacy_state()
         except Exception:
             pass
     return cfg
