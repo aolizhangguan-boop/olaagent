@@ -104,7 +104,7 @@ def main():
     proc = start_app(home)
     try:
         page = http("/")
-        check("页面冒烟：标题 olaagent + 新版 logo + 控制台浅蓝强调", "olaagent" in page and "data:image/png;base64" in page and "#38bdf8" in page and "marketTabWorkshop" in page)
+        check("页面冒烟：标题 olaagent + 新版 logo + 控制台蓝光强调", "olaagent" in page and "data:image/png;base64" in page and "#22d3ee" in page and "marketTabWorkshop" in page)
         check("页面无绿色系配色", "green" not in page.lower() and "#2e7d32" not in page)
 
         s = http("/api/settings")

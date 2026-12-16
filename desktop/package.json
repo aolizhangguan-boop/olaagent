@@ -135,7 +135,7 @@
       ]
     }
   },
-  "description": "olaagent 桌面端：新版 logo（白底黑图小女孩面对笔记本），打开就是仪表盘；托盘、全局快捷键、开机自启、主题与窗口记忆",
+  "description": "olaagent 桌面端：新版 logo（黑底发光蓝线条小女孩面对笔记本），打开就是仪表盘；托盘、全局快捷键、开机自启、主题与窗口记忆",
   "devDependencies": {
     "electron": "^31.0.0",
     "electron-builder": "^24.13.3"
@@ -155,5 +155,5 @@
     "pack": "electron-builder --dir",
     "start": "electron ."
   },
-  "version": "12.16.0.5"
+  "version": "12.16.0.6"
 }

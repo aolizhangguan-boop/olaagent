@@ -450,6 +450,12 @@ def _call_openai_stream(cfg, messages, on_delta):
                 return msg
             continue
         delta = choices[0].get("delta") or choices[0].get("message") or {}
+        think = delta.get("reasoning_content") or delta.get("reasoning") or ""
+        if think:
+            try:
+                on_delta(think, "reasoning")
+            except TypeError:
+                pass
         text = delta.get("content") or ""
         if text:
             content_parts.append(text)
@@ -511,6 +517,11 @@ def _call_anthropic_stream(cfg, messages, on_delta):
                 block["text"] = block.get("text", "") + delta["text"]
                 content_parts.append(delta["text"])
                 on_delta(delta["text"])
+            elif delta.get("type") == "thinking_delta" and delta.get("thinking"):
+                try:
+                    on_delta(delta["thinking"], "reasoning")
+                except TypeError:
+                    pass
             elif delta.get("type") == "input_json_delta":
                 block["arguments"] = block.get("arguments", "") + \
                     str(delta.get("partial_json") or "")
@@ -556,7 +567,12 @@ def _call_gemini_stream(cfg, messages, on_delta):
         parts = ((candidates[0].get("content") or {}).get("parts")
                  if candidates else []) or []
         for part in parts:
-            if part.get("text"):
+            if part.get("text") and part.get("thought"):
+                try:
+                    on_delta(part["text"], "reasoning")
+                except TypeError:
+                    pass
+            elif part.get("text"):
                 content_parts.append(part["text"])
                 on_delta(part["text"])
             elif part.get("functionCall"):
@@ -680,10 +696,15 @@ def call_llm_stream(cfg, messages, on_delta):
     for attempt in chain:
         emitted = {"value": False}
 
-        def _emit(text, _emitted=emitted):
+        def _emit(text, kind="content", _emitted=emitted):
             if text:
-                _emitted["value"] = True
-                on_delta(text)
+                if kind != "reasoning":
+                    _emitted["value"] = True
+                try:
+                    on_delta(text, kind)
+                except TypeError:
+                    if kind != "reasoning":
+                        on_delta(text)
 
         _check_cancel(attempt)
         try:

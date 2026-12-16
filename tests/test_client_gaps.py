@@ -364,16 +364,16 @@ def main():
     for needle in ('id="sidebar"', 'id="topbar"', 'id="workspacePath"',
                    'id="connDot"', 'id="versionBadge"', 'id="freedomSelect"',
                    "默认（完全访问）", 'id="thinkingSelect"', 'id="modelSelect"',
-                   "navAutomation", "navPlugin", "owner-bar", "tool-card",
+                   "navAutomation", "navMarket", "owner-bar", "tool-card",
                    "msg-head", "--bg-side:#f4f2ec"):
         check("控制台 UI 含 " + needle, needle in html)
     import re as _re
     _ids = _re.findall(r'id="([^"]+)"', html)
     check("UI 无重复 id", len(_ids) == len(set(_ids)),
           [i for i in set(_ids) if _ids.count(i) > 1])
-    check("UI 默认浅色", "ola_theme')||'light'" in html)
-    # 市场页：插件/Skills/技能工坊页签 + 分类 chips + 精选/热门 + 卸载
-    for needle in ("marketTabWorkshop", "技能工坊", "marketChips",
+    check("UI 默认黑客黑", "ola_theme')||'dark'" in html)
+    # 市场页：能力扩展/技能库/我的本事页签 + 分类 chips + 精选/热门 + 卸载
+    for needle in ("marketTabWorkshop", "我的本事", "marketChips",
                    "MARKET_FEATURED", "精选", "热门", "查看全部",
                    "/api/market/uninstall", "marketCategory", "电脑操控"):
         check("市场页含 " + needle, needle in html)

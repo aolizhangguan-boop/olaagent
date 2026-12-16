@@ -316,7 +316,10 @@ def run_loop(state):
         try:
             if state.get("on_event"):
                 _streaming = {"on": False}
-                def _on_delta(text, _state=state, _flag=_streaming):
+                def _on_delta(text, kind="content", _state=state, _flag=_streaming):
+                    if kind == "reasoning":
+                        _state["on_event"]({"type": "reasoning", "text": text})
+                        return
                     if not _flag["on"]:
                         _flag["on"] = True
                         emit_progress(_state, "organizing", "整理回复中")

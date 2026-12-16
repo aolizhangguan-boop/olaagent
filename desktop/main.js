@@ -70,7 +70,7 @@ function log(level, message) {
 
 // ---------------- 桌面设置（userData/desktop-settings.json） ----------------
 const DEFAULT_SETTINGS = {
-  theme: "system", // system | light | dark
+  theme: "dark", // system | light | dark（默认黑客黑）
   autostart: false,
   hotkey: "Alt+Space",
   closeToTray: true,
@@ -691,7 +691,7 @@ function createWindow(options) {
     icon: iconPath(),
     show: false,
     autoHideMenuBar: false,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? "#16171a" : "#faf9f6",
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#000000" : "#faf9f6",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       nodeIntegration: false,

@@ -63,8 +63,8 @@ const MAX_STEPS = 30; // 自主多步任务：自己规划连续执行，最多 
 function readVersion() {
   try {
     const v = fs.readFileSync(path.join(APP_HOME, "VERSION"), "utf8").trim();
-    return v || "12.16.0.5";
-  } catch (_) { return "12.16.0.5"; }
+    return v || "12.16.0.6";
+  } catch (_) { return "12.16.0.6"; }
 }
 const VERSION = readVersion();
 
@@ -192,7 +192,7 @@ const DEFAULT_CONFIG = {
   dingtalk_webhook: "", dingtalk_secret: "", feishu_encrypt_key: "",
   discord_allowed_channels: [], discord_allowed_users: [],
   feishu_allowed_chats: [], telegram_require_mention: false,
-  theme: "light", desktop_hotkey: "Alt+Space",
+  theme: "dark", language: "zh-CN", desktop_hotkey: "Alt+Space",
   desktop_autostart: false, close_to_tray: true,
   thinking: "auto", search_provider: "duckduckgo",
   search_api_key: "", search_base_url: "",
@@ -500,7 +500,7 @@ function migrateLegacyState() {
       let text = fs.readFileSync(ident, "utf8");
       if (text.includes("猫头鹰")) {
         text = text.replace(/[^\n]*猫头鹰[^\n]*/g,
-          "我的样子是白底黑图里面对笔记本的小女孩，安安静静的，不吵人。");
+          "我的样子是黑底发光蓝线条里戴耳机面对笔记本的小女孩，安安静静的，不吵人。");
         fs.writeFileSync(ident, text, "utf8");
         notes.push("identity.md 猫头鹰身份已换成新形象");
       }
@@ -674,7 +674,8 @@ function publicSettings(cfg) {
     stt_model: cfg.stt_model || "whisper-1",
     has_stt_key: !!cfg.stt_api_key,
     stt_api_key_masked: maskSecret(cfg.stt_api_key || ""),
-    theme: cfg.theme || "light",
+    theme: cfg.theme || "dark",
+    language: cfg.language || "zh-CN",
     desktop_hotkey: cfg.desktop_hotkey || "Alt+Space",
     desktop_autostart: !!cfg.desktop_autostart,
     close_to_tray: cfg.close_to_tray !== false,
@@ -1309,7 +1310,7 @@ function buildSystemPrompt(cfg, query) {
     "allow/ask/deny 策略审批，危险操作永远确认。\n" +
     "- 你有终端、网页仪表盘和桌面客户端三种窗口，客户端支持流式对话、"+
     "模型切换、任务/目标、市场、学习、电脑记录和一键更新。\n" +
-    "- 你的标志是白底黑图：小女孩面对笔记本电脑。\n" +
+    "- 你的标志是黑底发光蓝线条：小女孩戴耳机面对笔记本电脑。\n" +
     "- 主人的用户目录是 " + USER_HOME + "，桌面就在它下面的 Desktop 文件夹。\n" +
     "# 做事规则（干活规矩，帮你把活干对）\n" +
     "- 先计划后执行：多步任务先列步骤，一步一步做；每步做完验证结果" +
@@ -1346,7 +1347,7 @@ function buildSystemPrompt(cfg, query) {
     "- 主人让你在桌面/文档等位置新建文件夹、写文件、整理文件时，" +
     "必须直接调用工具执行（如 make_folder，path=桌面/文件夹名），" +
     "做完汇报结果；不许口头拒绝、不许先讲限制。\n" +
-    "- 你的形象是白底黑图里的小女孩面对笔记本电脑；" +
+    "- 你的形象是黑底发光蓝线条里的小女孩戴耳机面对笔记本电脑；" +
     "不要自称猫头鹰，也不要说自己是浅蓝色的。");
   return parts.join("\n\n");
 }
@@ -6448,6 +6449,8 @@ function createOpenAIStreamParser(onDelta) {
         return;
       }
       const delta = choice.delta || choice.message || {};
+      const think = delta.reasoning_content || delta.reasoning || "";
+      if (think) onDelta(think, "reasoning");
       const text = delta.content || "";
       if (text) { state.contentParts.push(text); onDelta(text); }
       for (const tc of delta.tool_calls || []) {
@@ -6508,6 +6511,8 @@ function createAnthropicStreamParser(onDelta) {
           block.text = (block.text || "") + delta.text;
           state.contentParts.push(delta.text);
           onDelta(delta.text);
+        } else if (delta.type === "thinking_delta" && delta.thinking) {
+          onDelta(delta.thinking, "reasoning");
         } else if (delta.type === "input_json_delta") {
           block.arguments = (block.arguments || "") +
             String(delta.partial_json || "");
@@ -6549,7 +6554,8 @@ function createGeminiStreamParser(onDelta) {
       const parts = candidates.length
         ? ((candidates[0].content || {}).parts || []) : [];
       for (const part of parts) {
-        if (part.text) { state.contentParts.push(part.text); onDelta(part.text); }
+        if (part.text && part.thought) { onDelta(part.text, "reasoning"); }
+        else if (part.text) { state.contentParts.push(part.text); onDelta(part.text); }
         else if (part.functionCall) {
           state.toolCalls.push({
             id: "call_" + state.toolCalls.length, type: "function",
@@ -6927,7 +6933,11 @@ async function runLoop(state) {
     try {
       let streaming = false;
       message = state.on_event
-        ? await callLLMStream(cfg, state.messages, text => {
+        ? await callLLMStream(cfg, state.messages, (text, kind) => {
+            if (kind === "reasoning") {
+              emitEvent(state, { type: "reasoning", text });
+              return;
+            }
             if (!streaming) {
               streaming = true;
               emitProgress(state, "organizing", "整理回复中");
@@ -7579,7 +7589,7 @@ const CONFIG_KEYS = ["name", "provider", "model", "base_url", "api_key", "channe
   "tts_provider", "stt_base_url", "stt_api_key", "stt_model",
   "version_channel", "feishu_webhook", "feishu_app_id", "feishu_app_secret",
   "learning", "freedom", "file_access", "command_confirm",
-  "theme", "desktop_hotkey", "desktop_autostart", "close_to_tray",
+  "theme", "language", "desktop_hotkey", "desktop_autostart", "close_to_tray",
   "telegram_require_mention", "thinking", "search_provider",
   "search_api_key", "search_base_url", "image_base_url", "image_api_key",
   "image_model", "image_size", "tts_base_url", "tts_api_key", "tts_model",
@@ -7890,6 +7900,97 @@ function automationStatus() {
 function securityStatus(cfg) {
   try { return securityAudit(cfg); }
   catch (e) { return { ok: false, checks: [], error: e.message }; }
+}
+// 真实模型检测：问服务商自己有什么模型（与 Python 版同逻辑）
+function cleanApiKey(key) { return String(key || "").replace(/\s+/g, ""); }
+async function fetchLiveModels(providerId, baseUrl, apiKey, refresh) {
+  const prov = providerById(providerId);
+  const base = String(baseUrl || prov.base_url || "").trim().replace(/\/+$/, "");
+  const key = cleanApiKey(apiKey);
+  const result = { ok: false, provider: prov.id,
+    provider_label: prov.label || prov.id, models: [...(prov.models || [])],
+    source: "preset", key_invalid: false, error: "" };
+  if (prov.need_key && !key) {
+    result.error = "还没填 " + (prov.label || prov.id) + " 的 API Key，填好后我去问它真实有什么模型。";
+    return result;
+  }
+  if (!base) { result.error = "接口地址是空的，填好接口地址再检测模型。"; return result; }
+  const cacheFile = path.join(DATA_DIR, "models-cache.json");
+  const ck = crypto.createHash("sha256").update(prov.id + "|" + base + "|" +
+    crypto.createHash("sha256").update(key).digest("hex").slice(0, 12))
+    .digest("hex").slice(0, 24);
+  let cache = loadJson(cacheFile, {});
+  if (!cache || typeof cache !== "object") cache = {};
+  if (!refresh && cache[ck] && cache[ck].models &&
+      Date.now() / 1000 - (cache[ck].at || 0) < 6 * 3600) {
+    result.ok = true; result.models = [...cache[ck].models]; result.source = "cache";
+    return result;
+  }
+  const protocol = prov.protocol || "openai";
+  let url, headers = { "User-Agent": "olaagent/1.0", Accept: "application/json" };
+  if (protocol === "ollama") {
+    url = (base.endsWith("/v1") ? base.slice(0, -3) : base) + "/api/tags";
+  } else if (protocol === "anthropic") {
+    url = base + (base.endsWith("/v1") ? "/models" : "/v1/models");
+    headers["x-api-key"] = key; headers["anthropic-version"] = "2023-06-01";
+  } else if (protocol === "gemini") {
+    url = base + "/models?key=" + key;
+  } else {
+    url = base + (base.endsWith("/v1") ? "/models" : "/v1/models");
+    if (key) headers.Authorization = "Bearer " + key;
+  }
+  let data;
+  try {
+    const resp = await fetch(url, { headers,
+      signal: AbortSignal.timeout(12000) });
+    if (resp.status === 401 || resp.status === 403) {
+      result.key_invalid = true;
+      result.error = (prov.label || prov.id) + " 说这个 Key 无效（HTTP " +
+        resp.status + "）。请重新复制一遍 Key 粘贴，注意不要带空格、不要漏字符，确认是这个服务商的 Key。";
+      return result;
+    }
+    if (!resp.ok) {
+      result.error = "检测模型失败（HTTP " + resp.status + "），先用预置清单。";
+      return result;
+    }
+    data = await resp.json();
+  } catch (e) {
+    result.error = "连不上 " + (prov.label || prov.id) + " 检测模型（" +
+      (e.message || e) + "），先用预置清单。";
+    return result;
+  }
+  let models = [];
+  if (protocol === "ollama") {
+    models = (data.models || []).map(x => x.name || x.model).filter(Boolean);
+  } else if (protocol === "gemini") {
+    models = (data.models || [])
+      .filter(x => !(x.supportedGenerationMethods || []).length ||
+        x.supportedGenerationMethods.includes("generateContent"))
+      .map(x => String(x.name || "").replace(/^models\//, "")).filter(Boolean);
+  } else {
+    models = (data.data || []).map(x => x.id || String(x)).filter(Boolean);
+  }
+  if (!models.length) {
+    result.error = (prov.label || prov.id) + " 没返回模型列表，先用预置清单。";
+    return result;
+  }
+  const def = prov.default_model || "";
+  if (models.includes(def)) { models = models.filter(m => m !== def); models.unshift(def); }
+  cache[ck] = { provider: prov.id, models, at: Math.floor(Date.now() / 1000) };
+  try { saveJson(cacheFile, cache); } catch (_) {}
+  result.ok = true; result.models = models; result.source = "live"; result.error = "";
+  return result;
+}
+async function validateApiKey(providerId, baseUrl, apiKey) {
+  const prov = providerById(providerId);
+  if (!prov.need_key) return ["ok", ""];
+  if (!cleanApiKey(apiKey)) {
+    return ["invalid", "API Key 是空的，请粘贴 " + (prov.label || prov.id) + " 的 Key（不要带空格）。"];
+  }
+  const got = await fetchLiveModels(providerId, baseUrl, apiKey, true);
+  if (got.key_invalid) return ["invalid", got.error];
+  if (got.ok) return ["ok", "Key 验证通过，检测到 " + got.models.length + " 个模型。"];
+  return ["unknown", got.error];
 }
 function modelsPayload(cfg) {
   cfg = cfg || loadConfig();
@@ -9277,8 +9378,17 @@ function serve() {
       catch (e) { sendJson(res, { ok: false, error: e.message, skills: [], plugins: [] }); }
     } else if (req.method === "GET" && p === "/api/reminders") {
       sendJson(res, { reminders: loadJson(REMINDERS_FILE, []) });
+    } else if (req.method === "POST" && p === "/api/models/live") {
+      readBody(async body => {
+        const c = loadConfig();
+        const pid = body.provider || c.provider;
+        const key = cleanApiKey(body.api_key) ||
+          (pid === c.provider ? (c.api_key || "") : "");
+        sendJson(res, await fetchLiveModels(pid, body.base_url || "", key,
+          !!body.refresh));
+      });
     } else if (req.method === "POST" && p === "/api/settings") {
-      readBody(body => {
+      readBody(async body => {
         const c = loadConfig();
         for (const [channel, fields] of Object.entries(CHANNEL_FIELDS)) {
           const values = {};
@@ -9297,7 +9407,20 @@ function serve() {
         if (body.model) c.model = String(body.model).trim();
         if (body.base_url) c.base_url = String(body.base_url).trim();
         const explicitClear = [];
-        if (body.api_key) c.api_key = String(body.api_key).trim();
+        let keyWarning = "";
+        if (body.api_key) {
+          const newKey = cleanApiKey(body.api_key);
+          const [status, note] = await validateApiKey(
+            body.provider || c.provider, body.base_url || c.base_url || "",
+            newKey);
+          if (status === "invalid") {
+            sendJson(res, { ok: false, key_invalid: true,
+              error: note + "没有保存，请重填。" });
+            return;
+          }
+          if (status === "unknown") keyWarning = note;
+          c.api_key = newKey;
+        }
         if (body.clear_key) { c.api_key = ""; explicitClear.push("api_key"); }
         if (body.feishu_webhook) c.feishu_webhook = String(body.feishu_webhook).trim();
         if (body.clear_feishu) { c.feishu_webhook = ""; explicitClear.push("feishu_webhook"); }
@@ -9325,7 +9448,7 @@ function serve() {
           c.command_confirm = body.command_confirm;
         }
         for (const key of ["tts_provider", "stt_base_url", "stt_model",
-            "theme", "desktop_hotkey", "telegram_bot_token",
+            "theme", "language", "desktop_hotkey", "telegram_bot_token",
             "discord_bot_token", "discord_webhook", "wecom_webhook",
             "dingtalk_webhook", "dingtalk_secret",
             "feishu_verification_token", "feishu_encrypt_key",
@@ -9369,7 +9492,9 @@ function serve() {
           saveData("models.json", data);
         }
         saveConfig(c, explicitClear);
-        sendJson(res, publicSettings(c));
+        const payload = publicSettings(c);
+        if (keyWarning) payload.warning = keyWarning;
+        sendJson(res, payload);
       });
     } else if (req.method === "POST" && p === "/api/learning/action") {
       readBody(async body => {

@@ -624,8 +624,20 @@ class Handler(BaseHTTPRequestHandler):
             if body.get("base_url"):
                 cfg["base_url"] = str(body["base_url"]).strip()
             explicit_clear = []
+            key_warning = ""
             if body.get("api_key"):
-                cfg["api_key"] = str(body["api_key"]).strip()
+                from ..core.models_live import clean_key, validate_api_key
+                new_key = clean_key(body["api_key"])
+                v_provider = body.get("provider") or cfg.get("provider")
+                v_base = body.get("base_url") or cfg.get("base_url", "")
+                status, note = validate_api_key(v_provider, v_base, new_key)
+                if status == "invalid":
+                    self.send_json({"ok": False, "key_invalid": True,
+                                    "error": note + "没有保存，请重填。"})
+                    return
+                if status == "unknown":
+                    key_warning = note
+                cfg["api_key"] = new_key
             if body.get("clear_key"):
                 cfg["api_key"] = ""
                 explicit_clear.append("api_key")
@@ -656,7 +668,7 @@ class Handler(BaseHTTPRequestHandler):
                 cfg["freedom_migrated"] = True  # 用户主动选择，不被迁移覆盖
             if body.get("command_confirm") in ("always", "dangerous", "never"):
                 cfg["command_confirm"] = body["command_confirm"]
-            for key in ("tts_provider", "stt_base_url", "stt_model", "theme",
+            for key in ("tts_provider", "stt_base_url", "stt_model", "theme", "language",
                         "desktop_hotkey", "telegram_bot_token",
                         "discord_bot_token", "discord_webhook",
                         "wecom_webhook", "dingtalk_webhook",
@@ -708,7 +720,10 @@ class Handler(BaseHTTPRequestHandler):
                     save_json(DATA_DIR / "models.json", {"fallbacks": []})
             with LOCK:
                 save_config(cfg, explicit_clear=explicit_clear)
-            self.send_json(public_settings(cfg))
+            payload = public_settings(cfg)
+            if key_warning:
+                payload["warning"] = key_warning
+            self.send_json(payload)
         elif path == "/api/sessions/action":
             from ..core.sessions import (archive_session, create_session,
                                          delete_session, pin_session,
@@ -910,6 +925,15 @@ class Handler(BaseHTTPRequestHandler):
             result["checked_at"] = _time.time()
             save_json(DATA_DIR / "update_check.json", result)
             self.send_json({"ok": True, "update": _update_status()})
+        elif path == "/api/models/live":
+            from ..core.models_live import clean_key, fetch_live_models
+            cfg = load_config()
+            pid = body.get("provider") or cfg.get("provider")
+            key = clean_key(body.get("api_key")) or (
+                cfg.get("api_key", "") if pid == cfg.get("provider") else "")
+            self.send_json(fetch_live_models(
+                pid, body.get("base_url") or "", key,
+                refresh=bool(body.get("refresh"))))
         elif path == "/api/market/install":
             with LOCK:
                 self.send_json(_market_install(body.get("kind"),

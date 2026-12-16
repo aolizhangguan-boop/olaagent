@@ -38,9 +38,9 @@ LOCK = threading.RLock()
 def _read_version():
     try:
         v = (APP_HOME / "VERSION").read_text(encoding="utf-8").strip()
-        return v or "12.16.0.5"
+        return v or "12.16.0.6"
     except Exception:
-        return "12.16.0.5"
+        return "12.16.0.6"
 
 
 VERSION = _read_version()
@@ -194,7 +194,8 @@ DEFAULT_CONFIG = {
     # / never（不问；但危险命令永远问）。
     "command_confirm": "dangerous",
     # 客户端外观与系统集成（网页仪表盘和 Electron 共用）。
-    "theme": "light",
+    "theme": "dark",
+    "language": "zh-CN",
     "desktop_hotkey": "Alt+Space",
     "desktop_autostart": False,
     "close_to_tray": True,
@@ -662,7 +663,7 @@ def migrate_legacy_state():
             if "猫头鹰" in text:
                 text = _mig_re.sub(
                     r"[^\n]*猫头鹰[^\n]*",
-                    "我的样子是白底黑图里面对笔记本的小女孩，安安静静的，不吵人。",
+                    "我的样子是黑底发光蓝线条里戴耳机面对笔记本的小女孩，安安静静的，不吵人。",
                     text)
                 ident.write_text(text, encoding="utf-8")
                 notes.append("identity.md 猫头鹰身份已换成新形象")
@@ -893,7 +894,8 @@ def public_settings(cfg):
         "stt_model": cfg.get("stt_model", "whisper-1"),
         "has_stt_key": bool(cfg.get("stt_api_key")),
         "stt_api_key_masked": mask_secret(cfg.get("stt_api_key", "")),
-        "theme": cfg.get("theme", "light"),
+        "theme": cfg.get("theme", "dark"),
+        "language": cfg.get("language", "zh-CN"),
         "desktop_hotkey": cfg.get("desktop_hotkey", "Alt+Space"),
         "desktop_autostart": bool(cfg.get("desktop_autostart")),
         "close_to_tray": bool(cfg.get("close_to_tray", True)),
