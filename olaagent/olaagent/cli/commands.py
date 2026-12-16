@@ -6,21 +6,39 @@ import sys
 from ..core.config import (ABILITIES_DIR, APP_HOME, CHANNELS, CONFIG_FILE,
                            PORT, PROVIDERS, VERSION, VERSION_CHANNELS,
                            channel_label, ensure_dirs, load_config,
-                           mask_secret, provider_by_id, save_config,
+                           PROVIDER_GROUPS, mask_secret, provider_by_id,
+                           save_config, search_providers,
                            version_channel_label)
 from .setup import test_connection
 
 
-def cmd_models():
+def cmd_models(keyword=""):
     cfg = load_config()
-    print("可选的大脑服务商和模型（运行 olaagent setup 选择）：\n")
-    for prov in PROVIDERS:
-        mark = "  ← 当前" if prov["id"] == cfg.get("provider") else ""
-        print("%s（%s）%s" % (prov["label"], prov["id"], mark))
-        print("  接口：%s" % (prov["base_url"] or "自定义填写"))
-        print("  模型：%s" % ("、".join(prov["models"]) if prov["models"] else "自定义填写"))
-        print("  Key：%s\n" % ("需要" if prov["need_key"] else "不需要（本地运行）"))
-    print("当前使用：%s · %s" % (provider_by_id(cfg.get("provider"))["label"], cfg["model"]))
+    providers = search_providers(keyword) if keyword else PROVIDERS
+    print("可选的大脑服务商和模型（共 %d 家，运行 olaagent setup 选择，"
+          "向导里可输关键词搜索）：\n" % len(PROVIDERS))
+    if keyword and not providers:
+        print("没找到含「%s」的服务商。试试：olaagent models list groq" % keyword)
+        return 1
+    for group in PROVIDER_GROUPS:
+        members = [p for p in providers if p.get("group") == group]
+        if not members:
+            continue
+        print("【%s】%d 家" % (group, len(members)))
+        for prov in members:
+            mark = "  ← 当前" if prov["id"] == cfg.get("provider") else ""
+            print("%s（%s）%s" % (prov["label"], prov["id"], mark))
+            print("  接口：%s" % (prov["base_url"] or "自定义填写"))
+            print("  模型：%s" % ("、".join(prov["models"])
+                                 if prov["models"] else "自定义填写"))
+            key_line = "需要" if prov["need_key"] else "不需要（本地运行）"
+            if prov.get("env_key"):
+                key_line += "（环境变量 %s）" % prov["env_key"]
+            if prov.get("protocol") not in ("openai", None):
+                key_line += "；协议 %s" % prov["protocol"]
+            print("  Key：%s\n" % key_line)
+    print("当前使用：%s · %s" % (provider_by_id(cfg.get("provider"))["label"],
+                                 cfg["model"]))
     return 0
 
 
@@ -62,7 +80,8 @@ CONFIG_KEYS = ["name", "provider", "model", "base_url", "api_key", "channel",
                "feishu_encrypt_key", "whatsapp_token",
                "wechat_app_id", "wechat_app_secret", "feishu_verification_token",
                "tts_provider", "stt_base_url", "stt_api_key", "stt_model",
-               "version_channel", "feishu_webhook", "feishu_app_id", "feishu_app_secret"]
+               "version_channel", "feishu_webhook", "feishu_app_id", "feishu_app_secret",
+               "learning"]
 SECRET_KEYS = {"api_key", "feishu_webhook", "feishu_app_secret",
                "telegram_bot_token", "discord_bot_token", "discord_webhook",
                "wecom_webhook", "dingtalk_webhook", "dingtalk_secret",
@@ -114,7 +133,22 @@ def cmd_config(args):
             if key == "channel" and value not in [c["id"] for c in CHANNELS]:
                 print("通道只能选：%s" % "、".join(c["id"] for c in CHANNELS))
                 return 1
-            cfg[key] = value
+            if key == "learning":
+                cfg[key] = value.strip().lower() not in (
+                    "off", "false", "0", "no", "关")
+                value = "on" if cfg[key] else "off"
+            else:
+                cfg[key] = value
+            if key == "provider":
+                prov = provider_by_id(value)
+                given = {x.split("=", 1)[0].strip() for x in pairs
+                         if "=" in x}
+                if prov.get("base_url") and "base_url" not in given:
+                    cfg["base_url"] = prov["base_url"]
+                    print("  接口已同步为 %s" % prov["base_url"])
+                if prov.get("default_model") and "model" not in given:
+                    cfg["model"] = prov["default_model"]
+                    print("  模型已同步为 %s" % prov["default_model"])
             if key == "channel" and value not in cfg.get("channels", []):
                 cfg["channels"] = [value] + list(cfg.get("channels", []))
             shown = mask_secret(value) if key in SECRET_KEYS else value
@@ -165,6 +199,16 @@ def cmd_doctor(args):
         line((APP_HOME / fname).exists(), "%s %s" % (desc, fname))
     abilities = sorted(ABILITIES_DIR.glob("*.md")) if ABILITIES_DIR.exists() else []
     line(bool(abilities), "本事文件夹 abilities/ 里有 %d 个本事" % len(abilities))
+    try:
+        from ..core import learning
+        st = learning.learning_status()
+        line(True, "自主学习%s：经验 %d 条、教训 %d 条、自创技能 %d 个"
+             "（olaagent learn review 查看）" % (
+                 "开启" if st["enabled"] else "关闭",
+                 st["experience_count"], st["lesson_count"],
+                 len(st["self_skills"])))
+    except Exception:
+        pass
     if "--net" in args:
         ok, msg = test_connection(cfg)
         line(ok, "网络测试大脑接口：%s" % msg)

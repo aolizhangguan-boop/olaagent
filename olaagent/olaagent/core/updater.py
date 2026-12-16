@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""真更新机制：从 GitHub 仓库检查新版本并一键更新。
+"""真更新机制（版本号按日期：月.日.0.当天第几版，如 12.16.0.1；兼容旧 3.x 比对）：从 GitHub 仓库检查新版本并一键更新。
 
 - 检查：拉取仓库 VERSION 文件比对版本，CHANGELOG 摘最新一段说明。
 - 更新：下载仓库 zip，覆盖程序文件；用户数据（config.json / memory.md /
@@ -43,9 +43,9 @@ def parse_version(text):
             else:
                 break
         parts.append(int(num or 0))
-    while len(parts) < 3:
+    while len(parts) < 4:
         parts.append(0)
-    return tuple(parts[:3])
+    return tuple(parts[:4])
 
 
 def _fetch_text(url, timeout=15):

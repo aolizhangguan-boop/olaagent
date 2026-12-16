@@ -1,0 +1,44 @@
+{
+  "id": "idiom",
+  "name": "成语词典",
+  "version": "1.0.0",
+  "description": "查成语拼音和释义，也可随机学一个成语（内置常用成语库），离线可用",
+  "author": "olaagent contributors",
+  "tags": [
+    "成语",
+    "词典",
+    "学习",
+    "工具"
+  ],
+  "entry": {
+    "python": "plugin.py",
+    "node": "plugin.js"
+  },
+  "tools": [
+    {
+      "name": "idiom_lookup",
+      "description": "查询成语的拼音和释义（支持模糊搜索）",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "word": {
+            "type": "string",
+            "description": "成语或关键词，如 画龙点睛"
+          }
+        },
+        "required": [
+          "word"
+        ]
+      }
+    },
+    {
+      "name": "idiom_random",
+      "description": "随机来一个成语学习",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    }
+  ]
+}

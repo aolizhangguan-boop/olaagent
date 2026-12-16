@@ -1,0 +1,65 @@
+{
+  "id": "countdown",
+  "name": "倒数日",
+  "version": "1.0.0",
+  "description": "记重要日子：生日、考试、纪念日，自动算还有多少天/已过多少天，数据存在本机",
+  "author": "olaagent contributors",
+  "tags": [
+    "倒数日",
+    "纪念日",
+    "生日",
+    "效率"
+  ],
+  "entry": {
+    "python": "plugin.py",
+    "node": "plugin.js"
+  },
+  "tools": [
+    {
+      "name": "countdown_add",
+      "description": "添加一个倒数日",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "日子名称，如 妈妈生日"
+          },
+          "date": {
+            "type": "string",
+            "description": "日期，格式 YYYY-MM-DD"
+          }
+        },
+        "required": [
+          "name",
+          "date"
+        ]
+      }
+    },
+    {
+      "name": "countdown_list",
+      "description": "查看全部倒数日及剩余天数",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "name": "countdown_delete",
+      "description": "删除一个倒数日",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "id（从 countdown_list 看）或名称关键词"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    }
+  ]
+}

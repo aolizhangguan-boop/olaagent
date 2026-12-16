@@ -1,0 +1,35 @@
+{
+  "id": "color-convert",
+  "name": "颜色转换",
+  "version": "1.0.0",
+  "description": "颜色格式互转：HEX / RGB / HSL / HSV，并给出深浅与配字建议，离线可用",
+  "author": "olaagent contributors",
+  "tags": [
+    "颜色",
+    "HEX",
+    "RGB",
+    "工具"
+  ],
+  "entry": {
+    "python": "plugin.py",
+    "node": "plugin.js"
+  },
+  "tools": [
+    {
+      "name": "color_convert",
+      "description": "转换颜色格式",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "color": {
+            "type": "string",
+            "description": "颜色，如 #87CEEB、rgb(135,206,235)、hsl(197,71%,73%)"
+          }
+        },
+        "required": [
+          "color"
+        ]
+      }
+    }
+  ]
+}

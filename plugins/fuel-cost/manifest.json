@@ -1,0 +1,49 @@
+{
+  "id": "fuel-cost",
+  "name": "油耗计算",
+  "version": "1.0.0",
+  "description": "算一趟路的油费：里程×百公里油耗×油价，可多人分摊，离线可用",
+  "author": "olaagent contributors",
+  "tags": [
+    "油耗",
+    "油费",
+    "开车",
+    "工具"
+  ],
+  "entry": {
+    "python": "plugin.py",
+    "node": "plugin.js"
+  },
+  "tools": [
+    {
+      "name": "fuel_cost_calc",
+      "description": "计算行程油费",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "distance_km": {
+            "type": "number",
+            "description": "行驶里程（公里），如 300"
+          },
+          "consumption": {
+            "type": "number",
+            "description": "百公里油耗（升/100km），如 7.5"
+          },
+          "fuel_price": {
+            "type": "number",
+            "description": "油价（元/升），如 7.8"
+          },
+          "people": {
+            "type": "integer",
+            "description": "可选，分摊人数，默认 1"
+          }
+        },
+        "required": [
+          "distance_km",
+          "consumption",
+          "fuel_price"
+        ]
+      }
+    }
+  ]
+}

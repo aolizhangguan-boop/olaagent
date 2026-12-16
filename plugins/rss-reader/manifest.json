@@ -1,0 +1,39 @@
+{
+  "id": "rss-reader",
+  "name": "RSS阅读",
+  "version": "1.0.0",
+  "description": "读取 RSS/Atom 订阅源的最新文章标题和链接（需网络）",
+  "author": "olaagent contributors",
+  "tags": [
+    "RSS",
+    "订阅",
+    "新闻",
+    "需网络"
+  ],
+  "entry": {
+    "python": "plugin.py",
+    "node": "plugin.js"
+  },
+  "tools": [
+    {
+      "name": "rss_read",
+      "description": "读取 RSS/Atom 订阅源的最新条目",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "订阅源地址，如 https://example.com/feed.xml"
+          },
+          "count": {
+            "type": "integer",
+            "description": "返回条数，默认 5，最多 20"
+          }
+        },
+        "required": [
+          "url"
+        ]
+      }
+    }
+  ]
+}

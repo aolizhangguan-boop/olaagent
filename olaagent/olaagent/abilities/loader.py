@@ -16,6 +16,15 @@ def load_ability_texts():
                 texts.append((f.stem, f.read_text(encoding="utf-8")))
             except Exception:
                 pass
+    # 自创技能：abilities/<名字>/SKILL.md，批准后才加载
+    try:
+        from ..core.learning import approved_self_skill_texts
+        known = {name for name, _ in texts}
+        for name, text in approved_self_skill_texts():
+            if name not in known:
+                texts.append((name, text))
+    except Exception:
+        pass
     return texts
 
 

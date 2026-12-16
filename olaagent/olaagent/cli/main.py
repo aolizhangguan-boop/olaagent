@@ -52,7 +52,7 @@ HELP_TEXT = """olaagent v%s —— 属于你自己的智能体
   自动化：  cron automations hooks webhooks
   技能插件：skills plugins mcp
   安全：    security approvals exec-policy sandbox secrets
-  其它：    browser（status/open/doctor）docs connect storage transcripts users usage
+  其它：    browser（status/open/doctor）docs connect storage transcripts users usage learn
 
 全局参数（放在命令前面）：
   --profile <名字>  用隔离的配置目录（多套配置互不干扰）

@@ -1,0 +1,33 @@
+{
+  "id": "ip-lookup",
+  "name": "IP查询",
+  "version": "1.0.0",
+  "description": "查询 IP 地址的归属地、运营商、时区（ip-api.com 免费接口，需网络）",
+  "author": "olaagent contributors",
+  "tags": [
+    "IP",
+    "网络",
+    "查询",
+    "需网络"
+  ],
+  "entry": {
+    "python": "plugin.py",
+    "node": "plugin.js"
+  },
+  "tools": [
+    {
+      "name": "ip_lookup",
+      "description": "查询 IP 归属地，不填则查本机出口 IP",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "ip": {
+            "type": "string",
+            "description": "可选，要查的 IP 或域名，如 8.8.8.8；不填查自己"
+          }
+        },
+        "required": []
+      }
+    }
+  ]
+}

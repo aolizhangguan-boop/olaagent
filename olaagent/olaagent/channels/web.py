@@ -318,6 +318,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(_usage_summary())
         elif path == "/api/reminders":
             self.send_json({"reminders": load_json(REMINDERS_FILE, [])})
+        elif path == "/api/learning":
+            from ..core import learning
+            self.send_json(learning.learning_status())
         elif path == "/api/market":
             query = (parse_qs(parsed.query).get("q") or [""])[0]
             try:
@@ -381,6 +384,38 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(payload, status)
         elif path == "/api/stt":
             self.send_json(_transcribe(body))
+        elif path == "/api/learning/action":
+            from ..core import learning
+            action = str(body.get("action", ""))
+            ident = str(body.get("id", ""))
+            message = ""
+            with LOCK:
+                if action == "toggle":
+                    cfg = load_config()
+                    cfg["learning"] = not learning.learning_enabled(cfg)
+                    save_config(cfg)
+                    message = "自主学习已" + ("开启" if cfg["learning"] else "关闭")
+                elif action == "undo":
+                    entry = learning.undo_learning(ident)
+                    message = ("已撤销：" + entry["title"]) if entry else "没找到或已撤销"
+                elif action == "approve":
+                    skill = learning.approve_skill(ident)
+                    message = ("自创技能已批准：" + skill["name"]) if skill else "没找到这个技能"
+                elif action == "delete-skill":
+                    skill = learning.delete_self_skill(ident)
+                    message = ("自创技能已删除：" + skill["name"]) if skill else "没找到这个技能"
+                elif action == "consolidate":
+                    result = learning.consolidate_memory()
+                    message = "记忆整理完成：去重 %d、归档 %d、画像 %d 条" % (
+                        result.get("deduped", 0), result.get("archived", 0),
+                        len(result.get("profile") or []))
+                elif action == "upgrade-check":
+                    result = learning.upgrade_check()
+                    message = ("有新版 v%s，终端运行 olaagent learn upgrade 一键升级"
+                               % result["latest"]) if result.get("has_update") \
+                        else ("检查失败：" + result["error"]) if result.get("error") \
+                        else "已是最新版本"
+            self.send_json({"ok": True, "message": message})
         elif path == "/api/market/install":
             with LOCK:
                 self.send_json(_market_install(body.get("kind"),

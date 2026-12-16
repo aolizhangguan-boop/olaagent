@@ -16,7 +16,8 @@ import sys
 import threading
 import urllib.request
 
-from .config import DATA_DIR, load_config, load_json, save_config, save_json
+from .config import (DATA_DIR, VERSION, load_config, load_json,
+                     save_config, save_json)
 
 MCP_TOOLS_CACHE = DATA_DIR / "mcp_tools.json"
 PROTOCOL_VERSION = "2024-11-05"
@@ -64,7 +65,7 @@ class StdioMCPClient:
         result = self.request("initialize", {
             "protocolVersion": PROTOCOL_VERSION,
             "capabilities": {},
-            "clientInfo": {"name": "olaagent", "version": "3.1.0"},
+            "clientInfo": {"name": "olaagent", "version": VERSION},
         })
         self.notify("notifications/initialized", {})
         return result
@@ -141,7 +142,7 @@ class HttpMCPClient:
     def start(self):
         return self.request("initialize", {
             "protocolVersion": PROTOCOL_VERSION, "capabilities": {},
-            "clientInfo": {"name": "olaagent", "version": "3.1.0"}})
+            "clientInfo": {"name": "olaagent", "version": VERSION}})
 
     def request(self, method, params=None):
         self._id += 1
@@ -295,7 +296,7 @@ def serve_mcp(stdin=None, stdout=None):
                 result = {
                     "protocolVersion": PROTOCOL_VERSION,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "olaagent", "version": "3.1.0"},
+                    "serverInfo": {"name": "olaagent", "version": VERSION},
                 }
             elif method == "ping":
                 result = {}

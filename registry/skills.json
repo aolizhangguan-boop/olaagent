@@ -391,6 +391,1033 @@
         "笔记",
         "学习"
       ]
+    },
+    {
+      "id": "weekly-report",
+      "name": "周报助手",
+      "description": "汇总本周记录生成周报：进展、数据、问题、下周计划，不编造业绩",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/weekly-report/SKILL.md",
+      "tags": [
+        "办公",
+        "周报",
+        "汇报"
+      ]
+    },
+    {
+      "id": "meeting-agenda",
+      "name": "会议议程与主持",
+      "description": "会前议程、材料清单、主持话术与会后待办跟踪",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/meeting-agenda/SKILL.md",
+      "tags": [
+        "办公",
+        "会议",
+        "议程",
+        "主持"
+      ]
+    },
+    {
+      "id": "email-reply",
+      "name": "邮件回复助手",
+      "description": "读懂来信意图、拟回复草稿、标出需确认事项，不擅自发送",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/email-reply/SKILL.md",
+      "tags": [
+        "办公",
+        "邮件",
+        "回复",
+        "沟通"
+      ]
+    },
+    {
+      "id": "ppt-outline",
+      "name": "PPT大纲",
+      "description": "汇报/路演/培训 PPT 大纲：结论先行、每页一个观点、讲稿提示",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/ppt-outline/SKILL.md",
+      "tags": [
+        "办公",
+        "PPT",
+        "汇报",
+        "演讲"
+      ]
+    },
+    {
+      "id": "spreadsheet-analysis",
+      "name": "表格分析",
+      "description": "表格清洗、公式编写、透视汇总与异常排查，数字可复核",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/spreadsheet-analysis/SKILL.md",
+      "tags": [
+        "办公",
+        "Excel",
+        "表格",
+        "公式"
+      ]
+    },
+    {
+      "id": "contract-drafting",
+      "name": "合同起草清单",
+      "description": "合同要素清单、条款框架与谈判要点（不构成法律意见）",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/contract-drafting/SKILL.md",
+      "tags": [
+        "办公",
+        "合同",
+        "起草",
+        "法务"
+      ]
+    },
+    {
+      "id": "resume-screening",
+      "name": "简历筛选",
+      "description": "招聘方视角的简历初筛：评分表、淘汰理由、面试问题建议",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/resume-screening/SKILL.md",
+      "tags": [
+        "办公",
+        "招聘",
+        "简历",
+        "筛选"
+      ]
+    },
+    {
+      "id": "recruitment-copy",
+      "name": "招聘文案与JD",
+      "description": "岗位 JD 与招聘文案：职责、要求、薪资福利、投递方式",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/recruitment-copy/SKILL.md",
+      "tags": [
+        "办公",
+        "招聘",
+        "JD",
+        "文案"
+      ]
+    },
+    {
+      "id": "work-summary",
+      "name": "工作总结",
+      "description": "阶段工作总结：成果、数据、问题、改进与下阶段计划",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/work-summary/SKILL.md",
+      "tags": [
+        "办公",
+        "总结",
+        "汇报"
+      ]
+    },
+    {
+      "id": "performance-review",
+      "name": "述职汇报",
+      "description": "述职/晋升汇报结构：成果、能力证据、不足与规划",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/performance-review/SKILL.md",
+      "tags": [
+        "办公",
+        "述职",
+        "晋升",
+        "汇报"
+      ]
+    },
+    {
+      "id": "leave-request",
+      "name": "请假条与请假沟通",
+      "description": "请假条、请假沟通话术与工作交接清单",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/leave-request/SKILL.md",
+      "tags": [
+        "办公",
+        "请假",
+        "沟通"
+      ]
+    },
+    {
+      "id": "notice-announcement",
+      "name": "通知公告",
+      "description": "内部通知、活动公告、放假安排等正式文案",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/notice-announcement/SKILL.md",
+      "tags": [
+        "办公",
+        "通知",
+        "公告"
+      ]
+    },
+    {
+      "id": "math-tutor",
+      "name": "数学辅导",
+      "description": "小学到高中数学辅导：思路引导、错题本、举一反三",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/math-tutor/SKILL.md",
+      "tags": [
+        "学习",
+        "数学",
+        "辅导"
+      ]
+    },
+    {
+      "id": "exam-review",
+      "name": "考试复习",
+      "description": "期中期末/考证复习计划：考点清单、刷题节奏、模拟安排",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/exam-review/SKILL.md",
+      "tags": [
+        "学习",
+        "考试",
+        "复习"
+      ]
+    },
+    {
+      "id": "thesis-helper",
+      "name": "论文助手",
+      "description": "毕业论文/课程论文：选题评估、结构、文献综述框架、格式规范",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/thesis-helper/SKILL.md",
+      "tags": [
+        "学习",
+        "论文",
+        "学术"
+      ]
+    },
+    {
+      "id": "programming-tutor",
+      "name": "编程学习教练",
+      "description": "编程入门到进阶：学习路线、练习题、项目陪练与答疑",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/programming-tutor/SKILL.md",
+      "tags": [
+        "学习",
+        "编程",
+        "代码"
+      ]
+    },
+    {
+      "id": "vocabulary-memory",
+      "name": "单词记忆",
+      "description": "英语/外语单词记忆：分组、联想、间隔复习与自测",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/vocabulary-memory/SKILL.md",
+      "tags": [
+        "学习",
+        "单词",
+        "英语",
+        "记忆"
+      ]
+    },
+    {
+      "id": "english-listening",
+      "name": "英语听力训练",
+      "description": "英语听力：材料分级、精听步骤、听写纠错与进度跟踪",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/english-listening/SKILL.md",
+      "tags": [
+        "学习",
+        "英语",
+        "听力"
+      ]
+    },
+    {
+      "id": "english-speaking",
+      "name": "英语口语陪练",
+      "description": "英语口语场景陪练：点餐、面试、旅行、闲聊，逐句纠错",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/english-speaking/SKILL.md",
+      "tags": [
+        "学习",
+        "英语",
+        "口语",
+        "对话"
+      ]
+    },
+    {
+      "id": "writing-feedback",
+      "name": "写作批改",
+      "description": "中英文写作批改：结构诊断、逐句修改、评分维度对照",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/writing-feedback/SKILL.md",
+      "tags": [
+        "学习",
+        "写作",
+        "批改"
+      ]
+    },
+    {
+      "id": "book-deep-read",
+      "name": "精读与读书会",
+      "description": "深度阅读陪练：导读问题、章节精读、读书会讨论提纲",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/book-deep-read/SKILL.md",
+      "tags": [
+        "学习",
+        "读书",
+        "精读"
+      ]
+    },
+    {
+      "id": "course-notes",
+      "name": "课堂笔记整理",
+      "description": "课堂/讲座笔记整理：结构重组、考点标注、复习卡片生成",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/course-notes/SKILL.md",
+      "tags": [
+        "学习",
+        "笔记",
+        "课堂"
+      ]
+    },
+    {
+      "id": "cooking-coach",
+      "name": "做菜教练",
+      "description": "家常菜实操陪练：分步指导、火候调味、失败补救",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/cooking-coach/SKILL.md",
+      "tags": [
+        "生活",
+        "做菜",
+        "菜谱",
+        "厨房"
+      ]
+    },
+    {
+      "id": "strength-training",
+      "name": "力量训练进阶",
+      "description": "力量训练：动作要领、重量进阶、训练日志与恢复管理",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/strength-training/SKILL.md",
+      "tags": [
+        "生活",
+        "健身",
+        "力量",
+        "训练"
+      ]
+    },
+    {
+      "id": "packing-list",
+      "name": "行李打包清单",
+      "description": "出行行李清单：分类打包、证件药品、行李箱空间优化",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/packing-list/SKILL.md",
+      "tags": [
+        "生活",
+        "旅行",
+        "行李",
+        "清单"
+      ]
+    },
+    {
+      "id": "expense-review",
+      "name": "月度消费复盘",
+      "description": "消费复盘：分类统计、异常识别、预算调整建议",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/expense-review/SKILL.md",
+      "tags": [
+        "生活",
+        "记账",
+        "消费",
+        "复盘"
+      ]
+    },
+    {
+      "id": "shopping-list",
+      "name": "购物清单与囤货",
+      "description": "家庭采购清单：库存记录、补货提醒、保质期管理",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/shopping-list/SKILL.md",
+      "tags": [
+        "生活",
+        "购物",
+        "清单"
+      ]
+    },
+    {
+      "id": "sleep-coach",
+      "name": "睡眠改善",
+      "description": "睡眠习惯改善：作息调整、睡前流程、失眠应对（非医疗）",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/sleep-coach/SKILL.md",
+      "tags": [
+        "生活",
+        "睡眠",
+        "健康",
+        "习惯"
+      ]
+    },
+    {
+      "id": "parenting-guide",
+      "name": "育儿陪伴",
+      "description": "育儿支持：亲子活动、行为引导、情绪沟通（非医疗）",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/parenting-guide/SKILL.md",
+      "tags": [
+        "生活",
+        "育儿",
+        "亲子"
+      ]
+    },
+    {
+      "id": "pet-care",
+      "name": "宠物养护",
+      "description": "猫狗养护：喂养计划、健康日程、行为纠正（非兽医）",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/pet-care/SKILL.md",
+      "tags": [
+        "生活",
+        "宠物",
+        "猫",
+        "狗"
+      ]
+    },
+    {
+      "id": "home-organizing",
+      "name": "家居收纳",
+      "description": "家居收纳：分区整理、断舍离判断、维持系统",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/home-organizing/SKILL.md",
+      "tags": [
+        "生活",
+        "收纳",
+        "家居",
+        "整理"
+      ]
+    },
+    {
+      "id": "outfit-styling",
+      "name": "穿搭建议",
+      "description": "穿搭搭配：场合着装、衣柜盘点、单品利用率提升",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/outfit-styling/SKILL.md",
+      "tags": [
+        "生活",
+        "穿搭",
+        "时尚"
+      ]
+    },
+    {
+      "id": "wechat-article",
+      "name": "公众号文章",
+      "description": "微信公众号写作：选题角度、标题、行文结构与排版建议",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/wechat-article/SKILL.md",
+      "tags": [
+        "创作",
+        "公众号",
+        "写作",
+        "自媒体"
+      ]
+    },
+    {
+      "id": "short-video-script",
+      "name": "短视频脚本",
+      "description": "短视频脚本：选题钩子、分镜、口播、字幕与发布时间",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/short-video-script/SKILL.md",
+      "tags": [
+        "创作",
+        "短视频",
+        "脚本",
+        "自媒体"
+      ]
+    },
+    {
+      "id": "novel-writing",
+      "name": "小说创作",
+      "description": "小说创作辅助：世界观、人设、章节大纲、卡文突破",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/novel-writing/SKILL.md",
+      "tags": [
+        "创作",
+        "小说",
+        "写作"
+      ]
+    },
+    {
+      "id": "poetry-writing",
+      "name": "诗歌创作",
+      "description": "诗歌创作与打磨：意象、节奏、韵律、修改建议",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/poetry-writing/SKILL.md",
+      "tags": [
+        "创作",
+        "诗歌",
+        "文学"
+      ]
+    },
+    {
+      "id": "ai-music-prompt",
+      "name": "AI音乐提示词",
+      "description": "AI 音乐生成提示词：曲风、人声、编曲结构与歌词适配",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/ai-music-prompt/SKILL.md",
+      "tags": [
+        "创作",
+        "音乐",
+        "AI",
+        "提示词"
+      ]
+    },
+    {
+      "id": "cover-design",
+      "name": "封面设计指导",
+      "description": "图文/视频封面设计：文案、构图、配色、字体层级",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/cover-design/SKILL.md",
+      "tags": [
+        "创作",
+        "封面",
+        "设计",
+        "自媒体"
+      ]
+    },
+    {
+      "id": "video-editing",
+      "name": "视频剪辑指导",
+      "description": "视频剪辑指导：粗剪精剪、节奏、字幕、配乐与导出",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/video-editing/SKILL.md",
+      "tags": [
+        "创作",
+        "剪辑",
+        "视频"
+      ]
+    },
+    {
+      "id": "headline-writer",
+      "name": "标题优化",
+      "description": "文章/视频标题优化：多版本备选、类型标注、点击与诚信平衡",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/headline-writer/SKILL.md",
+      "tags": [
+        "创作",
+        "标题",
+        "文案"
+      ]
+    },
+    {
+      "id": "story-outline",
+      "name": "故事大纲",
+      "description": "短篇/剧本故事大纲：结构、冲突、转折与主题",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/story-outline/SKILL.md",
+      "tags": [
+        "创作",
+        "故事",
+        "大纲"
+      ]
+    },
+    {
+      "id": "comic-storyboard",
+      "name": "漫画分镜",
+      "description": "漫画/条漫分镜设计：分格、镜头语言、对白排布",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/comic-storyboard/SKILL.md",
+      "tags": [
+        "创作",
+        "漫画",
+        "分镜"
+      ]
+    },
+    {
+      "id": "code-review",
+      "name": "代码审查",
+      "description": "代码审查：bug 隐患、安全问题、性能与可读性建议",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/code-review/SKILL.md",
+      "tags": [
+        "技术",
+        "代码",
+        "审查",
+        "质量"
+      ]
+    },
+    {
+      "id": "debugging-guide",
+      "name": "调试排错",
+      "description": "程序调试：复现、日志、二分定位、根因分析",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/debugging-guide/SKILL.md",
+      "tags": [
+        "技术",
+        "调试",
+        "排错",
+        "代码"
+      ]
+    },
+    {
+      "id": "unit-testing",
+      "name": "写测试",
+      "description": "单元测试编写：用例设计、Mock、覆盖率与回归防护",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/unit-testing/SKILL.md",
+      "tags": [
+        "技术",
+        "测试",
+        "代码",
+        "质量"
+      ]
+    },
+    {
+      "id": "git-workflow",
+      "name": "Git工作流进阶",
+      "description": "Git 团队工作流：分支、合并、冲突、回滚与发布",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/git-workflow/SKILL.md",
+      "tags": [
+        "技术",
+        "Git",
+        "协作",
+        "版本"
+      ]
+    },
+    {
+      "id": "docker-helper",
+      "name": "Docker助手",
+      "description": "Docker 使用指导：Dockerfile、Compose、镜像优化与排错",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/docker-helper/SKILL.md",
+      "tags": [
+        "技术",
+        "Docker",
+        "部署",
+        "开发"
+      ]
+    },
+    {
+      "id": "database-helper",
+      "name": "数据库助手",
+      "description": "数据库：表结构设计、SQL、索引与慢查询优化",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/database-helper/SKILL.md",
+      "tags": [
+        "技术",
+        "数据库",
+        "SQL",
+        "开发"
+      ]
+    },
+    {
+      "id": "api-docs",
+      "name": "API文档",
+      "description": "API 文档编写：接口说明、参数表、示例、错误码规范",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/api-docs/SKILL.md",
+      "tags": [
+        "技术",
+        "API",
+        "文档",
+        "开发"
+      ]
+    },
+    {
+      "id": "regex-helper",
+      "name": "正则表达式",
+      "description": "正则编写与讲解：匹配提取、替换、校验，附测试用例",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/regex-helper/SKILL.md",
+      "tags": [
+        "技术",
+        "正则",
+        "文本",
+        "开发"
+      ]
+    },
+    {
+      "id": "web-scraping",
+      "name": "爬虫指导",
+      "description": "网页数据抓取指导：合规边界、解析、存储与反爬应对",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/web-scraping/SKILL.md",
+      "tags": [
+        "技术",
+        "爬虫",
+        "数据",
+        "开发"
+      ]
+    },
+    {
+      "id": "performance-tuning",
+      "name": "性能优化",
+      "description": "性能优化：瓶颈定位、缓存、并发、前端加载优化",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/performance-tuning/SKILL.md",
+      "tags": [
+        "技术",
+        "性能",
+        "优化",
+        "开发"
+      ]
+    },
+    {
+      "id": "security-check",
+      "name": "安全检查",
+      "description": "应用安全自查：OWASP 常见风险、密钥管理、依赖漏洞",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/security-check/SKILL.md",
+      "tags": [
+        "技术",
+        "安全",
+        "检查",
+        "开发"
+      ]
+    },
+    {
+      "id": "market-analysis",
+      "name": "市场分析",
+      "description": "市场分析：规模测算、趋势、竞争格局与机会判断",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/market-analysis/SKILL.md",
+      "tags": [
+        "商业",
+        "市场",
+        "分析"
+      ]
+    },
+    {
+      "id": "competitor-analysis",
+      "name": "竞品分析",
+      "description": "竞品分析：功能对比、定价、用户口碑与差异化机会",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/competitor-analysis/SKILL.md",
+      "tags": [
+        "商业",
+        "竞品",
+        "分析"
+      ]
+    },
+    {
+      "id": "pricing-strategy",
+      "name": "定价策略",
+      "description": "产品定价：成本测算、竞品锚点、价值定价与分档设计",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/pricing-strategy/SKILL.md",
+      "tags": [
+        "商业",
+        "定价",
+        "产品"
+      ]
+    },
+    {
+      "id": "customer-service",
+      "name": "客服话术",
+      "description": "客服话术库：咨询、投诉、退款、催单等场景应答",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/customer-service/SKILL.md",
+      "tags": [
+        "商业",
+        "客服",
+        "话术"
+      ]
+    },
+    {
+      "id": "sales-script",
+      "name": "销售跟进",
+      "description": "销售跟进：客户分级、跟进节奏、异议处理话术",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/sales-script/SKILL.md",
+      "tags": [
+        "商业",
+        "销售",
+        "跟进"
+      ]
+    },
+    {
+      "id": "seo-helper",
+      "name": "SEO优化",
+      "description": "SEO 优化：关键词研究、页面优化、内容选题",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/seo-helper/SKILL.md",
+      "tags": [
+        "商业",
+        "SEO",
+        "网站"
+      ]
+    },
+    {
+      "id": "ad-copy",
+      "name": "广告文案",
+      "description": "广告文案：卖点提炼、信息流/搜索/落地页文案多版本",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/ad-copy/SKILL.md",
+      "tags": [
+        "商业",
+        "广告",
+        "文案"
+      ]
+    },
+    {
+      "id": "business-plan",
+      "name": "商业计划",
+      "description": "商业计划书：市场、产品、模式、财务、团队与融资需求",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/business-plan/SKILL.md",
+      "tags": [
+        "商业",
+        "商业计划",
+        "创业"
+      ]
+    },
+    {
+      "id": "user-interview",
+      "name": "用户访谈",
+      "description": "用户访谈：提纲设计、提问方法、洞察提炼",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/user-interview/SKILL.md",
+      "tags": [
+        "商业",
+        "用户研究",
+        "访谈"
+      ]
+    },
+    {
+      "id": "time-management",
+      "name": "时间管理",
+      "description": "时间管理：四象限、时间块、精力管理与日程复盘",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/time-management/SKILL.md",
+      "tags": [
+        "效率",
+        "时间管理",
+        "日程"
+      ]
+    },
+    {
+      "id": "pomodoro-coach",
+      "name": "番茄工作法",
+      "description": "番茄工作法陪练：任务拆分、专注计时、干扰记录",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/pomodoro-coach/SKILL.md",
+      "tags": [
+        "效率",
+        "番茄钟",
+        "专注"
+      ]
+    },
+    {
+      "id": "goal-breakdown",
+      "name": "目标拆解",
+      "description": "目标拆解：OKR 式分解、里程碑、周计划与进度检查",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/goal-breakdown/SKILL.md",
+      "tags": [
+        "效率",
+        "目标",
+        "计划"
+      ]
+    },
+    {
+      "id": "decision-analysis",
+      "name": "决策分析",
+      "description": "决策辅助：利弊清单、加权评分、风险与后悔最小化",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/decision-analysis/SKILL.md",
+      "tags": [
+        "效率",
+        "决策",
+        "分析"
+      ]
+    },
+    {
+      "id": "brainstorming",
+      "name": "头脑风暴",
+      "description": "头脑风暴引导：发散技巧、想法分类、筛选与行动化",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/brainstorming/SKILL.md",
+      "tags": [
+        "效率",
+        "创意",
+        "头脑风暴"
+      ]
+    },
+    {
+      "id": "weekly-review",
+      "name": "复盘教练",
+      "description": "复盘方法：目标对照、归因分析、改进动作与习惯沉淀",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/weekly-review/SKILL.md",
+      "tags": [
+        "效率",
+        "复盘",
+        "反思"
+      ]
+    },
+    {
+      "id": "habit-building",
+      "name": "习惯养成",
+      "description": "习惯养成：微习惯、触发器设计、打卡与断链修复",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/habit-building/SKILL.md",
+      "tags": [
+        "效率",
+        "习惯",
+        "自律"
+      ]
+    },
+    {
+      "id": "legal-basics",
+      "name": "法律常识",
+      "description": "法律常识科普：劳动、租房、消费维权等（不构成法律意见）",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/legal-basics/SKILL.md",
+      "tags": [
+        "其它",
+        "法律",
+        "常识",
+        "维权"
+      ]
+    },
+    {
+      "id": "mental-support",
+      "name": "心理疏导",
+      "description": "情绪支持与心理疏导：倾听、情绪梳理、应对策略（非治疗）",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/mental-support/SKILL.md",
+      "tags": [
+        "其它",
+        "心理",
+        "情绪",
+        "支持"
+      ]
+    },
+    {
+      "id": "game-guide",
+      "name": "游戏攻略",
+      "description": "游戏攻略辅助：卡关突破、build 配装、收集路线",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/game-guide/SKILL.md",
+      "tags": [
+        "其它",
+        "游戏",
+        "攻略",
+        "娱乐"
+      ]
+    },
+    {
+      "id": "movie-recommendation",
+      "name": "影视推荐",
+      "description": "影视推荐：口味画像、场景选片、观影清单管理",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/movie-recommendation/SKILL.md",
+      "tags": [
+        "其它",
+        "影视",
+        "推荐",
+        "娱乐"
+      ]
+    },
+    {
+      "id": "document-translation",
+      "name": "文档翻译保格式",
+      "description": "文档级翻译：合同/报告/说明书翻译，格式与术语一致性",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/document-translation/SKILL.md",
+      "tags": [
+        "其它",
+        "翻译",
+        "文档",
+        "语言"
+      ]
+    },
+    {
+      "id": "gift-ideas",
+      "name": "送礼参谋",
+      "description": "礼物挑选：对象画像、预算分档、创意与实用平衡",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/gift-ideas/SKILL.md",
+      "tags": [
+        "其它",
+        "礼物",
+        "生活",
+        "人情"
+      ]
+    },
+    {
+      "id": "naming-helper",
+      "name": "起名助手",
+      "description": "起名服务：寓意、音韵、重名检查与备选清单",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "skills-library/naming-helper/SKILL.md",
+      "tags": [
+        "其它",
+        "起名",
+        "创意",
+        "生活"
+      ]
     }
   ]
 }

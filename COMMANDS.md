@@ -1,7 +1,7 @@
 # olaagent 命令全集
 
 Python 版与 Node 版命令完全一致，中文帮助：`olaagent help`。
-共 **61 个顶层命令 + 151 个子命令/选项**。
+共 **62 个顶层命令 + 160 个子命令/选项**。版本号按日期命名：月.日.0.当天第几版（如 12.16.0.1）。
 
 全局选项（放在命令前面）：
 
@@ -74,10 +74,11 @@ Python 版与 Node 版命令完全一致，中文帮助：`olaagent help`。
 ### 模型与记忆
 | 命令 | 说明 |
 |---|---|
-| `models list\|status\|set <模型>` | 模型列表/状态/切换 |
-| `models fallbacks\|aliases\|auth\|scan [--all]` | 备用链（主模型失败自动切换，支持 服务商:模型）/别名解析/鉴权状态/13 家服务商清单+连通性探测 |
+| `models list [关键词]\|status\|set <模型>` | 51 家服务商分组列表（国内16/国际25/本地6/云平台3/自定义）/状态/切换，详见 docs/providers.md |
+| `models fallbacks\|aliases\|auth\|scan [--all]` | 备用链（主模型失败自动切换，支持 服务商:模型）/别名解析/鉴权状态/51 家服务商清单+本地服务探测（Ollama/LM Studio/vLLM 等） |
 | `agents list\|add\|delete\|bind\|unbind\|bindings\|set-identity` | 多智能体管理 |
-| `memory status\|search\|index\|forget\|reset` | 长期记忆管理 |
+| `memory status\|search\|index\|forget\|reset` | 长期记忆管理（search 同时搜经验库/教训库） |
+| `learn status\|on\|off\|review\|forget <id>\|approve <技能>\|consolidate\|upgrade-check\|upgrade` | 自主学习：经验/教训/自创技能/画像整理/自我升级（详见 docs/self-learning.md） |
 | `sessions list\|tail\|export\|archive\|cleanup` | 对话会话管理 |
 
 ### 自动化
@@ -91,8 +92,8 @@ Python 版与 Node 版命令完全一致，中文帮助：`olaagent help`。
 ### 技能、插件与 MCP
 | 命令 | 说明 |
 |---|---|
-| `skills search\|install\|update\|list\|info\|check\|verify\|library\|remove` | 技能市场（30 个内置技能，registry/skills.json 索引）：搜索/安装到 abilities/离线优先/更新/卸载 |
-| `plugins list\|search\|inspect\|install\|uninstall\|update\|enable\|disable\|doctor\|init\|tools` | 插件市场（10 个内置插件，registry/plugins.json 索引）：安装/启停/工具注册进大脑/doctor 加载检查 |
+| `skills search\|install\|update\|list\|info\|check\|verify\|library\|remove` | 技能市场（106 个内置技能，registry/skills.json 索引）：搜索/安装到 abilities/离线优先/更新/卸载 |
+| `plugins list\|search\|inspect\|install\|uninstall\|update\|enable\|disable\|doctor\|init\|tools` | 插件市场（30 个内置插件，registry/plugins.json 索引）：安装/启停/工具注册进大脑/doctor 加载检查 |
 | `mcp add <名字> <命令...>` / `mcp add <名字> --url <地址>` | 添加 MCP 服务器（stdio/HTTP） |
 | `mcp list\|show\|probe\|tools\|call\|login\|remove` | MCP 管理与手动调用 |
 | `mcp serve` | 把 olaagent 自己的工具以 MCP stdio 协议暴露给外部客户端 |
@@ -129,14 +130,14 @@ Python 版与 Node 版命令完全一致，中文帮助：`olaagent help`。
 | 2 | 聊天窗口 | tui/chat/terminal/agent/resume/message/dashboard/attach 全部对齐；另有 start 前台启动 |
 | 3 | 服务管理 | gateway 全子命令（run/install/uninstall/start/stop/restart/status/health/probe/call/discover/auth-token/usage-cost）+ daemon 别名 + status/health/logs/system/triage 全部对齐 |
 | 4 | 通道设备 | channels 全子命令/pairing/devices/qr/nodes/node/directory 全部对齐；qr 为终端配对信息+ASCII 图案（非标准二维码编码，配对码可手动输入，属等价方案）；飞书事件回调接收+Telegram 长轮询配对白名单+Discord/企业微信/钉钉 webhook 发送（Discord Bot Gateway 接收预留） |
-| 5 | 模型 | models 全子命令 + agents 管理全部对齐；13 家服务商，scan 真探测连通性，备用链真切换 |
+| 5 | 模型 | models 全子命令 + agents 管理全部对齐；51 家服务商预设（Claude/Gemini 原生协议，其余 OpenAI 兼容），scan 真探测本地服务，备用链跨服务商真切换 |
 | 6 | 记忆会话 | memory/sessions 全子命令对齐；记忆是可直接编辑的 memory.md |
 | 7 | 自动化 | cron/automations/hooks/webhooks 全部对齐；cron 支持间隔/每日定时/命令/消息四种任务，服务运行时自动触发 |
-| 8 | 技能插件 | skills/plugins 全子命令对齐；内置市场：30 个技能（skills-library/）+ 10 个双语言代码插件（plugins/，工具注册进大脑），registry 索引搜索/安装，离线优先、GitHub raw 兜底 |
+| 8 | 技能插件 | skills/plugins 全子命令对齐；内置市场：106 个技能（skills-library/）+ 30 个双语言代码插件（plugins/，工具注册进大脑），registry 索引搜索/安装，离线优先、GitHub raw 兜底 |
 | 9 | MCP | 客户端（stdio+HTTP，工具注册进大脑工具表）与服务端（mcp serve）双向对齐，mock 服务器端到端测试通过 |
 | 10 | 安全与其它 | security/approvals/exec-policy/sandbox/secrets/browser/docs/completion/connect/storage/transcripts/users 全部对齐 |
 
-最终结论：命令体系已对齐，61 个顶层命令 + 151 个子命令/选项，
+最终结论：命令体系已对齐，62 个顶层命令 + 160 个子命令/选项（新增 learn 自主学习），
 Python 与 Node 双版一致。诚实标注的等价/限制：qr 为 ASCII 配对图案、
 update 已接 GitHub 真更新（查版/dry-run/一键覆盖保留数据）。
 
@@ -153,6 +154,6 @@ update 已接 GitHub 真更新（查版/dry-run/一键覆盖保留数据）。
 | 7 | 看图 | 网页发图 + agent --image；多模态模型传图，非多模态中文提示 |
 | 8 | 多智能体 | agents add 建隔离目录（各自记忆/配置），--agent 指定聊天，bind 绑通道 |
 | 9 | 主动心跳 | system heartbeat 定时检查提醒/通道/HEARTBEAT.md 并通知 |
-| 10 | 技能/插件市场 | 内置市场 24 技能 + 6 插件（registry 索引、搜索/安装/更新/启停/doctor）；另可 skills install github:用户/仓库/路径、plugins install npm:包名 / github:用户/仓库 |
+| 10 | 技能/插件市场 | 内置市场 106 技能 + 30 插件（registry 索引、搜索/安装/更新/启停/doctor）；另可 skills install github:用户/仓库/路径、plugins install npm:包名 / github:用户/仓库 |
 | 11 | 发布渠道 | packaging/ 下 winget/Scoop/Homebrew 清单 + Dockerfile/docker-compose（哈希占位，发布时替换） |
 | 12 | 桌面端 exe | electron-builder NSIS+portable 配置完整，猫头鹰图标，打包步骤见 README（需 Windows 真机打包） |

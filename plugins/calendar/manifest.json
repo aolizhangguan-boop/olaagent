@@ -1,0 +1,83 @@
+{
+  "id": "calendar",
+  "name": "日历提醒",
+  "version": "1.0.0",
+  "description": "记日程提醒：添加/查看/删除带日期时间的事项，数据存在本机",
+  "author": "olaagent contributors",
+  "tags": [
+    "日历",
+    "提醒",
+    "日程",
+    "效率"
+  ],
+  "entry": {
+    "python": "plugin.py",
+    "node": "plugin.js"
+  },
+  "tools": [
+    {
+      "name": "calendar_add",
+      "description": "添加一条日历提醒",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "事项内容，如 交房租"
+          },
+          "date": {
+            "type": "string",
+            "description": "日期，格式 YYYY-MM-DD，如 2026-12-25"
+          },
+          "time": {
+            "type": "string",
+            "description": "可选时间，格式 HH:MM，如 09:30"
+          }
+        },
+        "required": [
+          "title",
+          "date"
+        ]
+      }
+    },
+    {
+      "name": "calendar_list",
+      "description": "查看全部日历提醒（按日期排序）",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "name": "calendar_upcoming",
+      "description": "查看未来若干天内的提醒",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "days": {
+            "type": "integer",
+            "description": "未来天数，默认 7"
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "calendar_delete",
+      "description": "删除一条提醒",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "提醒 id（从 calendar_list 看）或标题关键词"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    }
+  ]
+}

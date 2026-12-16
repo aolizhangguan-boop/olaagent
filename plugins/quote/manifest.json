@@ -1,0 +1,37 @@
+{
+  "id": "quote",
+  "name": "名言一句",
+  "version": "1.0.0",
+  "description": "随机来一句名言警句，可按励志/学习/人生/友谊/处世分类（内置名言库），离线可用",
+  "author": "olaagent contributors",
+  "tags": [
+    "名言",
+    "励志",
+    "学习",
+    "工具"
+  ],
+  "entry": {
+    "python": "plugin.py",
+    "node": "plugin.js"
+  },
+  "tools": [
+    {
+      "name": "quote_random",
+      "description": "随机一句名言",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "category": {
+            "type": "string",
+            "description": "可选，分类：励志/学习/人生/友谊/处世"
+          },
+          "count": {
+            "type": "integer",
+            "description": "可选，条数，默认 1，最多 5"
+          }
+        },
+        "required": []
+      }
+    }
+  ]
+}

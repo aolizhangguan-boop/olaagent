@@ -1,0 +1,39 @@
+{
+  "id": "income-tax",
+  "name": "个税计算",
+  "version": "1.0.0",
+  "description": "中国个人所得税估算：工资薪金综合所得七级累进税率，离线可用",
+  "author": "olaagent contributors",
+  "tags": [
+    "个税",
+    "工资",
+    "税务",
+    "工具"
+  ],
+  "entry": {
+    "python": "plugin.py",
+    "node": "plugin.js"
+  },
+  "tools": [
+    {
+      "name": "income_tax_calc",
+      "description": "估算工资个税（按全年综合所得）",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "monthly_salary": {
+            "type": "number",
+            "description": "税前月薪（元），如 15000"
+          },
+          "monthly_deductions": {
+            "type": "number",
+            "description": "可选，每月专项附加扣除+社保公积金个人缴纳合计（元），默认 0"
+          }
+        },
+        "required": [
+          "monthly_salary"
+        ]
+      }
+    }
+  ]
+}

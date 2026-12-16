@@ -1,5 +1,36 @@
 # olaagent 更新记录
 
+## v12.16.0.1 模型大扩容 + 自主学习 + 技能插件扩容版
+
+- **版本号改为按日期命名**：月.日.0.当天第几版（12.16.0.1 = 12 月 16 日
+  当天第 1 版），以后如 12.20.0.1；update 比对兼容旧 3.x，不报错。
+- **模型服务商 13 → 51 家预设**（统一注册表 olaagent/providers.json，
+  Python/Node 共用）：国内 16（DeepSeek/通义/Kimi/智谱/硅基流动/火山/百度/
+  腾讯混元/讯飞星火/MiniMax/阶跃/零一/百川/商汤/昆仑万维/魔搭）、
+  国际 25（OpenAI/Claude/Gemini/Grok/Groq/Cerebras/Mistral/OpenRouter/
+  Together/Fireworks/Perplexity/Cohere/AI21/Replicate/HuggingFace/NVIDIA NIM/
+  SambaNova/Hyperbolic/Novita/Lepton/DeepInfra/GitHub Models 等）、
+  本地 6（Ollama/LM Studio/vLLM/LocalAI/Jan/text-generation-webui）、
+  云平台 3（Azure OpenAI/AWS Bedrock/Google Vertex，后两者需云凭证，
+  原生签名未内置、诚实标注并给替代方案）、自定义 1。
+  Claude 走 Anthropic 原生协议、Gemini 走原生协议（含工具调用转换），
+  其余 OpenAI 兼容；setup 向导可输入关键词搜索服务商，models list 分组
+  展示，models scan 探测本地服务，备用链可跨服务商（自动用对应环境变量
+  Key），用量价格表覆盖主要服务商。名单与申请 Key 地址见 docs/providers.md。
+- **自主学习系统**（双版一致，默认开启、可关、全透明）：任务后自动复盘写
+  经验库、类似任务先检索经验；重复流程自动沉淀自创技能（待批准才生效，
+  仪表盘可批准/删除）；用户纠正自动记教训并遵守；心跳定期整理记忆
+  （去重/过期归档/提炼主人画像，改动留痕可回滚）；定期查新版本与
+  技能/插件更新，升级前自动备份；仪表盘新增「学习」页，learn 命令
+  status/on/off/review/forget/approve/consolidate/upgrade。见
+  docs/self-learning.md。
+- **技能 30 → 106 个**（办公/学习/生活/创作/技术/商业/效率等类别铺满，
+  每技能含触发场景/具体步骤/示例/注意事项），**插件 10 → 30 个**
+  （新增日历提醒/倒数日/抽奖/骰子/IP与域名查询/网页标题/RSS/Markdown转HTML/
+  JSON格式化/Base64/颜色转换/BMI/房贷/个税/油耗/世界时钟/节假日/成语/名言，
+  双语言真可运行，需网络的已标注）。注册表/市场/仪表盘同步。
+- 命令 61 → 62 个顶层（新增 learn），子命令 151 → 160。
+
 ## v3.1.0 全面完善版（通道/模型/更新/仪表盘/技能插件扩容）
 
 - 通道做扎实：飞书（群 webhook 发送 + 事件回调接收 + 长连接说明）、

@@ -3,9 +3,10 @@
 import urllib.error
 import urllib.request
 
-from ..core.config import (CHANNELS, PROVIDERS, VERSION, VERSION_CHANNELS,
-                           channel_label, ensure_dirs, load_config,
-                           save_config)
+from ..core.config import (CHANNELS, PROVIDER_GROUPS, PROVIDERS, VERSION,
+                           VERSION_CHANNELS, channel_label, ensure_dirs,
+                           load_config, provider_by_id, save_config,
+                           search_providers)
 from .prompts import _ask, _ask_secret, _choose
 
 
@@ -14,10 +15,25 @@ def test_connection(cfg):
     base = (cfg.get("base_url") or "").rstrip("/")
     if not base:
         return False, "接口地址是空的"
-    url = base + "/models"
+    prov = provider_by_id(cfg.get("provider") or "")
+    protocol = prov.get("protocol") or "openai"
+    if protocol == "cloud":
+        return False, ("云平台需签名/OAuth 凭证，原生直连未内置，"
+                       "建议经 OpenRouter 等网关接入")
     headers = {}
-    if cfg.get("api_key"):
-        headers["Authorization"] = "Bearer " + cfg["api_key"]
+    key = cfg.get("api_key") or ""
+    if protocol == "anthropic":
+        root = base[:-3] if base.endswith("/v1") else base
+        url = root + "/v1/models"
+        headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
+    elif protocol == "gemini":
+        root = base[:-7] if base.endswith("/openai") else base
+        url = root + "/models"
+        headers = {"x-goog-api-key": key}
+    else:
+        url = base + "/models"
+        if key:
+            headers["Authorization"] = "Bearer " + key
     req = urllib.request.Request(url, headers=headers, method="GET")
     try:
         with urllib.request.urlopen(req, timeout=10) as resp:
@@ -31,6 +47,53 @@ def test_connection(cfg):
         return False, "连不上（%s），检查网络或接口地址" % e
 
 
+def _provider_label(prov):
+    label = "%s（%s）" % (prov["label"], prov["id"])
+    if not prov["need_key"]:
+        label += "（本地运行，不要 Key）"
+    return label
+
+
+def _choose_provider(cfg):
+    """选服务商：先列常用 13 家，输数字直接选；输关键词搜索全部 51 家；
+    输 all 看全部分组清单。序号与旧版一致（12=自定义，13=Ollama）。"""
+    default = [p["id"] for p in PROVIDERS].index(
+        cfg.get("provider", "deepseek")) + 1
+    print("\n第 1 步：选大脑服务商（共 %d 家）" % len(PROVIDERS))
+    print("  常用：")
+    for i, prov in enumerate(PROVIDERS[:13], 1):
+        mark = "（默认）" if i == default else ""
+        print("  %d. %s%s" % (i, _provider_label(prov), mark))
+    print("  其它 %d 家：输入关键词搜索（如 groq、混元、本地），"
+          "或输 all 看全部，或直接输序号（14-%d）。"
+          % (len(PROVIDERS) - 13, len(PROVIDERS)))
+    while True:
+        raw = _ask("请输入数字/关键词（回车选 %d）：" % default)
+        if raw == "":
+            return PROVIDERS[default - 1]
+        if raw.isdigit() and 1 <= int(raw) <= len(PROVIDERS):
+            return PROVIDERS[int(raw) - 1]
+        if raw.lower() == "all":
+            for group in PROVIDER_GROUPS:
+                members = [(i + 1, p) for i, p in enumerate(PROVIDERS)
+                           if p.get("group") == group]
+                if members:
+                    print("【%s】" % group)
+                    for i, prov in members:
+                        print("  %d. %s" % (i, _provider_label(prov)))
+            continue
+        found = search_providers(raw)
+        if not found:
+            print("  没找到含「%s」的服务商，换个关键词，或输 all 看全部。"
+                  % raw)
+            continue
+        if len(found) == 1:
+            print("  找到：%s" % _provider_label(found[0]))
+            return found[0]
+        labels = [_provider_label(p) for p in found]
+        return found[_choose("  找到 %d 家，选一个：" % len(found), labels, 1)]
+
+
 def cmd_setup():
     ensure_dirs()
     cfg = load_config()
@@ -39,15 +102,18 @@ def cmd_setup():
     print("  一步步来，每步输入数字回车就行，输错可以重选。")
     print("=" * 52)
 
-    # 第 1 步：大脑服务商
-    labels = [p["label"] + ("（本地运行，不要 Key）" if not p["need_key"] else "")
-              for p in PROVIDERS]
-    default = [p["id"] for p in PROVIDERS].index(cfg.get("provider", "deepseek")) + 1
-    prov = PROVIDERS[_choose("\n第 1 步：选大脑服务商", labels, default)]
+    # 第 1 步：大脑服务商（可搜索）
+    prov = _choose_provider(cfg)
     cfg["provider"] = prov["id"]
-    if prov["id"] == "custom":
+    if prov["id"] == "custom" or "{" in (prov.get("base_url") or ""):
+        if "{" in (prov.get("base_url") or ""):
+            print("  接口模板：%s" % prov["base_url"])
+            print("  把花括号部分换成你自己的，回车用模板原样（之后可改）。")
         while True:
             base = _ask("  输入接口地址（如 https://api.example.com/v1）：")
+            if base == "" and "{" in (prov.get("base_url") or ""):
+                cfg["base_url"] = prov["base_url"]
+                break
             if base:
                 cfg["base_url"] = base.rstrip("/")
                 break
@@ -80,6 +146,10 @@ def cmd_setup():
 
     # 第 3 步：API Key
     if prov["need_key"]:
+        if prov.get("key_url"):
+            print("  Key 在这里申请：%s" % prov["key_url"])
+        if prov.get("note"):
+            print("  说明：%s" % prov["note"])
         hint = "（回车保留已保存的 Key）" if cfg.get("api_key") else ""
         key = _ask_secret("\n第 3 步：粘贴 API Key%s（输入时不显示，正常现象）：" % hint)
         if key:
@@ -96,7 +166,11 @@ def cmd_setup():
             print("  这次没填 Key，先保存其他设置，之后运行 olaagent setup 补填。")
     else:
         print("\n第 3 步：%s 在本机运行，不需要 Key，跳过。" % prov["label"])
-        print("  提醒：先装好并启动 Ollama，再拉取模型，如 ollama pull %s" % cfg["model"])
+        if prov["id"] == "ollama":
+            print("  提醒：先装好并启动 Ollama，再拉取模型，如 ollama pull %s"
+                  % cfg["model"])
+        elif prov.get("note"):
+            print("  提醒：%s" % prov["note"])
 
     # 第 4 步：通道（可多选）
     print("\n第 4 步：选通道（可以多选，用逗号隔开，如 1,2；回车默认 1,2）")

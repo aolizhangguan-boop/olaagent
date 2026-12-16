@@ -1,0 +1,41 @@
+{
+  "id": "dice",
+  "name": "骰子",
+  "version": "1.0.0",
+  "description": "掷骰子：支持 2d6+3 这类写法，也可指定个数和面数，离线可用",
+  "author": "olaagent contributors",
+  "tags": [
+    "骰子",
+    "随机",
+    "游戏",
+    "工具"
+  ],
+  "entry": {
+    "python": "plugin.py",
+    "node": "plugin.js"
+  },
+  "tools": [
+    {
+      "name": "dice_roll",
+      "description": "掷骰子并给出每颗点数与总和",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "notation": {
+            "type": "string",
+            "description": "骰子写法，如 1d6、2d6+3、3d20-1（优先于 count/sides）"
+          },
+          "count": {
+            "type": "integer",
+            "description": "骰子个数，默认 1"
+          },
+          "sides": {
+            "type": "integer",
+            "description": "每颗面数，默认 6"
+          }
+        },
+        "required": []
+      }
+    }
+  ]
+}

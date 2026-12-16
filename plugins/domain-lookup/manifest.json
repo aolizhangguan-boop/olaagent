@@ -1,0 +1,35 @@
+{
+  "id": "domain-lookup",
+  "name": "域名查询",
+  "version": "1.0.0",
+  "description": "查询域名的 DNS 解析记录：A/AAAA/CNAME/MX/NS/TXT（需网络）",
+  "author": "olaagent contributors",
+  "tags": [
+    "域名",
+    "DNS",
+    "网络",
+    "需网络"
+  ],
+  "entry": {
+    "python": "plugin.py",
+    "node": "plugin.js"
+  },
+  "tools": [
+    {
+      "name": "domain_lookup",
+      "description": "查询域名的 DNS 解析记录",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "domain": {
+            "type": "string",
+            "description": "域名，如 example.com"
+          }
+        },
+        "required": [
+          "domain"
+        ]
+      }
+    }
+  ]
+}

@@ -43,6 +43,13 @@ def build_system_prompt(cfg):
                    for name, text in load_ability_texts()]
     if skill_texts:
         parts.append("# 你已学会的本事\n" + "\n\n".join(skill_texts))
+    try:
+        from ..core.learning import lessons_text
+        lt = lessons_text()
+        if lt:
+            parts.append(lt)
+    except Exception:
+        pass
     parts.append(
         "# 做事规则\n"
         "- 需要动手时就调用工具，不要只说不做；多步任务一步步执行到完成。\n"

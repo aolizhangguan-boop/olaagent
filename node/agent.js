@@ -58,152 +58,52 @@ const MAX_STEPS = 12;
 function readVersion() {
   try {
     const v = fs.readFileSync(path.join(APP_HOME, "VERSION"), "utf8").trim();
-    return v || "3.1.0";
-  } catch (_) { return "3.1.0"; }
+    return v || "12.16.0.1";
+  } catch (_) { return "12.16.0.1"; }
 }
 const VERSION = readVersion();
 
 // ---------- 配置（与 Python 版 core/config.py 完全一致） ----------
-const PROVIDERS = [
-  {
-    "id": "deepseek",
-    "label": "DeepSeek",
-    "base_url": "https://api.deepseek.com",
-    "models": [
-      "deepseek-chat",
-      "deepseek-reasoner"
-    ],
-    "need_key": true
-  },
-  {
-    "id": "qwen",
-    "label": "通义千问",
-    "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
-    "models": [
-      "qwen-plus",
-      "qwen-max",
-      "qwen-turbo",
-      "qwen3-coder-plus"
-    ],
-    "need_key": true
-  },
-  {
-    "id": "kimi",
-    "label": "Kimi",
-    "base_url": "https://api.moonshot.cn/v1",
-    "models": [
-      "moonshot-v1-8k",
-      "moonshot-v1-32k",
-      "kimi-k2-0711-preview"
-    ],
-    "need_key": true
-  },
-  {
-    "id": "zhipu",
-    "label": "智谱",
-    "base_url": "https://open.bigmodel.cn/api/paas/v4",
-    "models": [
-      "glm-4-flash",
-      "glm-4-plus",
-      "glm-4-air",
-      "glm-4.5"
-    ],
-    "need_key": true
-  },
-  {
-    "id": "openai",
-    "label": "OpenAI",
-    "base_url": "https://api.openai.com/v1",
-    "models": [
-      "gpt-4o-mini",
-      "gpt-4o",
-      "gpt-4.1-mini"
-    ],
-    "need_key": true
-  },
-  {
-    "id": "claude",
-    "label": "Claude（OpenAI 兼容网关）",
-    "base_url": "https://api.anthropic.com/v1",
-    "models": [
-      "claude-sonnet-4-5",
-      "claude-3-5-haiku-latest"
-    ],
-    "need_key": true
-  },
-  {
-    "id": "gemini",
-    "label": "Gemini",
-    "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-    "models": [
-      "gemini-2.5-flash",
-      "gemini-2.5-pro"
-    ],
-    "need_key": true
-  },
-  {
-    "id": "openrouter",
-    "label": "OpenRouter",
-    "base_url": "https://openrouter.ai/api/v1",
-    "models": [
-      "deepseek/deepseek-chat-v3-0324",
-      "openai/gpt-4o-mini",
-      "anthropic/claude-sonnet-4.5"
-    ],
-    "need_key": true
-  },
-  {
-    "id": "siliconflow",
-    "label": "SiliconFlow 硅基流动",
-    "base_url": "https://api.siliconflow.cn/v1",
-    "models": [
-      "deepseek-ai/DeepSeek-V3",
-      "Qwen/Qwen2.5-72B-Instruct",
-      "Pro/deepseek-ai/DeepSeek-R1"
-    ],
-    "need_key": true
-  },
-  {
-    "id": "volcengine",
-    "label": "火山引擎（豆包）",
-    "base_url": "https://ark.cn-beijing.volces.com/api/v3",
-    "models": [
-      "doubao-1-5-pro-32k-250115",
-      "doubao-1-5-lite-32k-250115",
-      "deepseek-v3-250324"
-    ],
-    "need_key": true
-  },
-  {
-    "id": "baidu",
-    "label": "百度千帆",
-    "base_url": "https://qianfan.baidubce.com/v2",
-    "models": [
-      "ernie-4.5-turbo-128k",
-      "ernie-4.0-8k",
-      "deepseek-v3"
-    ],
-    "need_key": true
-  },
-  {
-    "id": "custom",
-    "label": "OpenAI 兼容自定义",
-    "base_url": "",
-    "models": [],
-    "need_key": true
-  },
-  {
-    "id": "ollama",
-    "label": "Ollama 本地",
-    "base_url": "http://127.0.0.1:11434/v1",
-    "models": [
-      "llama3.1",
-      "qwen2.5",
-      "deepseek-r1"
-    ],
-    "need_key": false
+function loadProviders() {
+  // 服务商注册表：与 Python 版共用同一份 providers.json（应用根目录）
+  const candidates = [path.join(APP_HOME, "providers.json"),
+    path.join(__dirname, "..", "olaagent", "providers.json"),
+    path.join(__dirname, "..", "providers.json")];
+  for (const file of candidates) {
+    try {
+      const data = JSON.parse(fs.readFileSync(file, "utf8"));
+      const items = Array.isArray(data) ? data : data.providers;
+      if (Array.isArray(items) && items.length) return items;
+    } catch (_) {}
   }
-];
+  return [
+    { id: "deepseek", label: "DeepSeek", group: "国内",
+      base_url: "https://api.deepseek.com", default_model: "deepseek-chat",
+      models: ["deepseek-chat", "deepseek-reasoner"], need_key: true,
+      env_key: "DEEPSEEK_API_KEY", protocol: "openai", key_url: "", note: "",
+      price_cny_per_1m: [2, 8] },
+    { id: "custom", label: "OpenAI 兼容自定义", group: "自定义", base_url: "",
+      default_model: "", models: [], need_key: true,
+      env_key: "CUSTOM_API_KEY", protocol: "openai", key_url: "", note: "",
+      price_cny_per_1m: null },
+    { id: "ollama", label: "Ollama 本地", group: "本地/自托管",
+      base_url: "http://127.0.0.1:11434/v1", default_model: "llama3.1",
+      models: ["llama3.1", "qwen2.5", "deepseek-r1"], need_key: false,
+      env_key: "", protocol: "ollama", key_url: "", note: "",
+      price_cny_per_1m: [0, 0] },
+  ];
+}
+const PROVIDERS = loadProviders();
+const PROVIDER_GROUPS = ["国内", "国际", "本地/自托管", "云平台", "自定义"];
+function searchProviders(keyword) {
+  const kw = String(keyword || "").trim().toLowerCase();
+  if (!kw) return PROVIDERS.slice();
+  return PROVIDERS.filter(prov => [prov.id, prov.label, prov.group]
+    .concat(prov.models || []).join(" ").toLowerCase().includes(kw));
+}
+function providerEnvKey(prov) {
+  return prov && prov.env_key ? (process.env[prov.env_key] || "") : "";
+}
 const CHANNELS = [
   {
     "id": "web",
@@ -260,7 +160,7 @@ const DEFAULT_CONFIG = {
   wechat_app_id: "", wechat_app_secret: "",
   tts_provider: "browser", stt_base_url: "", stt_api_key: "",
   stt_model: "whisper-1",
-  mcp_servers: {},
+  mcp_servers: {}, learning: true,
   telegram_allowed_chats: [], discord_webhook: "", wecom_webhook: "",
   dingtalk_webhook: "", dingtalk_secret: "", feishu_encrypt_key: "",
 };
@@ -353,6 +253,16 @@ function loadAbilityTexts() {
       try { texts.push([f.slice(0, -3), fs.readFileSync(path.join(ABILITIES_DIR, f), "utf8")]); } catch (_) {}
     }
   } catch (_) {}
+  try {
+    const known = new Set(texts.map(([n]) => n));
+    for (const skill of selfSkills()) {
+      if (skill.status !== "approved" || known.has(skill.name)) continue;
+      try {
+        texts.push([skill.name, fs.readFileSync(
+          path.join(ABILITIES_DIR, skill.name, "SKILL.md"), "utf8")]);
+      } catch (_) {}
+    }
+  } catch (_) {}
   return texts;
 }
 function buildSystemPrompt(cfg) {
@@ -365,6 +275,10 @@ function buildSystemPrompt(cfg) {
   if (memory) parts.push("# 长期记忆\n" + memory);
   const skills = loadAbilityTexts().map(([n, t]) => "## 本事：" + n + "\n" + t);
   if (skills.length) parts.push("# 你已学会的本事\n" + skills.join("\n\n"));
+  try {
+    const lt = lessonsText();
+    if (lt) parts.push(lt);
+  } catch (_) {}
   parts.push(
     "# 做事规则\n" +
     "- 需要动手时就调用工具，不要只说不做；多步任务一步步执行到完成。\n" +
@@ -374,6 +288,342 @@ function buildSystemPrompt(cfg) {
     "- 回答用中文，简洁清楚；教英语时按本事文件里的格式。\n" +
     "- 当前时间需要时用 get_current_time 工具，不要瞎猜。");
   return parts.join("\n\n");
+}
+
+
+// ---------- 自主学习（与 Python core/learning.py 一致，共用数据文件） ----------
+const EXPERIENCE_DIR = path.join(DATA_DIR, "experience");
+const LEARNING_DIR = path.join(DATA_DIR, "learning");
+const EXPERIENCE_FILE = path.join(EXPERIENCE_DIR, "experience.json");
+const LESSONS_FILE = path.join(EXPERIENCE_DIR, "lessons.json");
+const LEARN_LOG_FILE = path.join(LEARNING_DIR, "log.json");
+const SELF_SKILLS_FILE = path.join(LEARNING_DIR, "self-skills.json");
+const PROFILE_HISTORY_FILE = path.join(LEARNING_DIR, "profile-history.json");
+const UPGRADE_FILE = path.join(LEARNING_DIR, "upgrade.json");
+const CORRECTION_PATTERNS = ["不对", "不是这样", "错了", "应该", "以后别",
+  "别再", "不要再", "记住以后", "下次记得", "纠正一下", "我说的是", "搞错了"];
+const SKILL_REPEAT_THRESHOLD = 3;
+function learningEnabled(cfg) {
+  cfg = cfg || loadConfig();
+  const v = cfg.learning === undefined ? true : cfg.learning;
+  if (typeof v === "string")
+    return !["off", "false", "0", "no", "关"].includes(v.trim().toLowerCase());
+  return !!v;
+}
+function loadListFile(file) {
+  const d = loadJson(file, []);
+  return Array.isArray(d) ? d : [];
+}
+function learnLog(kind, title, detail, refId) {
+  const entry = { id: crypto.randomBytes(5).toString("hex"), kind, title,
+    detail: detail || "", ref_id: refId || "", ts: Date.now() / 1000,
+    undone: false };
+  const log = loadListFile(LEARN_LOG_FILE);
+  log.push(entry);
+  saveJson(LEARN_LOG_FILE, log.slice(-500));
+  return entry.id;
+}
+function learningLog(limit) {
+  return loadListFile(LEARN_LOG_FILE).slice(-(limit || 50)).reverse();
+}
+function selfSkills() {
+  const d = loadJson(SELF_SKILLS_FILE, { skills: [] });
+  return Array.isArray(d.skills) ? d.skills : [];
+}
+function saveSelfSkills(skills) { saveJson(SELF_SKILLS_FILE, { skills }); }
+function recordExperience(task, outcome, tools, success) {
+  if (!learningEnabled()) return null;
+  task = String(task || "").trim();
+  if (!task) return null;
+  const entry = { id: crypto.randomBytes(5).toString("hex"),
+    task: task.slice(0, 300), outcome: String(outcome || "").slice(0, 500),
+    method: tools && tools.length ? tools.join("、") : "直接回答",
+    tools: tools || [],
+    pitfall: success === false ? "这次没完全成功，下次换方法或先确认" : "",
+    success: success !== false, ts: Date.now() / 1000,
+    date: fmtTime(Date.now() / 1000).slice(0, 16) };
+  const items = loadListFile(EXPERIENCE_FILE);
+  items.push(entry);
+  saveJson(EXPERIENCE_FILE, items.slice(-1000));
+  learnLog("experience", "经验：" + task.slice(0, 40),
+    "方法：" + entry.method + "；结果：" + entry.outcome.slice(0, 120),
+    entry.id);
+  maybeCreateSkill(entry);
+  return entry;
+}
+function learnKeywords(text) {
+  text = String(text || "").toLowerCase();
+  const words = text.match(/[a-z0-9_]{2,}/g) || [];
+  const han = text.match(/[\u4e00-\u9fff]/g) || [];
+  const bigrams = [];
+  for (let i = 0; i + 1 < han.length; i++) bigrams.push(han[i] + han[i + 1]);
+  return new Set(words.concat(bigrams));
+}
+function searchExperience(keyword, limit) {
+  const items = loadListFile(EXPERIENCE_FILE);
+  const kw = String(keyword || "").trim();
+  if (!kw) return items.slice(-(limit || 5)).reverse();
+  const keys = learnKeywords(kw);
+  const scored = [];
+  for (const item of items) {
+    const hay = (item.task || "") + " " + (item.method || "");
+    let score = hay.includes(kw) ? 2 : 0;
+    for (const k of learnKeywords(hay)) if (keys.has(k)) score++;
+    if (score) scored.push([score, item]);
+  }
+  return scored.sort((a, b) => b[0] - a[0]).slice(0, limit || 5)
+    .map(x => x[1]);
+}
+function relevantExperienceText(task) {
+  if (!learningEnabled()) return "";
+  const hits = searchExperience(task, 3);
+  if (!hits.length) return "";
+  const lines = ["# 以前做过类似的事（经验，先参考再动手）"];
+  for (const item of hits) {
+    lines.push("- 任务：" + String(item.task || "").slice(0, 80) +
+      "；方法：" + (item.method || "") + "；结果：" +
+      String(item.outcome || "").slice(0, 120) +
+      (item.pitfall ? "；坑：" + item.pitfall : ""));
+  }
+  return lines.join("\n");
+}
+function maybeCreateSkill(entry) {
+  const tools = entry.tools || [];
+  if (!tools.length) return null;
+  const combo = Array.from(new Set(tools)).sort();
+  const same = loadListFile(EXPERIENCE_FILE).filter(i =>
+    JSON.stringify(Array.from(new Set(i.tools || [])).sort()) ===
+    JSON.stringify(combo));
+  if (same.length < SKILL_REPEAT_THRESHOLD) return null;
+  const skills = selfSkills();
+  if (skills.some(s => JSON.stringify((s.tools || []).slice().sort()) ===
+      JSON.stringify(combo))) return null;
+  let name = "自创-" + (String(entry.task || "")
+    .replace(/[^\w\u4e00-\u9fff]+/g, "").slice(0, 12) ||
+    combo.slice(0, 2).join("-"));
+  if (skills.some(s => s.name === name))
+    name += "-" + crypto.randomBytes(2).toString("hex");
+  const dir = path.join(ABILITIES_DIR, name);
+  fs.mkdirSync(dir, { recursive: true });
+  const examples = same.slice(-3)
+    .map(i => "- " + String(i.task || "").slice(0, 80)).join("\n");
+  const steps = combo.map((tool, i) =>
+    (i + 1) + ". 调用 " + tool + " 完成对应一步，确认结果再继续。").join("\n");
+  const text = "# " + name + "\n\n一句话：ola 自己从重复工作中总结出的流程" +
+    "（自创技能，待主人批准）。\n\n## 说明\n这个流程已经重复出现 " +
+    same.length + " 次，自动沉淀成技能，下次遇到类似任务照着做。\n\n" +
+    "## 触发场景\n" + examples + "\n\n## 步骤\n" + steps + "\n" +
+    (combo.length + 1) + ". 把结果汇总用中文告诉主人。\n\n## 示例\n" +
+    examples + "\n\n## 注意事项\n- 危险动作（运行命令/浏览器点击）仍要先请主人确认。\n" +
+    "- 做不下去时说明卡在哪，不要假装完成。\n";
+  fs.writeFileSync(path.join(dir, "SKILL.md"), text, "utf8");
+  const record = { id: crypto.randomBytes(5).toString("hex"), name,
+    path: "abilities/" + name + "/SKILL.md", tools: combo,
+    status: "pending", count: same.length, ts: Date.now() / 1000 };
+  skills.push(record);
+  saveSelfSkills(skills);
+  learnLog("skill", "自创技能（待批准）：" + name,
+    "流程重复 " + same.length + " 次自动沉淀，批准后生效", record.id);
+  return record;
+}
+function approveSkill(nameOrId) {
+  const skills = selfSkills();
+  const skill = skills.find(s => s.name === nameOrId || s.id === nameOrId);
+  if (!skill) return null;
+  skill.status = "approved";
+  saveSelfSkills(skills);
+  learnLog("skill-approve", "批准自创技能：" + skill.name,
+    "已生效，下次对话自动加载", skill.id);
+  return skill;
+}
+function deleteSelfSkill(nameOrId) {
+  const skills = selfSkills();
+  const skill = skills.find(s => s.name === nameOrId || s.id === nameOrId);
+  if (!skill) return null;
+  try { fs.rmSync(path.join(ABILITIES_DIR, skill.name),
+    { recursive: true, force: true }); } catch (_) {}
+  saveSelfSkills(skills.filter(s => s !== skill));
+  learnLog("skill-delete", "删除自创技能：" + skill.name, "", skill.id);
+  return skill;
+}
+function detectCorrection(text) {
+  return CORRECTION_PATTERNS.some(p => String(text || "").includes(p));
+}
+function recordLesson(text) {
+  if (!learningEnabled()) return null;
+  const lesson = String(text || "").trim().slice(0, 300);
+  const items = loadListFile(LESSONS_FILE);
+  if (!lesson || items.some(i => i.lesson === lesson)) return null;
+  const entry = { id: crypto.randomBytes(5).toString("hex"), lesson,
+    ts: Date.now() / 1000, date: fmtTime(Date.now() / 1000).slice(0, 16) };
+  items.push(entry);
+  saveJson(LESSONS_FILE, items.slice(-500));
+  learnLog("lesson", "教训：" + lesson.slice(0, 40),
+    "主人纠正，后续回答遵守", entry.id);
+  return entry;
+}
+function lessons(limit) {
+  return loadListFile(LESSONS_FILE).slice(-(limit || 10)).reverse();
+}
+function lessonsText() {
+  if (!learningEnabled()) return "";
+  const items = lessons(10);
+  if (!items.length) return "";
+  return "# 主人纠正过的教训（必须遵守，不要再犯）\n" +
+    items.map(i => "- " + i.lesson).join("\n");
+}
+function consolidateMemory() {
+  if (!learningEnabled()) return { skipped: true };
+  const result = { deduped: 0, archived: 0, profile: [] };
+  const memPath = path.join(APP_HOME, "memory.md");
+  const cutoff = Date.now() - 90 * 86400000;
+  if (fs.existsSync(memPath)) {
+    const lines = fs.readFileSync(memPath, "utf8").split("\n");
+    const seen = new Set(), kept = [], archived = [];
+    for (const line of lines) {
+      const stripped = line.trim();
+      if (stripped.startsWith("- ")) {
+        if (seen.has(stripped)) { result.deduped++; continue; }
+        seen.add(stripped);
+        const m = stripped.match(/\[(\d{4}-\d{2}-\d{2})\]/);
+        if (m && new Date(m[1]).getTime() < cutoff &&
+            !["喜欢", "不喜欢", "希望", "习惯", "重要"]
+              .some(k => stripped.includes(k))) {
+          archived.push(line);
+          continue;
+        }
+      }
+      kept.push(line);
+    }
+    if (result.deduped || archived.length)
+      fs.writeFileSync(memPath, kept.join("\n") + "\n", "utf8");
+    if (archived.length) {
+      const dir = path.join(LEARNING_DIR, "archive");
+      fs.mkdirSync(dir, { recursive: true });
+      const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+      fs.appendFileSync(path.join(dir, "memory-archive-" + stamp + ".md"),
+        archived.join("\n") + "\n", "utf8");
+      result.archived = archived.length;
+    }
+  }
+  const prefs = [];
+  const sources = [];
+  if (fs.existsSync(memPath)) sources.push(fs.readFileSync(memPath, "utf8"));
+  for (const i of loadListFile(LESSONS_FILE)) sources.push(i.lesson || "");
+  for (const text of sources) {
+    for (let line of String(text).split("\n")) {
+      line = line.trim().replace(/^- /, "")
+        .replace(/^\[\d{4}-\d{2}-\d{2}\]\s*/, "").trim();
+      if (["喜欢", "不喜欢", "希望", "习惯"].some(k => line.includes(k)) &&
+          line.length >= 4 && line.length <= 80 && !prefs.includes(line))
+        prefs.push(line);
+    }
+  }
+  const topPrefs = prefs.slice(0, 20);
+  const ownerPath = path.join(APP_HOME, "owner.md");
+  const owner = fs.existsSync(ownerPath)
+    ? fs.readFileSync(ownerPath, "utf8") : "";
+  const marker = "## 自动画像（学习系统整理，可回滚）";
+  const section = marker + "\n" +
+    (topPrefs.length ? topPrefs.map(p => "- " + p).join("\n") : "- （暂无）") + "\n";
+  let newOwner;
+  if (owner.includes(marker)) {
+    newOwner = owner.replace(new RegExp(
+      marker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "[\\s\\S]*?(?=\\n## |$)"),
+      section.trim() + "\n");
+  } else {
+    newOwner = owner.replace(/\s+$/, "") + "\n\n" + section;
+  }
+  if (topPrefs.length && newOwner !== owner) {
+    const history = loadListFile(PROFILE_HISTORY_FILE);
+    const entry = { id: crypto.randomBytes(5).toString("hex"),
+      ts: Date.now() / 1000, before: owner, prefs: topPrefs };
+    history.push(entry);
+    saveJson(PROFILE_HISTORY_FILE, history.slice(-50));
+    fs.writeFileSync(ownerPath, newOwner, "utf8");
+    result.profile = topPrefs;
+    learnLog("profile", "主人画像更新（" + topPrefs.length + " 条偏好）",
+      topPrefs.slice(0, 3).join("；"), entry.id);
+  }
+  if (result.deduped || result.archived) {
+    learnLog("consolidate", "记忆整理",
+      "去重 " + result.deduped + " 条，归档过期 " + result.archived +
+      " 条（归档不删除）");
+  }
+  return result;
+}
+function rollbackProfile(historyId) {
+  const history = loadListFile(PROFILE_HISTORY_FILE);
+  const entry = history.slice().reverse()
+    .find(i => !historyId || i.id === historyId);
+  if (!entry) return false;
+  fs.writeFileSync(path.join(APP_HOME, "owner.md"), entry.before || "", "utf8");
+  learnLog("profile-rollback", "画像已回滚", "", entry.id);
+  return true;
+}
+async function upgradeCheck() {
+  const result = { current: VERSION, checked_at: Date.now() / 1000,
+    has_update: false, latest: "", notes: "", error: "",
+    skills_updatable: 0, plugins_updatable: 0 };
+  try {
+    const info = await checkUpdate();
+    result.latest = info.latest || "";
+    result.has_update = !!info.has_update;
+    result.notes = info.notes || "";
+    result.error = info.error || "";
+  } catch (e) { result.error = e.message; }
+  try {
+    const installed = new Set(loadAbilityTexts().map(([n]) => n));
+    result.skills_updatable = loadRegistry("skills")
+      .filter(e => installed.has(e.name)).length;
+    result.plugins_updatable = loadRegistry("plugins").length;
+  } catch (_) {}
+  saveJson(UPGRADE_FILE, result);
+  return result;
+}
+function backupBeforeUpgrade() {
+  const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 15);
+  const dest = path.join(LEARNING_DIR, "backups", stamp);
+  fs.mkdirSync(dest, { recursive: true });
+  for (const name of ["config.json", "memory.md", "owner.md", "identity.md"]) {
+    const src = path.join(APP_HOME, name);
+    if (fs.existsSync(src)) fs.copyFileSync(src, path.join(dest, name));
+  }
+  for (const dirname of ["abilities", "data"]) {
+    const src = path.join(APP_HOME, dirname);
+    if (fs.existsSync(src)) {
+      try { fs.cpSync(src, path.join(dest, dirname), { recursive: true }); }
+      catch (_) {}
+    }
+  }
+  learnLog("backup", "升级前自动备份", dest);
+  return dest;
+}
+function learningStatus() {
+  return { enabled: learningEnabled(),
+    experience_count: loadListFile(EXPERIENCE_FILE).length,
+    lesson_count: loadListFile(LESSONS_FILE).length,
+    self_skills: selfSkills(), recent: learningLog(20),
+    upgrade: loadJson(UPGRADE_FILE, {}) };
+}
+function undoLearning(logId) {
+  const log = loadListFile(LEARN_LOG_FILE);
+  const entry = log.find(i => i.id === logId && !i.undone);
+  if (!entry) return null;
+  entry.undone = true;
+  saveJson(LEARN_LOG_FILE, log);
+  if (entry.kind === "experience") {
+    saveJson(EXPERIENCE_FILE, loadListFile(EXPERIENCE_FILE)
+      .filter(i => i.id !== entry.ref_id));
+  } else if (entry.kind === "lesson") {
+    saveJson(LESSONS_FILE, loadListFile(LESSONS_FILE)
+      .filter(i => i.id !== entry.ref_id));
+  } else if (entry.kind === "skill" || entry.kind === "skill-approve") {
+    deleteSelfSkill(entry.ref_id);
+  } else if (entry.kind === "profile") {
+    rollbackProfile(entry.ref_id);
+  }
+  return entry;
 }
 
 // ---------- 会话 ----------
@@ -593,7 +843,15 @@ function recordUsage(cfg, usage) {
   const completion = parseInt(usage.completion_tokens || 0, 10);
   const total = parseInt(usage.total_tokens || (prompt + completion), 10);
   if (!total) return;
-  const price = USAGE_PRICES[cfg.model] || [2, 8];
+  let price = USAGE_PRICES[cfg.model];
+  if (!price) {
+    for (const prov of PROVIDERS) {
+      if (prov.price_cny_per_1m && (prov.models || []).includes(cfg.model)) {
+        price = prov.price_cny_per_1m; break;
+      }
+    }
+  }
+  price = price || [2, 8];
   const entry = {
     ts: Date.now() / 1000, provider: cfg.provider || "", model: cfg.model || "",
     prompt_tokens: prompt, completion_tokens: completion, total_tokens: total,
@@ -776,18 +1034,21 @@ function toolDefinitions(cfg) {
 
 // ---------- 大脑调用 ----------
 class LLMError extends Error {}
-async function callLLMOnce(cfg, messages) {
-  const base = (cfg.base_url || "https://api.deepseek.com").replace(/\/+$/, "");
-  const url = base.endsWith("/chat/completions") ? base : base + "/chat/completions";
-  const payload = Buffer.from(JSON.stringify({
-    model: cfg.model || "deepseek-chat", messages,
-    tools: toolDefinitions(cfg), tool_choice: "auto", temperature: 0.7,
-  }), "utf8");
-  const headers = { "Content-Type": "application/json", "Content-Length": payload.length };
-  if (cfg.api_key) headers.Authorization = "Bearer " + cfg.api_key;
+function providerProtocol(cfg) {
+  const prov = PROVIDERS.find(p => p.id === (cfg.provider || "deepseek"));
+  return prov ? (prov.protocol || "openai") : "openai";
+}
+function apiKeyFor(cfg) {
+  if (cfg.api_key) return cfg.api_key;
+  return providerEnvKey(providerById(cfg.provider || ""));
+}
+async function postBrainJson(url, payloadObj, headers) {
+  const payload = Buffer.from(JSON.stringify(payloadObj), "utf8");
+  const allHeaders = Object.assign({}, headers,
+    { "Content-Type": "application/json", "Content-Length": payload.length });
   let resp;
   try {
-    resp = await httpRequest("POST", url, headers, payload, 120000);
+    resp = await httpRequest("POST", url, allHeaders, payload, 120000);
   } catch (e) {
     throw new LLMError(friendlyNetwork(e.message));
   }
@@ -796,14 +1057,229 @@ async function callLLMOnce(cfg, messages) {
     throw new LLMError(friendlyHttp(resp.status) +
       (text ? "（原始信息：" + text.slice(0, 200) + "）" : ""));
   }
-  let data;
-  try { data = JSON.parse(text); } catch (_) {
+  try { return JSON.parse(text); } catch (_) {
     throw new LLMError("大脑返回的内容看不懂：" + text.slice(0, 500));
   }
+}
+async function callOpenAI(cfg, messages) {
+  const base = (cfg.base_url || "https://api.deepseek.com").replace(/\/+$/, "");
+  const url = base.endsWith("/chat/completions") ? base : base + "/chat/completions";
+  const headers = {};
+  const key = apiKeyFor(cfg);
+  if (key) headers.Authorization = "Bearer " + key;
+  const data = await postBrainJson(url, {
+    model: cfg.model || "deepseek-chat", messages,
+    tools: toolDefinitions(cfg), tool_choice: "auto", temperature: 0.7,
+  }, headers);
   try { recordUsage(cfg, data.usage); } catch (_) {}
   try { return data.choices[0].message; } catch (_) {
     throw new LLMError("大脑返回的内容看不懂：" + JSON.stringify(data).slice(0, 500));
   }
+}
+// ----- Anthropic 原生 Messages 协议 -----
+function anthropicContent(content) {
+  if (typeof content === "string") return content;
+  const blocks = [];
+  for (const part of content || []) {
+    if (!part || typeof part !== "object") continue;
+    if (part.type === "text") blocks.push({ type: "text", text: part.text || "" });
+    else if (part.type === "image_url") {
+      const url = (part.image_url || {}).url || "";
+      const m = url.match(/^data:([^;]+);base64,(.*)$/s);
+      if (m) blocks.push({ type: "image", source: {
+        type: "base64", media_type: m[1] || "image/png", data: m[2] } });
+      else if (url) blocks.push({ type: "image",
+        source: { type: "url", url } });
+    }
+  }
+  return blocks.length ? blocks : "";
+}
+function buildAnthropicPayload(cfg, messages) {
+  const systemParts = [], converted = [];
+  for (const msg of messages) {
+    if (msg.role === "system") {
+      if (typeof msg.content === "string") systemParts.push(msg.content);
+      continue;
+    }
+    if (msg.role === "tool") {
+      converted.push({ role: "user", content: [{ type: "tool_result",
+        tool_use_id: msg.tool_call_id || "call_0",
+        content: String(msg.content || "") }] });
+      continue;
+    }
+    if (msg.role === "assistant" && msg.tool_calls && msg.tool_calls.length) {
+      const blocks = [];
+      if (msg.content) blocks.push({ type: "text", text: String(msg.content) });
+      for (const tc of msg.tool_calls) {
+        const func = tc.function || {};
+        let args = {};
+        try { args = JSON.parse(func.arguments || "{}"); } catch (_) {}
+        blocks.push({ type: "tool_use", id: tc.id || "call_0",
+          name: func.name || "", input: args });
+      }
+      converted.push({ role: "assistant", content: blocks });
+      continue;
+    }
+    converted.push({ role: msg.role === "assistant" ? "assistant" : "user",
+      content: anthropicContent(msg.content) });
+  }
+  const tools = toolDefinitions(cfg).map(tool => {
+    const func = tool.function || {};
+    return { name: func.name || "", description: func.description || "",
+      input_schema: func.parameters || { type: "object", properties: {} } };
+  });
+  const payload = { model: cfg.model || "claude-sonnet-4-5",
+    max_tokens: 4096, messages: converted, tools, temperature: 0.7 };
+  if (systemParts.length) payload.system = systemParts.join("\n");
+  return payload;
+}
+function parseAnthropicResponse(data) {
+  const texts = [], toolCalls = [];
+  for (const block of data.content || []) {
+    if (block.type === "text") texts.push(block.text || "");
+    else if (block.type === "tool_use") toolCalls.push({
+      id: block.id || "call_0", type: "function",
+      function: { name: block.name || "",
+        arguments: JSON.stringify(block.input || {}) } });
+  }
+  const message = { role: "assistant", content: texts.join("") };
+  if (toolCalls.length) message.tool_calls = toolCalls;
+  return message;
+}
+async function callAnthropic(cfg, messages) {
+  let base = (cfg.base_url || "https://api.anthropic.com").replace(/\/+$/, "");
+  if (base.endsWith("/v1")) base = base.slice(0, -3);
+  const data = await postBrainJson(base + "/v1/messages",
+    buildAnthropicPayload(cfg, messages),
+    { "x-api-key": apiKeyFor(cfg), "anthropic-version": "2023-06-01" });
+  const usage = data.usage || {};
+  try { recordUsage(cfg, { prompt_tokens: usage.input_tokens || 0,
+    completion_tokens: usage.output_tokens || 0 }); } catch (_) {}
+  if (!data.content) throw new LLMError(
+    "大脑返回的内容看不懂：" + JSON.stringify(data).slice(0, 500));
+  return parseAnthropicResponse(data);
+}
+// ----- Gemini 原生 generateContent 协议 -----
+function geminiParts(content) {
+  if (typeof content === "string") return [{ text: content }];
+  const parts = [];
+  for (const part of content || []) {
+    if (!part || typeof part !== "object") continue;
+    if (part.type === "text") parts.push({ text: part.text || "" });
+    else if (part.type === "image_url") {
+      const url = (part.image_url || {}).url || "";
+      const m = url.match(/^data:([^;]+);base64,(.*)$/s);
+      if (m) parts.push({ inlineData: {
+        mimeType: m[1] || "image/png", data: m[2] } });
+      else if (url) parts.push({ text: "[图片链接：" + url + "]" });
+    }
+  }
+  return parts.length ? parts : [{ text: "" }];
+}
+function geminiSchema(schema) {
+  if (!schema || typeof schema !== "object")
+    return { type: "OBJECT", properties: {} };
+  const out = {};
+  for (const [key, value] of Object.entries(schema)) {
+    if (["additionalProperties", "$schema", "default", "examples"]
+        .includes(key)) continue;
+    if (key === "properties" && value && typeof value === "object") {
+      out[key] = {};
+      for (const [k, v] of Object.entries(value)) out[key][k] = geminiSchema(v);
+    } else if (key === "items") out[key] = geminiSchema(value);
+    else if (key === "type" && typeof value === "string")
+      out[key] = value.toUpperCase();
+    else out[key] = value;
+  }
+  return out;
+}
+function buildGeminiPayload(cfg, messages) {
+  const systemParts = [], contents = [], callNames = {};
+  for (const msg of messages)
+    for (const tc of msg.tool_calls || [])
+      callNames[tc.id] = (tc.function || {}).name || "";
+  for (const msg of messages) {
+    if (msg.role === "system") {
+      if (typeof msg.content === "string") systemParts.push(msg.content);
+      continue;
+    }
+    if (msg.role === "tool") {
+      contents.push({ role: "user", parts: [{ functionResponse: {
+        name: callNames[msg.tool_call_id] || "tool",
+        response: { result: String(msg.content || "") } } }] });
+      continue;
+    }
+    if (msg.role === "assistant" && msg.tool_calls && msg.tool_calls.length) {
+      const parts = [];
+      if (msg.content) parts.push({ text: String(msg.content) });
+      for (const tc of msg.tool_calls) {
+        const func = tc.function || {};
+        let args = {};
+        try { args = JSON.parse(func.arguments || "{}"); } catch (_) {}
+        parts.push({ functionCall: { name: func.name || "", args } });
+      }
+      contents.push({ role: "model", parts });
+      continue;
+    }
+    contents.push({ role: msg.role === "assistant" ? "model" : "user",
+      parts: geminiParts(msg.content) });
+  }
+  const declarations = toolDefinitions(cfg).map(tool => {
+    const func = tool.function || {};
+    return { name: func.name || "", description: func.description || "",
+      parameters: geminiSchema(func.parameters) };
+  });
+  const payload = { contents,
+    tools: [{ functionDeclarations: declarations }],
+    generationConfig: { temperature: 0.7 } };
+  if (systemParts.length)
+    payload.systemInstruction = { parts: [{ text: systemParts.join("\n") }] };
+  return payload;
+}
+function parseGeminiResponse(data) {
+  const texts = [], toolCalls = [];
+  const candidates = data.candidates || [];
+  const parts = candidates.length
+    ? ((candidates[0].content || {}).parts || []) : [];
+  parts.forEach((part, i) => {
+    if ("text" in part) texts.push(part.text || "");
+    else if (part.functionCall) toolCalls.push({
+      id: "call_" + i, type: "function",
+      function: { name: part.functionCall.name || "",
+        arguments: JSON.stringify(part.functionCall.args || {}) } });
+  });
+  const message = { role: "assistant", content: texts.join("") };
+  if (toolCalls.length) message.tool_calls = toolCalls;
+  return message;
+}
+async function callGemini(cfg, messages) {
+  let base = (cfg.base_url ||
+    "https://generativelanguage.googleapis.com/v1beta").replace(/\/+$/, "");
+  if (base.endsWith("/openai")) base = base.slice(0, -7);
+  const model = cfg.model || "gemini-2.5-flash";
+  const data = await postBrainJson(
+    base + "/models/" + model + ":generateContent",
+    buildGeminiPayload(cfg, messages),
+    { "x-goog-api-key": apiKeyFor(cfg) });
+  const usage = data.usageMetadata || {};
+  try { recordUsage(cfg, { prompt_tokens: usage.promptTokenCount || 0,
+    completion_tokens: usage.candidatesTokenCount || 0 }); } catch (_) {}
+  if (!data.candidates) throw new LLMError(
+    "大脑返回的内容看不懂：" + JSON.stringify(data).slice(0, 500));
+  return parseGeminiResponse(data);
+}
+async function callLLMOnce(cfg, messages) {
+  const protocol = providerProtocol(cfg);
+  if (protocol === "anthropic") return callAnthropic(cfg, messages);
+  if (protocol === "gemini") return callGemini(cfg, messages);
+  if (protocol === "cloud") {
+    const prov = providerById(cfg.provider || "");
+    throw new LLMError((prov.label || cfg.provider) +
+      " 需要云厂商的签名/OAuth 凭证，原生直连还没内置。" +
+      "解决办法：改用它的 OpenAI 兼容网关（如 OpenRouter），" +
+      "或在 setup 里选「OpenAI 兼容自定义」填兼容端点。");
+  }
+  return callOpenAI(cfg, messages);
 }
 function modelsData() {
   return loadJson(path.join(DATA_DIR, "models.json"), { fallbacks: [], aliases: {} });
@@ -825,6 +1301,8 @@ function fallbackConfigs(cfg) {
       if (prov) {
         alt.provider = pid;
         if (prov.base_url) alt.base_url = prov.base_url;
+        const envKey = providerEnvKey(prov);
+        if (envKey) alt.api_key = envKey;
         alt.model = resolveModelName(model);
         out.push(alt);
         continue;
@@ -837,6 +1315,7 @@ function fallbackConfigs(cfg) {
 }
 async function callLLM(cfg, messages) {
   const primary = Object.assign({}, cfg, { model: resolveModelName(cfg.model || "") });
+  if (!primary.api_key) primary.api_key = apiKeyFor(primary);
   const chain = [primary].concat(fallbackConfigs(cfg));
   let lastError = null;
   for (const attempt of chain) {
@@ -850,10 +1329,25 @@ async function callLLM(cfg, messages) {
 async function testConnection(cfg, timeoutMs) {
   const base = (cfg.base_url || "").replace(/\/+$/, "");
   if (!base) return [false, "接口地址是空的"];
-  const headers = {};
-  if (cfg.api_key) headers.Authorization = "Bearer " + cfg.api_key;
+  const protocol = providerProtocol(cfg);
+  if (protocol === "cloud") return [false,
+    "云平台需签名/OAuth 凭证，原生直连未内置，建议经 OpenRouter 等网关接入"];
+  let url, headers = {};
+  const key = cfg.api_key || apiKeyFor(cfg);
+  if (protocol === "anthropic") {
+    const root = base.endsWith("/v1") ? base.slice(0, -3) : base;
+    url = root + "/v1/models";
+    headers = { "x-api-key": key, "anthropic-version": "2023-06-01" };
+  } else if (protocol === "gemini") {
+    const root = base.endsWith("/openai") ? base.slice(0, -7) : base;
+    url = root + "/models";
+    headers = { "x-goog-api-key": key };
+  } else {
+    url = base + "/models";
+    if (key) headers.Authorization = "Bearer " + key;
+  }
   try {
-    const resp = await httpRequest("GET", base + "/models", headers, null, timeoutMs || 10000);
+    const resp = await httpRequest("GET", url, headers, null, timeoutMs || 10000);
     if (resp.status === 401 || resp.status === 403) {
       return [false, "服务器拒绝了（" + resp.status + "），Key 可能不对或没粘贴完整"];
     }
@@ -866,6 +1360,14 @@ async function testConnection(cfg, timeoutMs) {
 const PENDING = new Map();
 function finalize(state, reply) {
   saveSessionMessage(state.session_id, "assistant", reply);
+  try {
+    const task = state.task_text || "";
+    const tools = (state.tool_events || []).map(e => e.tool).filter(Boolean);
+    if (task && (tools.length || task.length >= 8)) {
+      recordExperience(task, reply, tools,
+        !String(reply).startsWith("我已经连续做了"));
+    }
+  } catch (_) {}
   return { status: "done", session_id: state.session_id, reply, tool_events: state.tool_events };
 }
 async function runLoop(state) {
@@ -944,6 +1446,9 @@ async function startChat(sessionId, userText, image) {
   if (!sessionId) sessionId = crypto.randomBytes(6).toString("hex");
   const history = sessionHistory(sessionId);
   saveSessionMessage(sessionId, "user", userText);
+  try {
+    if (userText && detectCorrection(userText)) recordLesson(userText);
+  } catch (_) {}
   const prov = providerById(cfg.provider || "deepseek");
   if (prov.need_key && !cfg.api_key) {
     const reply = "我还没接上大脑呢。请在终端运行 olaagent setup 按提示填好 Key，" +
@@ -963,9 +1468,15 @@ async function startChat(sessionId, userText, image) {
         { type: "text", text: userText || "看看这张图片" },
         { type: "image_url", image_url: { url: image } }] }
     : { role: "user", content: userText };
-  const messages = [{ role: "system", content: buildSystemPrompt(cfg) }]
+  let systemPrompt = buildSystemPrompt(cfg);
+  try {
+    const exp = relevantExperienceText(userText || "");
+    if (exp) systemPrompt += "\n\n" + exp;
+  } catch (_) {}
+  const messages = [{ role: "system", content: systemPrompt }]
     .concat(history).concat([userMsg]);
   return runLoop({
+    task_text: userText || "",
     session_id: sessionId, messages, tool_events: [], step: 0,
     pending_calls: null, pending_index: 0,
   });
@@ -1167,6 +1678,51 @@ async function choose(title, labels, def) {
 }
 
 // ---------- 配置向导 ----------
+function providerLabel(prov) {
+  return prov.label + "（" + prov.id + "）" +
+    (prov.need_key ? "" : "（本地运行，不要 Key）");
+}
+async function chooseProvider(cfg) {
+  const def = PROVIDERS.findIndex(p => p.id === (cfg.provider || "deepseek")) + 1;
+  console.log("\n第 1 步：选大脑服务商（共 " + PROVIDERS.length + " 家）");
+  console.log("  常用：");
+  PROVIDERS.slice(0, 13).forEach((prov, i) =>
+    console.log("  " + (i + 1) + ". " + providerLabel(prov) +
+      (i + 1 === def ? "（默认）" : "")));
+  console.log("  其它 " + (PROVIDERS.length - 13) +
+    " 家：输入关键词搜索（如 groq、混元、本地），或输 all 看全部，或直接输序号（14-" +
+    PROVIDERS.length + "）。");
+  while (true) {
+    const raw = await ask("请输入数字/关键词（回车选 " + def + "）：");
+    if (raw === "") return PROVIDERS[def - 1];
+    if (/^\d+$/.test(raw) && +raw >= 1 && +raw <= PROVIDERS.length)
+      return PROVIDERS[+raw - 1];
+    if (raw.toLowerCase() === "all") {
+      for (const group of PROVIDER_GROUPS) {
+        const members = PROVIDERS.map((prov, i) => [i + 1, prov])
+          .filter(([, prov]) => prov.group === group);
+        if (members.length) {
+          console.log("【" + group + "】");
+          members.forEach(([i, prov]) =>
+            console.log("  " + i + ". " + providerLabel(prov)));
+        }
+      }
+      continue;
+    }
+    const found = searchProviders(raw);
+    if (!found.length) {
+      console.log("  没找到含「" + raw + "」的服务商，换个关键词，或输 all 看全部。");
+      continue;
+    }
+    if (found.length === 1) {
+      console.log("  找到：" + providerLabel(found[0]));
+      return found[0];
+    }
+    const idx = await choose("  找到 " + found.length + " 家，选一个：",
+      found.map(providerLabel), 1);
+    return found[idx];
+  }
+}
 async function cmdSetup() {
   ensureDirs();
   const cfg = loadConfig();
@@ -1175,14 +1731,17 @@ async function cmdSetup() {
   console.log("  一步步来，每步输入数字回车就行，输错可以重选。");
   console.log("=".repeat(52));
 
-  const labels = PROVIDERS.map(p => p.label + (p.need_key ? "" : "（本地运行，不要 Key）"));
-  const def = PROVIDERS.findIndex(p => p.id === (cfg.provider || "deepseek")) + 1;
-  const prov = PROVIDERS[await choose("\n第 1 步：选大脑服务商", labels, def || 1)];
+  const prov = await chooseProvider(cfg);
   cfg.provider = prov.id;
-  if (prov.id === "custom") {
+  if (prov.id === "custom" || (prov.base_url || "").includes("{")) {
+    if ((prov.base_url || "").includes("{")) {
+      console.log("  接口模板：" + prov.base_url);
+      console.log("  把花括号部分换成你自己的，回车用模板原样（之后可改）。");
+    }
     while (true) {
       const base = await ask("  输入接口地址（如 https://api.example.com/v1）：");
       if (base) { cfg.base_url = base.replace(/\/+$/, ""); break; }
+      if ((prov.base_url || "").includes("{")) { cfg.base_url = prov.base_url; break; }
       console.log("  接口地址不能为空，再输一次。");
     }
   } else cfg.base_url = prov.base_url;
@@ -1208,6 +1767,8 @@ async function cmdSetup() {
   console.log("  已选模型：" + cfg.model);
 
   if (prov.need_key) {
+    if (prov.key_url) console.log("  Key 在这里申请：" + prov.key_url);
+    if (prov.note) console.log("  说明：" + prov.note);
     const hint = cfg.api_key ? "（回车保留已保存的 Key）" : "";
     const key = await askSecret("\n第 3 步：粘贴 API Key" + hint + "（输入时不显示，正常现象）：");
     if (key) cfg.api_key = key;
@@ -1221,7 +1782,9 @@ async function cmdSetup() {
     } else console.log("  这次没填 Key，先保存其他设置，之后运行 olaagent setup 补填。");
   } else {
     console.log("\n第 3 步：" + prov.label + " 在本机运行，不需要 Key，跳过。");
-    console.log("  提醒：先装好并启动 Ollama，再拉取模型，如 ollama pull " + cfg.model);
+    if (prov.id === "ollama")
+      console.log("  提醒：先装好并启动 Ollama，再拉取模型，如 ollama pull " + cfg.model);
+    else if (prov.note) console.log("  提醒：" + prov.note);
   }
 
   console.log("\n第 4 步：选通道（可以多选，用逗号隔开，如 1,2；回车默认 1,2）");
@@ -1276,14 +1839,30 @@ async function cmdSetup() {
 }
 
 // ---------- models / channels / config / doctor / update ----------
-function cmdModels() {
+function cmdModels(keyword) {
   const cfg = loadConfig();
-  console.log("可选的大脑服务商和模型（运行 olaagent setup 选择）：\n");
-  for (const prov of PROVIDERS) {
-    console.log(prov.label + "（" + prov.id + "）" + (prov.id === cfg.provider ? "  ← 当前" : ""));
-    console.log("  接口：" + (prov.base_url || "自定义填写"));
-    console.log("  模型：" + (prov.models.length ? prov.models.join("、") : "自定义填写"));
-    console.log("  Key：" + (prov.need_key ? "需要" : "不需要（本地运行）") + "\n");
+  const providers = keyword ? searchProviders(keyword) : PROVIDERS;
+  console.log("可选的大脑服务商和模型（共 " + PROVIDERS.length +
+    " 家，运行 olaagent setup 选择，向导里可输关键词搜索）：\n");
+  if (keyword && !providers.length) {
+    console.log("没找到含「" + keyword + "」的服务商。试试：olaagent models list groq");
+    return 1;
+  }
+  for (const group of PROVIDER_GROUPS) {
+    const members = providers.filter(p => p.group === group);
+    if (!members.length) continue;
+    console.log("【" + group + "】" + members.length + " 家");
+    for (const prov of members) {
+      console.log(prov.label + "（" + prov.id + "）" +
+        (prov.id === cfg.provider ? "  ← 当前" : ""));
+      console.log("  接口：" + (prov.base_url || "自定义填写"));
+      console.log("  模型：" + (prov.models.length ? prov.models.join("、") : "自定义填写"));
+      let keyLine = prov.need_key ? "需要" : "不需要（本地运行）";
+      if (prov.env_key) keyLine += "（环境变量 " + prov.env_key + "）";
+      if (prov.protocol && prov.protocol !== "openai")
+        keyLine += "；协议 " + prov.protocol;
+      console.log("  Key：" + keyLine + "\n");
+    }
   }
   console.log("当前使用：" + providerById(cfg.provider).label + " · " + cfg.model);
   return 0;
@@ -1329,7 +1908,8 @@ const CONFIG_KEYS = ["name", "provider", "model", "base_url", "api_key", "channe
   "whatsapp_token",
   "wechat_app_id", "wechat_app_secret", "feishu_verification_token",
   "tts_provider", "stt_base_url", "stt_api_key", "stt_model",
-  "version_channel", "feishu_webhook", "feishu_app_id", "feishu_app_secret"];
+  "version_channel", "feishu_webhook", "feishu_app_id", "feishu_app_secret",
+  "learning"];
 const SECRET_KEYS = new Set(["api_key", "feishu_webhook", "feishu_app_secret",
   "telegram_bot_token", "discord_bot_token", "discord_webhook",
   "wecom_webhook", "dingtalk_webhook", "dingtalk_secret", "feishu_encrypt_key",
@@ -1376,7 +1956,22 @@ function cmdConfig(args) {
       if (key === "channel" && !CHANNELS.some(c => c.id === value)) {
         console.log("通道只能选：" + CHANNELS.map(c => c.id).join("、")); return 1;
       }
-      cfg[key] = value;
+      if (key === "learning") {
+        cfg[key] = !["off", "false", "0", "no", "关"]
+          .includes(value.trim().toLowerCase());
+      } else cfg[key] = value;
+      if (key === "provider") {
+        const prov = providerById(value);
+        const given = new Set(pairs.map(x => x.split("=")[0].trim()));
+        if (prov.base_url && !given.has("base_url")) {
+          cfg.base_url = prov.base_url;
+          console.log("  接口已同步为 " + prov.base_url);
+        }
+        if (prov.default_model && !given.has("model")) {
+          cfg.model = prov.default_model;
+          console.log("  模型已同步为 " + prov.default_model);
+        }
+      }
       if (key === "channel" && !(cfg.channels || []).includes(value)) {
         cfg.channels = [value].concat(cfg.channels || []);
       }
@@ -1420,6 +2015,13 @@ async function cmdDoctor(args) {
   let abilities = [];
   try { abilities = fs.readdirSync(ABILITIES_DIR).filter(f => f.endsWith(".md")); } catch (_) {}
   line(abilities.length > 0, "本事文件夹 abilities/ 里有 " + abilities.length + " 个本事");
+  try {
+    const st = learningStatus();
+    line(true, "自主学习" + (st.enabled ? "开启" : "关闭") + "：经验 " +
+      st.experience_count + " 条、教训 " + st.lesson_count +
+      " 条、自创技能 " + st.self_skills.length +
+      " 个（olaagent learn review 查看）");
+  } catch (_) {}
   if (args.includes("--net")) {
     const [ok, msg] = await testConnection(cfg);
     line(ok, "网络测试大脑接口：" + msg);
@@ -1971,6 +2573,8 @@ function serve() {
       sendJson(res, { notifications: loadJson(NOTIFICATIONS_FILE, []) });
     } else if (req.method === "GET" && p === "/api/usage") {
       sendJson(res, usageSummary());
+    } else if (req.method === "GET" && p === "/api/learning") {
+      sendJson(res, learningStatus());
     } else if (req.method === "GET" && p === "/api/market") {
       try { sendJson(res, marketCatalog(parsed.searchParams.get("q") || "")); }
       catch (e) { sendJson(res, { ok: false, error: e.message, skills: [], plugins: [] }); }
@@ -1997,6 +2601,36 @@ function serve() {
         if (body.feishu_app_secret) c.feishu_app_secret = String(body.feishu_app_secret).trim();
         saveConfig(c);
         sendJson(res, publicSettings(c));
+      });
+    } else if (req.method === "POST" && p === "/api/learning/action") {
+      readBody(async body => {
+        const action = String(body.action || ""), ident = String(body.id || "");
+        let message = "";
+        if (action === "toggle") {
+          const c = loadConfig();
+          c.learning = !learningEnabled(c);
+          saveConfig(c);
+          message = "自主学习已" + (c.learning ? "开启" : "关闭");
+        } else if (action === "undo") {
+          const entry = undoLearning(ident);
+          message = entry ? "已撤销：" + entry.title : "没找到或已撤销";
+        } else if (action === "approve") {
+          const skill = approveSkill(ident);
+          message = skill ? "自创技能已批准：" + skill.name : "没找到这个技能";
+        } else if (action === "delete-skill") {
+          const skill = deleteSelfSkill(ident);
+          message = skill ? "自创技能已删除：" + skill.name : "没找到这个技能";
+        } else if (action === "consolidate") {
+          const result = consolidateMemory();
+          message = "记忆整理完成：去重 " + result.deduped + "、归档 " +
+            result.archived + "、画像 " + (result.profile || []).length + " 条";
+        } else if (action === "upgrade-check") {
+          const result = await upgradeCheck();
+          message = result.has_update
+            ? "有新版 v" + result.latest + "，终端运行 olaagent learn upgrade 一键升级"
+            : result.error ? "检查失败：" + result.error : "已是最新版本";
+        }
+        sendJson(res, { ok: true, message });
       });
     } else if (req.method === "POST" && p === "/api/market/install") {
       readBody(async body => {
@@ -2309,7 +2943,7 @@ class StdioMCPClient {
     this.proc.on("error", err => { this.spawnError = err; });
     const result = await this.request("initialize", {
       protocolVersion: MCP_PROTOCOL, capabilities: {},
-      clientInfo: { name: "olaagent", version: "3.1.0" },
+      clientInfo: { name: "olaagent", version: VERSION },
     });
     this.notify("notifications/initialized", {});
     return result;
@@ -2341,7 +2975,7 @@ class HttpMCPClient {
   async start() {
     return this.request("initialize", {
       protocolVersion: MCP_PROTOCOL, capabilities: {},
-      clientInfo: { name: "olaagent", version: "3.1.0" },
+      clientInfo: { name: "olaagent", version: VERSION },
     });
   }
   async request(method, params) {
@@ -2451,7 +3085,7 @@ function serveMcp() {
         let result;
         if (method === "initialize") {
           result = { protocolVersion: MCP_PROTOCOL, capabilities: { tools: {} },
-            serverInfo: { name: "olaagent", version: "3.1.0" } };
+            serverInfo: { name: "olaagent", version: VERSION } };
         } else if (method === "ping") result = {};
         else if (method === "tools/list") result = { tools: ownTools };
         else if (method === "tools/call") {
@@ -2482,7 +3116,7 @@ const TOP_COMMANDS = [
   "agents", "memory", "sessions", "infer", "cron", "automations", "hooks",
   "webhooks", "skills", "plugins", "mcp", "security", "approvals",
   "exec-policy", "sandbox", "secrets", "browser", "docs", "completion",
-  "connect", "storage", "transcripts", "users", "usage", "version", "help",
+  "connect", "storage", "transcripts", "users", "usage", "learn", "version", "help",
 ];
 function dataFile(name) { return path.join(DATA_DIR, name); }
 function loadData(name, def) { return loadJson(dataFile(name), def); }
@@ -2703,11 +3337,11 @@ async function cmdDoctorFull(args) {
 function parseVersion(text) {
   const parts = String(text || "").trim().replace(/^v/, "").split(".")
     .map(x => parseInt(x, 10) || 0);
-  while (parts.length < 3) parts.push(0);
-  return parts.slice(0, 3);
+  while (parts.length < 4) parts.push(0);
+  return parts.slice(0, 4);
 }
 function versionGt(a, b) {
-  for (let i = 0; i < 3; i++) { if (a[i] !== b[i]) return a[i] > b[i]; }
+  for (let i = 0; i < 4; i++) { if (a[i] !== b[i]) return a[i] > b[i]; }
   return false;
 }
 async function checkUpdate() {
@@ -3643,12 +4277,118 @@ function cmdDirectory() {
 
 // ----- 模型与记忆 -----
 function modelsData() { return loadData("models.json", { fallbacks: [], aliases: {} }); }
+
+async function cmdLearn(args) {
+  const sub = args[0] || "status", rest = args.slice(1);
+  const cfg = loadConfig();
+  if (sub === "status") {
+    const st = learningStatus();
+    console.log("自主学习：" + (st.enabled ? "开启" : "关闭"));
+    console.log("经验库：" + st.experience_count +
+      " 条（data/experience/experience.json）");
+    console.log("教训库：" + st.lesson_count +
+      " 条（data/experience/lessons.json）");
+    console.log("自创技能：" + st.self_skills.length + " 个（" +
+      (st.self_skills.map(s => s.name + "[" + s.status + "]").join("、") ||
+       "暂无") + "）");
+    const up = st.upgrade || {};
+    if (up.current) {
+      console.log("升级检查：当前 v" + up.current + (up.has_update
+        ? "，有新版 v" + up.latest + " 可升级（olaagent update）"
+        : "，已是最新"));
+    }
+    console.log("看最近学了什么：olaagent learn review；关闭：olaagent learn off");
+    return 0;
+  }
+  if (sub === "on" || sub === "off") {
+    cfg.learning = sub === "on";
+    saveConfig(cfg);
+    console.log("自主学习已" + (cfg.learning ? "开启" : "关闭") + "。" +
+      (cfg.learning
+        ? "它会记经验/教训、沉淀技能，成果都在 learn review 可见可撤销。"
+        : "它不会再写经验、教训和自创技能。"));
+    return 0;
+  }
+  if (sub === "review") {
+    const log = learningLog(30);
+    if (!log.length) {
+      console.log("还没有学习成果。聊几次、让它干点活之后再来看。");
+      return 0;
+    }
+    console.log("最近的学习成果（撤销：olaagent learn forget <id>）：");
+    for (const item of log) {
+      console.log("  [" + item.id + "] " +
+        fmtTime(item.ts).slice(5, 16) + " " + item.title +
+        (item.undone ? "（已撤销）" : ""));
+      if (item.detail) console.log("      " + item.detail.slice(0, 120));
+    }
+    return 0;
+  }
+  if (sub === "forget") {
+    if (!rest.length) {
+      console.log("用法：olaagent learn forget <id>（id 在 learn review 里）");
+      return 1;
+    }
+    const entry = undoLearning(rest[0]);
+    if (!entry) {
+      console.log("没找到这条学习成果，或已经撤销过了：" + rest[0]);
+      return 1;
+    }
+    console.log("已撤销：" + entry.title);
+    return 0;
+  }
+  if (sub === "approve") {
+    if (!rest.length) {
+      console.log("用法：olaagent learn approve <自创技能名|id>");
+      return 1;
+    }
+    const skill = approveSkill(rest[0]);
+    if (!skill) { console.log("没找到这个自创技能：" + rest[0]); return 1; }
+    console.log("自创技能已批准生效：" + skill.name);
+    return 0;
+  }
+  if (sub === "consolidate") {
+    const result = consolidateMemory();
+    console.log("记忆整理完成：去重 " + result.deduped + " 条，归档过期 " +
+      result.archived + " 条，画像偏好 " + (result.profile || []).length + " 条。");
+    return 0;
+  }
+  if (sub === "upgrade-check") {
+    const result = await upgradeCheck();
+    if (result.error) {
+      console.log("升级检查没连上：" + result.error);
+      return 1;
+    }
+    if (result.has_update) {
+      console.log("有新版本 v" + result.latest + "（当前 v" + result.current +
+        "）。升级前会自动备份：olaagent learn upgrade");
+      if (result.notes) console.log(result.notes.slice(0, 500));
+    } else {
+      console.log("已是最新版本 v" + result.current + "。技能市场 " +
+        result.skills_updatable + " 个、插件 " + result.plugins_updatable +
+        " 个可更新检查。");
+    }
+    return 0;
+  }
+  if (sub === "upgrade") {
+    const backup = backupBeforeUpgrade();
+    console.log("已备份用户数据到：" + backup);
+    const [ok, msg] = await applyUpdate(false);
+    console.log(msg);
+    if (!ok) console.log("升级失败，数据没动；备份在 " + backup + "，可手动恢复。");
+    return ok ? 0 : 1;
+  }
+  console.log("learn 用法：olaagent learn status|on|off|review|forget <id>|" +
+    "approve <技能>|consolidate|upgrade-check|upgrade");
+  return 1;
+}
+
 async function cmdModelsFull(args) {
   if (!args.length) return cmdModels();
   const sub = args[0], rest = args.slice(1);
   const cfg = loadConfig();
   const data = modelsData();
-  if (sub === "list") return cmdModels();
+  if (sub === "list") return cmdModels(rest[0] || "");
   if (sub === "status") {
     const prov = providerById(cfg.provider);
     console.log("当前大脑：" + prov.label + " · 模型 " + cfg.model);
@@ -3708,10 +4448,11 @@ async function cmdModelsFull(args) {
       console.log("  " + prov.label + "（" + prov.id + "）：" +
         (prov.models.join("、") || "自定义模型"));
     }
-    console.log("\n探测连通性（当前服务商 + 本地 Ollama；--all 探测全部）：");
+    console.log("\n探测连通性（当前服务商 + 全部本地服务；--all 探测全部）：");
     let targets = [providerById(cfg.provider)];
-    const ollama = providerById("ollama");
-    if (!targets.includes(ollama)) targets.push(ollama);
+    for (const prov of PROVIDERS)
+      if (prov.group === "本地/自托管" && !targets.includes(prov))
+        targets.push(prov);
     if (rest.includes("--all")) targets = PROVIDERS.slice();
     for (const prov of targets) {
       const probe = Object.assign({}, cfg, { provider: prov.id });
@@ -3836,8 +4577,22 @@ function cmdMemory(args) {
     const keyword = rest.join(" ").trim();
     if (!keyword) { console.log("用法：olaagent memory search <关键词>"); return 1; }
     const hits = text.split("\n").filter(l => l.includes(keyword));
-    if (!hits.length) console.log("记忆里没找到：" + keyword);
     hits.forEach(h => console.log("  " + h.trim()));
+    let found = hits.length;
+    try {
+      for (const item of searchExperience(keyword)) {
+        console.log("  [经验] " + String(item.task || "").slice(0, 80) +
+          "（方法：" + (item.method || "") + "）");
+        found++;
+      }
+      for (const item of lessons(50)) {
+        if (item.lesson.includes(keyword)) {
+          console.log("  [教训] " + item.lesson.slice(0, 100));
+          found++;
+        }
+      }
+    } catch (_) {}
+    if (!found) console.log("记忆里没找到：" + keyword);
     return 0;
   }
   if (sub === "index") {
@@ -4397,7 +5152,15 @@ async function cmdSkills(args) {
   const installed = loadAbilityTexts().map(([n]) => n);
   if (sub === "list") {
     console.log("已安装的本事（skills）：");
-    for (const name of installed) console.log("  " + name);
+    const selfMap = {};
+    try { for (const sk of selfSkills()) selfMap[sk.name] = sk; } catch (_) {}
+    for (const name of installed)
+      console.log("  " + name + (selfMap[name] ? "（自创，已批准）" : ""));
+    for (const sk of Object.values(selfMap)) {
+      if (sk.status === "pending")
+        console.log("  " + sk.name + "（自创，待批准：olaagent learn approve " +
+          sk.name + "）");
+    }
     if (!installed.length) console.log("  （还没有）");
     console.log("技能市场共 " + loadRegistry("skills").length +
       " 个技能：olaagent skills library 看全部，olaagent skills install <名字> 安装。");
@@ -5097,6 +5860,29 @@ function runHeartbeat() {
       .map(l => l.trim().replace(/^-\s*/, ""));
     if (items.length) findings.push("心跳清单：" + items.join("；"));
   }
+  try {
+    if (learningEnabled(cfg)) {
+      const result = consolidateMemory();
+      if (result.deduped || result.archived || (result.profile || []).length) {
+        findings.push("学习系统整理记忆：去重 " + result.deduped +
+          "、归档 " + result.archived + "、画像偏好 " +
+          (result.profile || []).length + " 条（learn review 可看可撤销）");
+      }
+      const up = loadJson(UPGRADE_FILE, {});
+      if (now - (up.checked_at || 0) > 86400) {
+        upgradeCheck().then(checked => {
+          if (checked.has_update) {
+            const notes = loadJson(NOTIFICATIONS_FILE, []);
+            notes.push({ id: crypto.randomBytes(4).toString("hex"),
+              text: "心跳检查：有新版本 v" + checked.latest +
+                "，仪表盘或 olaagent learn upgrade 可一键升级",
+              ts: Date.now() / 1000, read: false });
+            saveJson(NOTIFICATIONS_FILE, notes);
+          }
+        }).catch(() => {});
+      }
+    }
+  } catch (_) {}
   const data = loadData("system.json", {});
   data.last_heartbeat = fmtTime(now);
   saveData("system.json", data);
@@ -5203,6 +5989,7 @@ async function dispatchExtra(args) {
     case "node": return cmdNode(rest);
     case "directory": return cmdDirectory();
     case "models": return cmdModelsFull(rest);
+    case "learn": return cmdLearn(rest);
     case "agents": return cmdAgents(rest);
     case "memory": return cmdMemory(rest);
     case "sessions": return cmdSessions(rest);
@@ -5279,7 +6066,7 @@ const HELP_TEXT = [
   "  plugins list|search|inspect|install|uninstall|update|enable|disable|doctor|init",
   "  mcp add|list|show|probe|tools|call|login|remove|serve",
   "  security audit / approvals get|allowlist / exec-policy / sandbox / secrets",
-  "  browser status|open|doctor / docs / completion / connect / storage / transcripts / users / usage",
+  "  browser status|open|doctor / docs / completion / connect / storage / transcripts / users / usage / learn",
   "  version / help",
   "",
   "全局选项：--profile <名字>（隔离配置） --dev --log-level <级别> --no-color -V/--version --help",

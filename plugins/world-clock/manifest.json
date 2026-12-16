@@ -1,0 +1,33 @@
+{
+  "id": "world-clock",
+  "name": "世界时钟",
+  "version": "1.0.0",
+  "description": "查世界主要城市的当前时间（含夏令时），离线可用",
+  "author": "olaagent contributors",
+  "tags": [
+    "世界时钟",
+    "时区",
+    "时间",
+    "工具"
+  ],
+  "entry": {
+    "python": "plugin.py",
+    "node": "plugin.js"
+  },
+  "tools": [
+    {
+      "name": "world_clock",
+      "description": "查询城市当前时间，不填则列出全部城市",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "city": {
+            "type": "string",
+            "description": "可选，城市名，如 纽约、伦敦、东京"
+          }
+        },
+        "required": []
+      }
+    }
+  ]
+}

@@ -1,0 +1,35 @@
+{
+  "id": "md-to-html",
+  "name": "Markdown转HTML",
+  "version": "1.0.0",
+  "description": "把 Markdown 文本转成 HTML：标题/粗斜体/代码/链接/列表/引用，离线可用",
+  "author": "olaagent contributors",
+  "tags": [
+    "Markdown",
+    "HTML",
+    "转换",
+    "工具"
+  ],
+  "entry": {
+    "python": "plugin.py",
+    "node": "plugin.js"
+  },
+  "tools": [
+    {
+      "name": "md_to_html",
+      "description": "把 Markdown 转成 HTML",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "markdown": {
+            "type": "string",
+            "description": "Markdown 文本"
+          }
+        },
+        "required": [
+          "markdown"
+        ]
+      }
+    }
+  ]
+}

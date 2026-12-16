@@ -230,6 +230,474 @@
         "plugin.js",
         "plugin.py"
       ]
+    },
+    {
+      "id": "calendar",
+      "name": "日历提醒",
+      "description": "记日程提醒：添加/查看/删除带日期时间的事项，数据存在本机",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "plugins/calendar",
+      "tags": [
+        "日历",
+        "提醒",
+        "日程",
+        "效率"
+      ],
+      "tools": [
+        "calendar_add",
+        "calendar_list",
+        "calendar_upcoming",
+        "calendar_delete"
+      ],
+      "files": [
+        "README.md",
+        "manifest.json",
+        "plugin.js",
+        "plugin.py"
+      ]
+    },
+    {
+      "id": "countdown",
+      "name": "倒数日",
+      "description": "记重要日子：生日、考试、纪念日，自动算还有多少天/已过多少天，数据存在本机",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "plugins/countdown",
+      "tags": [
+        "倒数日",
+        "纪念日",
+        "生日",
+        "效率"
+      ],
+      "tools": [
+        "countdown_add",
+        "countdown_list",
+        "countdown_delete"
+      ],
+      "files": [
+        "README.md",
+        "manifest.json",
+        "plugin.js",
+        "plugin.py"
+      ]
+    },
+    {
+      "id": "lottery",
+      "name": "随机抽奖",
+      "description": "从名单里随机抽人/抽奖品，或在数字范围内随机抽号，离线可用",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "plugins/lottery",
+      "tags": [
+        "抽奖",
+        "随机",
+        "抽签",
+        "工具"
+      ],
+      "tools": [
+        "lottery_draw",
+        "lottery_numbers"
+      ],
+      "files": [
+        "README.md",
+        "manifest.json",
+        "plugin.js",
+        "plugin.py"
+      ]
+    },
+    {
+      "id": "dice",
+      "name": "骰子",
+      "description": "掷骰子：支持 2d6+3 这类写法，也可指定个数和面数，离线可用",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "plugins/dice",
+      "tags": [
+        "骰子",
+        "随机",
+        "游戏",
+        "工具"
+      ],
+      "tools": [
+        "dice_roll"
+      ],
+      "files": [
+        "README.md",
+        "manifest.json",
+        "plugin.js",
+        "plugin.py"
+      ]
+    },
+    {
+      "id": "ip-lookup",
+      "name": "IP查询",
+      "description": "查询 IP 地址的归属地、运营商、时区（ip-api.com 免费接口，需网络）",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "plugins/ip-lookup",
+      "tags": [
+        "IP",
+        "网络",
+        "查询",
+        "需网络"
+      ],
+      "tools": [
+        "ip_lookup"
+      ],
+      "files": [
+        "README.md",
+        "manifest.json",
+        "plugin.js",
+        "plugin.py"
+      ]
+    },
+    {
+      "id": "domain-lookup",
+      "name": "域名查询",
+      "description": "查询域名的 DNS 解析记录：A/AAAA/CNAME/MX/NS/TXT（需网络）",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "plugins/domain-lookup",
+      "tags": [
+        "域名",
+        "DNS",
+        "网络",
+        "需网络"
+      ],
+      "tools": [
+        "domain_lookup"
+      ],
+      "files": [
+        "README.md",
+        "manifest.json",
+        "plugin.js",
+        "plugin.py"
+      ]
+    },
+    {
+      "id": "web-title",
+      "name": "网页标题抓取",
+      "description": "抓取网页的标题和简介（meta description），不用打开浏览器（需网络）",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "plugins/web-title",
+      "tags": [
+        "网页",
+        "标题",
+        "抓取",
+        "需网络"
+      ],
+      "tools": [
+        "web_title"
+      ],
+      "files": [
+        "README.md",
+        "manifest.json",
+        "plugin.js",
+        "plugin.py"
+      ]
+    },
+    {
+      "id": "rss-reader",
+      "name": "RSS阅读",
+      "description": "读取 RSS/Atom 订阅源的最新文章标题和链接（需网络）",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "plugins/rss-reader",
+      "tags": [
+        "RSS",
+        "订阅",
+        "新闻",
+        "需网络"
+      ],
+      "tools": [
+        "rss_read"
+      ],
+      "files": [
+        "README.md",
+        "manifest.json",
+        "plugin.js",
+        "plugin.py"
+      ]
+    },
+    {
+      "id": "md-to-html",
+      "name": "Markdown转HTML",
+      "description": "把 Markdown 文本转成 HTML：标题/粗斜体/代码/链接/列表/引用，离线可用",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "plugins/md-to-html",
+      "tags": [
+        "Markdown",
+        "HTML",
+        "转换",
+        "工具"
+      ],
+      "tools": [
+        "md_to_html"
+      ],
+      "files": [
+        "README.md",
+        "manifest.json",
+        "plugin.js",
+        "plugin.py"
+      ]
+    },
+    {
+      "id": "json-format",
+      "name": "JSON格式化",
+      "description": "JSON 美化排版、压缩成一行、校验是否合法并指出错误位置，离线可用",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "plugins/json-format",
+      "tags": [
+        "JSON",
+        "格式化",
+        "校验",
+        "工具"
+      ],
+      "tools": [
+        "json_format"
+      ],
+      "files": [
+        "README.md",
+        "manifest.json",
+        "plugin.js",
+        "plugin.py"
+      ]
+    },
+    {
+      "id": "base64",
+      "name": "Base64编解码",
+      "description": "文本与 Base64 互转，支持中文（UTF-8）和 URL 安全模式，离线可用",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "plugins/base64",
+      "tags": [
+        "Base64",
+        "编码",
+        "解码",
+        "工具"
+      ],
+      "tools": [
+        "base64_encode",
+        "base64_decode"
+      ],
+      "files": [
+        "README.md",
+        "manifest.json",
+        "plugin.js",
+        "plugin.py"
+      ]
+    },
+    {
+      "id": "color-convert",
+      "name": "颜色转换",
+      "description": "颜色格式互转：HEX / RGB / HSL / HSV，并给出深浅与配字建议，离线可用",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "plugins/color-convert",
+      "tags": [
+        "颜色",
+        "HEX",
+        "RGB",
+        "工具"
+      ],
+      "tools": [
+        "color_convert"
+      ],
+      "files": [
+        "README.md",
+        "manifest.json",
+        "plugin.js",
+        "plugin.py"
+      ]
+    },
+    {
+      "id": "bmi",
+      "name": "BMI计算",
+      "description": "根据身高体重算 BMI、健康分类和健康体重范围（中国标准），离线可用",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "plugins/bmi",
+      "tags": [
+        "BMI",
+        "健康",
+        "体重",
+        "工具"
+      ],
+      "tools": [
+        "bmi_calc"
+      ],
+      "files": [
+        "README.md",
+        "manifest.json",
+        "plugin.js",
+        "plugin.py"
+      ]
+    },
+    {
+      "id": "mortgage",
+      "name": "房贷计算",
+      "description": "房贷月供计算：等额本息/等额本金，算月供、总利息、总还款，离线可用",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "plugins/mortgage",
+      "tags": [
+        "房贷",
+        "贷款",
+        "月供",
+        "工具"
+      ],
+      "tools": [
+        "mortgage_calc"
+      ],
+      "files": [
+        "README.md",
+        "manifest.json",
+        "plugin.js",
+        "plugin.py"
+      ]
+    },
+    {
+      "id": "income-tax",
+      "name": "个税计算",
+      "description": "中国个人所得税估算：工资薪金综合所得七级累进税率，离线可用",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "plugins/income-tax",
+      "tags": [
+        "个税",
+        "工资",
+        "税务",
+        "工具"
+      ],
+      "tools": [
+        "income_tax_calc"
+      ],
+      "files": [
+        "README.md",
+        "manifest.json",
+        "plugin.js",
+        "plugin.py"
+      ]
+    },
+    {
+      "id": "fuel-cost",
+      "name": "油耗计算",
+      "description": "算一趟路的油费：里程×百公里油耗×油价，可多人分摊，离线可用",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "plugins/fuel-cost",
+      "tags": [
+        "油耗",
+        "油费",
+        "开车",
+        "工具"
+      ],
+      "tools": [
+        "fuel_cost_calc"
+      ],
+      "files": [
+        "README.md",
+        "manifest.json",
+        "plugin.js",
+        "plugin.py"
+      ]
+    },
+    {
+      "id": "world-clock",
+      "name": "世界时钟",
+      "description": "查世界主要城市的当前时间（含夏令时），离线可用",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "plugins/world-clock",
+      "tags": [
+        "世界时钟",
+        "时区",
+        "时间",
+        "工具"
+      ],
+      "tools": [
+        "world_clock"
+      ],
+      "files": [
+        "README.md",
+        "manifest.json",
+        "plugin.js",
+        "plugin.py"
+      ]
+    },
+    {
+      "id": "holidays",
+      "name": "节假日查询",
+      "description": "查中国法定节假日日期（内置 2025/2026 年数据），离线可用",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "plugins/holidays",
+      "tags": [
+        "节假日",
+        "假期",
+        "日历",
+        "工具"
+      ],
+      "tools": [
+        "holidays_query"
+      ],
+      "files": [
+        "README.md",
+        "manifest.json",
+        "plugin.js",
+        "plugin.py"
+      ]
+    },
+    {
+      "id": "idiom",
+      "name": "成语词典",
+      "description": "查成语拼音和释义，也可随机学一个成语（内置常用成语库），离线可用",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "plugins/idiom",
+      "tags": [
+        "成语",
+        "词典",
+        "学习",
+        "工具"
+      ],
+      "tools": [
+        "idiom_lookup",
+        "idiom_random"
+      ],
+      "files": [
+        "README.md",
+        "manifest.json",
+        "plugin.js",
+        "plugin.py"
+      ]
+    },
+    {
+      "id": "quote",
+      "name": "名言一句",
+      "description": "随机来一句名言警句，可按励志/学习/人生/友谊/处世分类（内置名言库），离线可用",
+      "version": "1.0.0",
+      "author": "olaagent contributors",
+      "path": "plugins/quote",
+      "tags": [
+        "名言",
+        "励志",
+        "学习",
+        "工具"
+      ],
+      "tools": [
+        "quote_random"
+      ],
+      "files": [
+        "README.md",
+        "manifest.json",
+        "plugin.js",
+        "plugin.py"
+      ]
     }
   ]
 }

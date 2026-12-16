@@ -1,0 +1,37 @@
+{
+  "id": "holidays",
+  "name": "节假日查询",
+  "version": "1.0.0",
+  "description": "查中国法定节假日日期（内置 2025/2026 年数据），离线可用",
+  "author": "olaagent contributors",
+  "tags": [
+    "节假日",
+    "假期",
+    "日历",
+    "工具"
+  ],
+  "entry": {
+    "python": "plugin.py",
+    "node": "plugin.js"
+  },
+  "tools": [
+    {
+      "name": "holidays_query",
+      "description": "查询某年的中国法定节假日",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "year": {
+            "type": "integer",
+            "description": "可选，年份，默认今年"
+          },
+          "month": {
+            "type": "integer",
+            "description": "可选，只看某个月（1-12）"
+          }
+        },
+        "required": []
+      }
+    }
+  ]
+}

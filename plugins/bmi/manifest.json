@@ -1,0 +1,40 @@
+{
+  "id": "bmi",
+  "name": "BMI计算",
+  "version": "1.0.0",
+  "description": "根据身高体重算 BMI、健康分类和健康体重范围（中国标准），离线可用",
+  "author": "olaagent contributors",
+  "tags": [
+    "BMI",
+    "健康",
+    "体重",
+    "工具"
+  ],
+  "entry": {
+    "python": "plugin.py",
+    "node": "plugin.js"
+  },
+  "tools": [
+    {
+      "name": "bmi_calc",
+      "description": "计算 BMI 与健康体重范围",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "height_cm": {
+            "type": "number",
+            "description": "身高（厘米），如 170；填 1.7 会自动按米理解"
+          },
+          "weight_kg": {
+            "type": "number",
+            "description": "体重（公斤），如 65"
+          }
+        },
+        "required": [
+          "height_cm",
+          "weight_kg"
+        ]
+      }
+    }
+  ]
+}

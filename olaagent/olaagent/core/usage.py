@@ -40,8 +40,24 @@ PRICES = {
 }
 
 
+def _registry_prices():
+    """注册表里各服务商默认模型的粗估价（元/百万 token）。"""
+    try:
+        from .config import PROVIDERS
+        out = {}
+        for prov in PROVIDERS:
+            price = prov.get("price_cny_per_1m")
+            if price and len(price) == 2:
+                for model in prov.get("models") or []:
+                    out.setdefault(model, (float(price[0]), float(price[1])))
+        return out
+    except Exception:
+        return {}
+
+
 def estimate_cost(model, prompt_tokens, completion_tokens):
-    price_in, price_out = PRICES.get(model, (2.0, 8.0))
+    price_in, price_out = PRICES.get(model) or _registry_prices().get(
+        model, (2.0, 8.0))
     return round(prompt_tokens / 1e6 * price_in
                  + completion_tokens / 1e6 * price_out, 6)
 

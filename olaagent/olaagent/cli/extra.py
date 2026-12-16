@@ -42,7 +42,8 @@ TOP_COMMANDS = [
     "agents", "memory", "sessions", "infer", "cron", "automations", "hooks",
     "webhooks", "skills", "plugins", "mcp", "security", "approvals",
     "exec-policy", "sandbox", "secrets", "browser", "docs", "completion",
-    "connect", "storage", "transcripts", "users", "usage", "version", "help",
+    "connect", "storage", "transcripts", "users", "usage", "learn",
+    "version", "help",
 ]
 
 
@@ -1173,7 +1174,7 @@ def cmd_models_full(args):
     cfg = load_config()
     data = _models_data()
     if sub == "list":
-        return cmd_models()
+        return cmd_models(rest[0] if rest else "")
     if sub == "status":
         prov = provider_by_id(cfg.get("provider"))
         print("当前大脑：%s · 模型 %s" % (prov["label"], cfg["model"]))
@@ -1227,11 +1228,11 @@ def cmd_models_full(args):
         for prov in PROVIDERS:
             print("  %s（%s）：%s" % (prov["label"], prov["id"],
                   "、".join(prov["models"]) or "自定义模型"))
-        print("\n探测连通性（当前服务商 + 本地 Ollama；--all 探测全部）：")
+        print("\n探测连通性（当前服务商 + 全部本地服务；--all 探测全部）：")
         targets = [provider_by_id(cfg.get("provider"))]
-        ollama = provider_by_id("ollama")
-        if ollama not in targets:
-            targets.append(ollama)
+        for prov in PROVIDERS:
+            if prov.get("group") == "本地/自托管" and prov not in targets:
+                targets.append(prov)
         if "--all" in rest:
             targets = list(PROVIDERS)
         for prov in targets:
@@ -1359,10 +1360,22 @@ def cmd_memory(args):
             print("用法：olaagent memory search <关键词>")
             return 1
         hits = [l for l in text.splitlines() if keyword in l]
-        if not hits:
-            print("记忆里没找到：%s" % keyword)
         for h in hits:
             print("  " + h.strip())
+        try:
+            from ..core import learning
+            for item in learning.search_experience(keyword):
+                print("  [经验] %s（方法：%s）" % (
+                    item.get("task", "")[:80], item.get("method", "")))
+                hits.append(item)
+            for item in learning.lessons(50):
+                if keyword in item.get("lesson", ""):
+                    print("  [教训] %s" % item["lesson"][:100])
+                    hits.append(item)
+        except Exception:
+            pass
+        if not hits:
+            print("记忆里没找到：%s" % keyword)
         return 0
     if sub == "index":
         print("记忆索引（共 %d 条）：" % len(lines))
@@ -1673,8 +1686,18 @@ def cmd_skills(args):
     installed = _skill_installed_names()
     if sub == "list":
         print("已安装的本事（skills）：")
+        try:
+            from ..core import learning
+            self_map = {s["name"]: s for s in learning.self_skills()}
+        except Exception:
+            self_map = {}
         for name in installed:
-            print("  %s" % name)
+            mark = "（自创，已批准）" if name in self_map else ""
+            print("  %s%s" % (name, mark))
+        for name, skill in self_map.items():
+            if skill.get("status") == "pending":
+                print("  %s（自创，待批准：olaagent learn approve %s）"
+                      % (name, name))
         if not installed:
             print("  （还没有）")
         total = len(ecosystem.load_registry("skills"))
@@ -2500,6 +2523,27 @@ def run_heartbeat():
                  if line.strip().startswith("- ")]
         if items:
             findings.append("心跳清单：%s" % "；".join(items))
+    # 自主学习：心跳时整理记忆；升级检查每天一次
+    try:
+        from ..core import learning
+        if learning.learning_enabled(cfg):
+            result = learning.consolidate_memory()
+            if result.get("deduped") or result.get("archived") \
+                    or result.get("profile"):
+                findings.append("学习系统整理记忆：去重 %d、归档 %d、"
+                                "画像偏好 %d 条（learn review 可看可撤销）"
+                                % (result.get("deduped", 0),
+                                   result.get("archived", 0),
+                                   len(result.get("profile") or [])))
+            up = load_json(DATA_DIR / "learning" / "upgrade.json", {})
+            if now - up.get("checked_at", 0) > 86400:
+                checked = learning.upgrade_check()
+                if checked.get("has_update"):
+                    findings.append("有新版本 v%s，仪表盘或 "
+                                    "olaagent learn upgrade 可一键升级"
+                                    % checked["latest"])
+    except Exception:
+        pass
     data = _data("system.json", {})
     data["last_heartbeat"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     _save_data("system.json", data)
@@ -2515,6 +2559,109 @@ def run_heartbeat():
     else:
         print("心跳检查完成，一切正常。")
     return 0
+
+
+# ================= 自主学习 =================
+def cmd_learn(args):
+    from ..core import learning
+    sub = args[0] if args else "status"
+    rest = args[1:]
+    cfg = load_config()
+    if sub == "status":
+        st = learning.learning_status()
+        print("自主学习：%s" % ("开启" if st["enabled"] else "关闭"))
+        print("经验库：%d 条（data/experience/experience.json）"
+              % st["experience_count"])
+        print("教训库：%d 条（data/experience/lessons.json）"
+              % st["lesson_count"])
+        print("自创技能：%d 个（%s）" % (
+            len(st["self_skills"]),
+            "、".join("%s[%s]" % (s["name"], s["status"])
+                      for s in st["self_skills"]) or "暂无"))
+        up = st.get("upgrade") or {}
+        if up:
+            print("升级检查：当前 v%s%s" % (
+                up.get("current", ""),
+                "，有新版 v%s 可升级（olaagent update）" % up["latest"]
+                if up.get("has_update") else "，已是最新"))
+        print("看最近学了什么：olaagent learn review；关闭：olaagent learn off")
+        return 0
+    if sub in ("on", "off"):
+        cfg["learning"] = sub == "on"
+        save_config(cfg)
+        print("自主学习已%s。%s" % (
+            "开启" if cfg["learning"] else "关闭",
+            "它会记经验/教训、沉淀技能，成果都在 learn review 可见可撤销。"
+            if cfg["learning"] else "它不会再写经验、教训和自创技能。"))
+        return 0
+    if sub == "review":
+        log = learning.learning_log(30)
+        if not log:
+            print("还没有学习成果。聊几次、让它干点活之后再来看。")
+            return 0
+        print("最近的学习成果（撤销：olaagent learn forget <id>）：")
+        for item in log:
+            when = datetime.fromtimestamp(item["ts"]).strftime("%m-%d %H:%M")
+            mark = "（已撤销）" if item.get("undone") else ""
+            print("  [%s] %s %s%s" % (item["id"], when, item["title"], mark))
+            if item.get("detail"):
+                print("      %s" % item["detail"][:120])
+        return 0
+    if sub == "forget":
+        if not rest:
+            print("用法：olaagent learn forget <id>（id 在 learn review 里）")
+            return 1
+        entry = learning.undo_learning(rest[0])
+        if not entry:
+            print("没找到这条学习成果，或已经撤销过了：%s" % rest[0])
+            return 1
+        print("已撤销：%s" % entry["title"])
+        return 0
+    if sub == "approve":
+        if not rest:
+            print("用法：olaagent learn approve <自创技能名|id>")
+            return 1
+        skill = learning.approve_skill(rest[0])
+        if not skill:
+            print("没找到这个自创技能：%s" % rest[0])
+            return 1
+        print("自创技能已批准生效：%s" % skill["name"])
+        return 0
+    if sub == "consolidate":
+        result = learning.consolidate_memory()
+        print("记忆整理完成：去重 %d 条，归档过期 %d 条，画像偏好 %d 条。"
+              % (result.get("deduped", 0), result.get("archived", 0),
+                 len(result.get("profile") or [])))
+        return 0
+    if sub == "upgrade-check":
+        result = learning.upgrade_check()
+        if result.get("error"):
+            print("升级检查没连上：%s" % result["error"])
+            return 1
+        if result.get("has_update"):
+            print("有新版本 v%s（当前 v%s）。升级前会自动备份："
+                  "olaagent learn upgrade" % (result["latest"],
+                                              result["current"]))
+            if result.get("notes"):
+                print(result["notes"][:500])
+        else:
+            print("已是最新版本 v%s。技能市场 %d 个、插件 %d 个可更新检查。"
+                  % (result["current"], result.get("skills_updatable", 0),
+                     result.get("plugins_updatable", 0)))
+        return 0
+    if sub == "upgrade":
+        backup = learning.backup_before_upgrade()
+        print("已备份用户数据到：%s" % backup)
+        from ..core.updater import apply_update
+        ok, msg, _ = apply_update()
+        print(msg)
+        if not ok:
+            print("升级失败，数据没动；备份在 %s，可手动恢复。" % backup)
+        return 0 if ok else 1
+    print("learn 用法：olaagent learn status|on|off|review|forget <id>|"
+          "approve <技能>|consolidate|upgrade-check|upgrade")
+    return 1
+
 
 
 def dispatch(cmd, args):
@@ -2576,6 +2723,8 @@ def dispatch(cmd, args):
         return cmd_directory(args)
     if cmd == "models":
         return cmd_models_full(args)
+    if cmd == "learn":
+        return cmd_learn(args)
     if cmd == "agents":
         return cmd_agents(args)
     if cmd == "memory":

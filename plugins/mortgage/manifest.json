@@ -1,0 +1,52 @@
+{
+  "id": "mortgage",
+  "name": "房贷计算",
+  "version": "1.0.0",
+  "description": "房贷月供计算：等额本息/等额本金，算月供、总利息、总还款，离线可用",
+  "author": "olaagent contributors",
+  "tags": [
+    "房贷",
+    "贷款",
+    "月供",
+    "工具"
+  ],
+  "entry": {
+    "python": "plugin.py",
+    "node": "plugin.js"
+  },
+  "tools": [
+    {
+      "name": "mortgage_calc",
+      "description": "计算房贷月供与总利息",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "principal_yuan": {
+            "type": "number",
+            "description": "贷款金额（元），如 100 万写 1000000"
+          },
+          "principal_wan": {
+            "type": "number",
+            "description": "可选，贷款金额（万元），如 100；填了优先用这个"
+          },
+          "annual_rate": {
+            "type": "number",
+            "description": "年利率百分数，如 4.1 表示 4.1%"
+          },
+          "years": {
+            "type": "integer",
+            "description": "贷款年限，如 30"
+          },
+          "method": {
+            "type": "string",
+            "description": "还款方式：等额本息（默认）或 等额本金"
+          }
+        },
+        "required": [
+          "annual_rate",
+          "years"
+        ]
+      }
+    }
+  ]
+}

@@ -101,7 +101,7 @@ def main():
         ]) + "\n"
         rc, out = run_cli(home, ["setup"], stdin)
         cfg = read_config(home)
-        check("向导输错可重选", "没看懂" in out, out)
+        check("向导输错可重选", "没看懂" in out or "没找到" in out, out)
         check("向导 DeepSeek 落盘", rc == 0 and cfg["provider"] == "deepseek"
               and cfg["model"] == "deepseek-reasoner"
               and cfg["base_url"] == "https://api.deepseek.com"
@@ -137,7 +137,7 @@ def main():
         check("doctor 自检通过", rc == 0 and "Python 版本" in out and "API Key 已填" in out
               and "本事文件夹" in out and "一切正常" in out, out)
         rc, out = run_cli(home, ["version"])
-        check("version 输出", rc == 0 and "olaagent v3" in out, out)
+        check("version 输出", rc == 0 and "olaagent v12.16.0.1" in out, out)
         rc, out = run_cli(home, ["--help"])
         check("--help 中文帮助", rc == 0 and "setup" in out and "配置向导" in out
               and "doctor" in out, out)

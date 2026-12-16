@@ -1,0 +1,65 @@
+{
+  "id": "lottery",
+  "name": "随机抽奖",
+  "version": "1.0.0",
+  "description": "从名单里随机抽人/抽奖品，或在数字范围内随机抽号，离线可用",
+  "author": "olaagent contributors",
+  "tags": [
+    "抽奖",
+    "随机",
+    "抽签",
+    "工具"
+  ],
+  "entry": {
+    "python": "plugin.py",
+    "node": "plugin.js"
+  },
+  "tools": [
+    {
+      "name": "lottery_draw",
+      "description": "从名单中随机抽取",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "string",
+            "description": "候选名单，用逗号/顿号/换行分隔，如 张三,李四,王五"
+          },
+          "count": {
+            "type": "integer",
+            "description": "抽取个数，默认 1"
+          }
+        },
+        "required": [
+          "items"
+        ]
+      }
+    },
+    {
+      "name": "lottery_numbers",
+      "description": "在数字范围内随机抽号",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "min": {
+            "type": "integer",
+            "description": "最小值，默认 1"
+          },
+          "max": {
+            "type": "integer",
+            "description": "最大值，默认 100"
+          },
+          "count": {
+            "type": "integer",
+            "description": "抽取个数，默认 1"
+          },
+          "unique": {
+            "type": "boolean",
+            "description": "是否不重复，默认 true"
+          }
+        },
+        "required": []
+      }
+    }
+  ]
+}

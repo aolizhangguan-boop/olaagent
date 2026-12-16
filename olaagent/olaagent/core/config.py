@@ -29,42 +29,71 @@ LOCK = threading.RLock()
 def _read_version():
     try:
         v = (APP_HOME / "VERSION").read_text(encoding="utf-8").strip()
-        return v or "3.1.0"
+        return v or "12.16.0.1"
     except Exception:
-        return "3.1.0"
+        return "12.16.0.1"
 
 
 VERSION = _read_version()
 
 
-PROVIDERS = [
-    {"id": "deepseek", "label": "DeepSeek", "base_url": "https://api.deepseek.com",
-     "models": ["deepseek-chat", "deepseek-reasoner"], "need_key": True},
-    {"id": "qwen", "label": "通义千问", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
-     "models": ["qwen-plus", "qwen-max", "qwen-turbo", "qwen3-coder-plus"], "need_key": True},
-    {"id": "kimi", "label": "Kimi", "base_url": "https://api.moonshot.cn/v1",
-     "models": ["moonshot-v1-8k", "moonshot-v1-32k", "kimi-k2-0711-preview"], "need_key": True},
-    {"id": "zhipu", "label": "智谱", "base_url": "https://open.bigmodel.cn/api/paas/v4",
-     "models": ["glm-4-flash", "glm-4-plus", "glm-4-air", "glm-4.5"], "need_key": True},
-    {"id": "openai", "label": "OpenAI", "base_url": "https://api.openai.com/v1",
-     "models": ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"], "need_key": True},
-    {"id": "claude", "label": "Claude（OpenAI 兼容网关）", "base_url": "https://api.anthropic.com/v1",
-     "models": ["claude-sonnet-4-5", "claude-3-5-haiku-latest"], "need_key": True},
-    {"id": "gemini", "label": "Gemini", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-     "models": ["gemini-2.5-flash", "gemini-2.5-pro"], "need_key": True},
-    {"id": "openrouter", "label": "OpenRouter", "base_url": "https://openrouter.ai/api/v1",
-     "models": ["deepseek/deepseek-chat-v3-0324", "openai/gpt-4o-mini", "anthropic/claude-sonnet-4.5"], "need_key": True},
-    {"id": "siliconflow", "label": "SiliconFlow 硅基流动", "base_url": "https://api.siliconflow.cn/v1",
-     "models": ["deepseek-ai/DeepSeek-V3", "Qwen/Qwen2.5-72B-Instruct", "Pro/deepseek-ai/DeepSeek-R1"], "need_key": True},
-    {"id": "volcengine", "label": "火山引擎（豆包）", "base_url": "https://ark.cn-beijing.volces.com/api/v3",
-     "models": ["doubao-1-5-pro-32k-250115", "doubao-1-5-lite-32k-250115", "deepseek-v3-250324"], "need_key": True},
-    {"id": "baidu", "label": "百度千帆", "base_url": "https://qianfan.baidubce.com/v2",
-     "models": ["ernie-4.5-turbo-128k", "ernie-4.0-8k", "deepseek-v3"], "need_key": True},
-    {"id": "custom", "label": "OpenAI 兼容自定义", "base_url": "",
-     "models": [], "need_key": True},
-    {"id": "ollama", "label": "Ollama 本地", "base_url": "http://127.0.0.1:11434/v1",
-     "models": ["llama3.1", "qwen2.5", "deepseek-r1"], "need_key": False},
-]
+def _load_providers():
+    """服务商注册表：与 Node 版共用同一份 providers.json（应用根目录）。
+
+    找不到/损坏时退回最小内置清单，保证程序能启动。"""
+    candidates = [APP_HOME / "providers.json",
+                  Path(__file__).resolve().parents[2] / "providers.json"]
+    for path in candidates:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            items = data.get("providers") if isinstance(data, dict) else data
+            if isinstance(items, list) and items:
+                return items
+        except Exception:
+            continue
+    return [{"id": "deepseek", "label": "DeepSeek", "group": "国内",
+             "base_url": "https://api.deepseek.com",
+             "default_model": "deepseek-chat",
+             "models": ["deepseek-chat", "deepseek-reasoner"],
+             "need_key": True, "env_key": "DEEPSEEK_API_KEY",
+             "protocol": "openai", "key_url": "", "note": "",
+             "price_cny_per_1m": [2, 8]},
+            {"id": "custom", "label": "OpenAI 兼容自定义", "group": "自定义",
+             "base_url": "", "default_model": "", "models": [],
+             "need_key": True, "env_key": "CUSTOM_API_KEY",
+             "protocol": "openai", "key_url": "", "note": "",
+             "price_cny_per_1m": None},
+            {"id": "ollama", "label": "Ollama 本地", "group": "本地/自托管",
+             "base_url": "http://127.0.0.1:11434/v1",
+             "default_model": "llama3.1",
+             "models": ["llama3.1", "qwen2.5", "deepseek-r1"],
+             "need_key": False, "env_key": "", "protocol": "ollama",
+             "key_url": "", "note": "", "price_cny_per_1m": [0, 0]}]
+
+
+PROVIDERS = _load_providers()
+PROVIDER_GROUPS = ["国内", "国际", "本地/自托管", "云平台", "自定义"]
+
+
+def search_providers(keyword):
+    """按关键词过滤服务商（id/名字/分组/模型名，大小写不敏感）。"""
+    kw = str(keyword or "").strip().lower()
+    if not kw:
+        return list(PROVIDERS)
+    out = []
+    for prov in PROVIDERS:
+        hay = " ".join([prov.get("id", ""), prov.get("label", ""),
+                        prov.get("group", "")] + list(prov.get("models") or []))
+        if kw in hay.lower():
+            out.append(prov)
+    return out
+
+
+def provider_env_key(prov):
+    """服务商在环境变量里的 Key（没设返回空）。"""
+    env = (prov or {}).get("env_key") or ""
+    return os.environ.get(env, "") if env else ""
+
 
 CHANNELS = [
     {"id": "web", "label": "网页窗口"},
@@ -113,6 +142,7 @@ DEFAULT_CONFIG = {
     "stt_api_key": "",
     "stt_model": "whisper-1",
     "mcp_servers": {},
+    "learning": True,
 }
 
 

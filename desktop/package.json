@@ -90,5 +90,5 @@
     "pack": "electron-builder --dir",
     "start": "electron ."
   },
-  "version": "3.1.0"
+  "version": "12.16.0.1"
 }

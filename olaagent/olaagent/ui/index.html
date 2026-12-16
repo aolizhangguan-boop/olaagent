@@ -150,6 +150,7 @@ header p{display:none}
   <button class="btn nav-on" id="navChat" onclick="showView('chat')">聊天</button>
   <button class="btn" id="navStatus" onclick="showView('status')">状态</button>
   <button class="btn" id="navMarket" onclick="showView('market')">市场</button>
+  <button class="btn" id="navLearn" onclick="showView('learn')">学习</button>
   <button class="btn" onclick="newChat()">＋ 新对话</button>
   <button class="btn" onclick="openSettings()">设置</button>
 </header>
@@ -220,6 +221,23 @@ header p{display:none}
       </div>
       <div id="marketMsg"></div>
       <div id="marketList"><div class="empty">正在读取市场…</div></div>
+    </div>
+   </section>
+   <section class="view" id="viewLearn" hidden>
+    <div class="panel">
+      <h2>自主学习</h2>
+      <p class="sub">它会记经验、记教训、把重复流程沉淀成自创技能、整理记忆画像。所有成果都在这里可见、可撤销，不会偷偷改你的资料。</p>
+      <div id="learnSummary"><div class="empty">正在读取学习状态…</div></div>
+      <div class="row" style="margin:10px 0">
+        <button class="btn" id="learnToggle" onclick="learnAction('toggle')">开关学习</button>
+        <button class="btn" onclick="learnAction('consolidate')">整理记忆</button>
+        <button class="btn" onclick="learnAction('upgrade-check')">检查升级</button>
+      </div>
+      <div id="learnMsg"></div>
+      <h3>自创技能</h3>
+      <div id="learnSkills"></div>
+      <h3>最近学了什么</h3>
+      <div id="learnLog"></div>
     </div>
    </section>
   </main>
@@ -300,15 +318,70 @@ async function openSession(id){
   loadSessions();
 }
 function showView(name){
-  ["chat", "status", "market"].forEach(v => {
+  ["chat", "status", "market", "learn"].forEach(v => {
     document.getElementById("view" + v[0].toUpperCase() + v.slice(1)).hidden = v !== name;
     document.getElementById("nav" + v[0].toUpperCase() + v.slice(1))
       .classList.toggle("nav-on", v === name);
   });
   if (name === "status"){ loadStatus(); loadUsage(); }
   if (name === "market" && !marketLoaded) loadMarket();
+  if (name === "learn") loadLearn();
   window.scrollTo(0, 0);
 }
+
+async function loadLearn(){
+  const data = await api("/api/learning");
+  const box = document.getElementById("learnSummary");
+  box.innerHTML = "";
+  const up = data.upgrade || {};
+  box.appendChild(el("p", "sub",
+    "学习：" + (data.enabled ? "开启" : "关闭") +
+    " · 经验 " + data.experience_count + " 条 · 教训 " + data.lesson_count +
+    " 条 · 自创技能 " + (data.self_skills || []).length + " 个" +
+    (up.has_update ? " · 有新版 v" + up.latest + " 可升级（终端 olaagent learn upgrade）" : "")));
+  document.getElementById("learnToggle").textContent =
+    data.enabled ? "关闭学习" : "开启学习";
+  const skills = document.getElementById("learnSkills");
+  skills.innerHTML = "";
+  if (!(data.self_skills || []).length)
+    skills.appendChild(el("div", "empty", "还没有自创技能。重复做几次同类活，它会自动总结。"));
+  (data.self_skills || []).forEach(sk => {
+    const row = el("div", "market-row");
+    row.appendChild(el("span", "", sk.name + "（自创，" +
+      (sk.status === "approved" ? "已批准生效" : "待批准") + "）"));
+    if (sk.status !== "approved") {
+      const b = el("button", "btn btn-primary", "批准");
+      b.onclick = () => learnAction("approve", sk.id);
+      row.appendChild(b);
+    }
+    const d = el("button", "btn", "删除");
+    d.onclick = () => learnAction("delete-skill", sk.id);
+    row.appendChild(d);
+    skills.appendChild(row);
+  });
+  const log = document.getElementById("learnLog");
+  log.innerHTML = "";
+  if (!(data.recent || []).length)
+    log.appendChild(el("div", "empty", "还没有学习成果。"));
+  (data.recent || []).forEach(item => {
+    const row = el("div", "market-row");
+    row.appendChild(el("span", "", item.title +
+      (item.undone ? "（已撤销）" : "") +
+      (item.detail ? " — " + item.detail : "")));
+    if (!item.undone) {
+      const b = el("button", "btn", "撤销");
+      b.onclick = () => learnAction("undo", item.id);
+      row.appendChild(b);
+    }
+    log.appendChild(row);
+  });
+}
+async function learnAction(action, id){
+  const data = await api("/api/learning/action", {action: action, id: id || ""});
+  document.getElementById("learnMsg").textContent = data.message || "";
+  loadLearn();
+}
+
 function newChat(){
   showView("chat");
   sessionId = "";

@@ -16,6 +16,17 @@ PENDING = {}  # approval_id -> 正在等命令确认的循环状态
 
 def finalize(state, reply):
     save_session_message(state["session_id"], "assistant", reply)
+    # 自主学习：任务结束自动复盘（有工具动作或像样任务才记）
+    try:
+        from .learning import record_experience
+        task = state.get("task_text") or ""
+        tools = [e.get("tool") for e in state.get("tool_events") or []
+                 if e.get("tool")]
+        if task and (tools or len(task) >= 8):
+            record_experience(task, reply, tools,
+                              success=not str(reply).startswith("我已经连续做了"))
+    except Exception:
+        pass
     return {
         "status": "done",
         "session_id": state["session_id"],
@@ -119,6 +130,13 @@ def start_chat(session_id, user_text, image=None):
         session_id = uuid.uuid4().hex[:12]
     history = session_history(session_id)
     save_session_message(session_id, "user", user_text)
+    # 自主学习：用户纠正时记入教训库
+    try:
+        from .learning import detect_correction, record_lesson
+        if user_text and detect_correction(user_text):
+            record_lesson(user_text)
+    except Exception:
+        pass
     prov = provider_by_id(cfg.get("provider", "deepseek"))
     if prov["need_key"] and not cfg.get("api_key"):
         reply = ("我还没接上大脑呢。请在终端运行 olaagent setup 按提示填好 Key，"
@@ -133,7 +151,15 @@ def start_chat(session_id, user_text, image=None):
         save_session_message(session_id, "assistant", reply)
         return {"status": "done", "session_id": session_id,
                 "reply": reply, "tool_events": []}
-    messages = [{"role": "system", "content": build_system_prompt(cfg)}]
+    system_prompt = build_system_prompt(cfg)
+    try:
+        from .learning import relevant_experience_text
+        exp = relevant_experience_text(user_text or "")
+        if exp:
+            system_prompt += "\n\n" + exp
+    except Exception:
+        pass
+    messages = [{"role": "system", "content": system_prompt}]
     messages.extend(history)
     if image:
         messages.append({"role": "user", "content": [
@@ -143,6 +169,7 @@ def start_chat(session_id, user_text, image=None):
     else:
         messages.append({"role": "user", "content": user_text})
     state = {
+        "task_text": user_text or "",
         "session_id": session_id,
         "messages": messages,
         "tool_events": [],
